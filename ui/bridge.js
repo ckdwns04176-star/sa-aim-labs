@@ -297,9 +297,9 @@
   }
 
   /* ==================================================================
-     v2.0.7 — 창 안 자체 배너 (우측 160×600 · 하단 728×90)
+     v2.0.8 — 창 안 자체 배너 (우측 160×600 · 하단 2칸 나란히 각 580×90)
      ================================================================== */
-  const AD_TAGS = { rail: '세로', bottom: '가로' };
+  const AD_TAGS = { rail: '세로', bottom_left: '가로', bottom_right: '가로' };
 
   function adSoft(hex) {
     const text = String(hex || '#FF4655').replace('#', '');
@@ -354,13 +354,14 @@
     </button>`;
   }
 
-  function adBottomHTML(item) {
+  function adBottomHTML(item, slot) {
     if (!item) return '<div class="ad-empty"></div>';
     const img = item.image
       ? `<img class="ad-img" src="${escAttr(item.image)}" alt="" loading="lazy">` : '';
     const tag = item.house ? '' : '<span class="ad-tag">AD</span>';
     return `<button class="ad-card" type="button" style="${adVars(item)}"
-        data-ad-id="${escAttr(item.id)}" data-ad-url="${escAttr(item.url)}" data-ad-house="${item.house ? '1' : ''}"
+        data-ad-id="${escAttr(item.id)}" data-ad-slot="${escAttr(slot || item.slot || 'bottom_left')}"
+        data-ad-url="${escAttr(item.url)}" data-ad-house="${item.house ? '1' : ''}"
         title="${escAttr(item.title)}">
       ${img}${tag}
       <span class="ad-in">
@@ -381,12 +382,16 @@
     const rail = $('#ad-rail-slot');
     const bottom = $('#ad-bottom-slot');
     if (!rail && !bottom) return;
-    const visible = ad.visible !== false && (ad.rail || []).length + (ad.bottom || []).length > 0;
+    const left = (ad.bottom_left || [])[0];
+    const right = (ad.bottom_right || [])[0];
+    const visible = ad.visible !== false
+      && (ad.rail || []).length + (left ? 1 : 0) + (right ? 1 : 0) > 0;
     document.body.classList.toggle('ad-off', !visible);
     if (!visible) { if (rail) rail.innerHTML = ''; if (bottom) bottom.innerHTML = ''; return; }
-    AL.ads = { rail: ad.rail || [], bottom: ad.bottom || [], railIndex: 0 };
+    AL.ads = { rail: ad.rail || [], bottom_left: left ? [left] : [],
+               bottom_right: right ? [right] : [], railIndex: 0 };
     if (rail) rail.innerHTML = adRailHTML(AL.ads.rail[0]);
-    if (bottom) bottom.innerHTML = adBottomHTML((ad.bottom || [])[0]);
+    if (bottom) bottom.innerHTML = adBottomHTML(left, 'bottom_left') + adBottomHTML(right, 'bottom_right');
     countImpressions();
     if (AL.ads.rail.length > 1 && !AL.adTimer) {
       AL.adTimer = setInterval(() => {
@@ -404,7 +409,9 @@
     const ids = [];
     const first = AL.ads.rail[AL.ads.railIndex || 0];
     if (first && first.id) ids.push(first.id);
-    if (AL.ads.bottom[0] && AL.ads.bottom[0].id) ids.push(AL.ads.bottom[0].id);
+    [AL.ads.bottom_left[0], AL.ads.bottom_right[0]].forEach((item) => {
+      if (item && item.id) ids.push(item.id);
+    });
     AL.adSeen = AL.adSeen || {};
     const fresh = ids.filter((id) => id && !AL.adSeen[id]);
     if (!fresh.length) return;

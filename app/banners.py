@@ -1,18 +1,23 @@
-"""자체 광고 배너 — 창 안에 붙는 우측 세로(160×600) · 하단 가로(728×90).
+"""자체 광고 배너 — 창 안에 붙는 우측 세로(160×600) · 하단 가로 2칸(각 580×90).
 
 설계
 ----
 * **자사 배너가 기본값**이다.  지금은 광고주가 없으므로 앱 소개 + 광고·클랜·
   제휴 문의 창구로 보낸다 (``https://sa-aim-labs.pages.dev/#partner`` 와
   ``ckdwns04176@gmail.com``).
+* 슬롯은 세 개 — ``rail``(우측 세로) · ``bottom_left`` · ``bottom_right``(하단 2칸).
 * 광고주가 생기면 **원격 JSON** 만 바꾸면 된다::
 
       GET https://sa-aim-labs.pages.dev/banners.json
-      {"version": 1,
+      {"version": 2,
        "rail":   [{"id": "...", "title": "...", "sub": "...", "body": "...",
                    "cta": "...", "url": "https://...", "image": "https://...",
                    "accent": "#FF4655", "weight": 1}],
-       "bottom": [{...}]}
+       "bottom_left":  [{...}],
+       "bottom_right": [{...}]}
+
+  v1 형식(``"bottom": [{...}]``)도 그대로 받는다 — 첫 항목은 왼쪽 칸,
+  두 번째 항목은 오른쪽 칸으로 매핑한다.  세로 슬롯은 ``"right"`` 라고 써도 된다.
 
   원격이 없거나 형식이 틀리면 조용히 자사 배너로 돌아간다.  받은 값은 파일로
   캐시해 두어 앱을 다시 열어도 마지막 배너가 그대로 보인다 (6시간마다 갱신).
@@ -37,7 +42,14 @@ from typing import Any, Callable
 from . import paths
 
 RAIL_SIZE = (160, 600)
-BOTTOM_SIZE = (728, 90)
+BOTTOM_SIZE = (580, 90)        # 하단은 2칸 — 1440 창의 본문 폭에서 각 580×90
+SLOTS = ("rail", "bottom_left", "bottom_right")
+# 원격 JSON 에서 허용하는 슬롯 이름 (별칭 포함)
+SLOT_ALIASES: dict[str, tuple[str, ...]] = {
+    "rail": ("rail", "right"),
+    "bottom_left": ("bottom_left",),
+    "bottom_right": ("bottom_right",),
+}
 PARTNER_URL = "https://sa-aim-labs.pages.dev/#partner"
 CONTACT_EMAIL = "ckdwns04176@gmail.com"
 DEFAULT_JSON_URL = "https://sa-aim-labs.pages.dev/banners.json"
@@ -77,7 +89,7 @@ def house_banners() -> dict[str, list[dict[str, Any]]]:
                 "kicker": "AD SLOT",
                 "title": "배너 자리 안내",
                 "sub": "서든 유저가 매일 여는 화면",
-                "points": ["우측 160 × 600", "하단 728 × 90", "클랜 모집 · 대회 · 장비"],
+                "points": ["우측 160 × 600", "하단 가로 2칸", "클랜 모집 · 대회 · 장비"],
                 "stats": [{"v": "2", "l": "배너 자리"}, {"v": "1:1", "l": "문의 응대"}],
                 "body": "클랜 · 광고 · 제휴",
                 "cta": "문의하기",
@@ -85,16 +97,28 @@ def house_banners() -> dict[str, list[dict[str, Any]]]:
                 "accent": "#38BDF8", "weight": 1,
             },
         ],
-        "bottom": [
+        "bottom_left": [
             {
-                "id": "house-bottom-1", "slot": "bottom", "house": True,
+                "id": "house-bottom-left-1", "slot": "bottom_left", "house": True,
                 "title": "이 자리에 클랜 · 광고 배너를 넣을 수 있습니다",
-                "sub": "서든어택 유저가 매일 여는 앱 · 우측 160×600 / 하단 728×90",
+                "sub": "서든어택 유저가 매일 여는 앱 · 하단 가로 2칸",
                 "points": [],
                 "body": CONTACT_EMAIL,
                 "cta": "문의하기",
                 "url": PARTNER_URL, "email": CONTACT_EMAIL,
                 "accent": "#DFC07C", "weight": 1,
+            },
+        ],
+        "bottom_right": [
+            {
+                "id": "house-bottom-right-1", "slot": "bottom_right", "house": True,
+                "title": "방송 · 스토어 · 제휴 자리도 있습니다",
+                "sub": "하단 가로 2칸 · 우측 세로 배너와 함께",
+                "points": [],
+                "body": "광고 · 클랜 · 제휴 문의",
+                "cta": "문의하기",
+                "url": PARTNER_URL, "email": CONTACT_EMAIL,
+                "accent": "#38BDF8", "weight": 1,
             },
         ],
     }
@@ -158,20 +182,35 @@ def normalize_item(raw: Any, slot: str, index: int) -> dict[str, Any] | None:
     return item
 
 
-def normalize_payload(payload: Any) -> dict[str, list[dict[str, Any]]] | None:
-    """원격 JSON 전체 검증 — 쓸 만한 배너가 하나도 없으면 ``None``."""
-    if not isinstance(payload, dict):
-        return None
-    out: dict[str, list[dict[str, Any]]] = {"rail": [], "bottom": []}
-    for slot in ("rail", "bottom"):
-        rows = payload.get(slot)
+def _normalize_slot(payload: dict[str, Any], slot: str) -> list[dict[str, Any]]:
+    """슬롯 하나(별칭 포함)를 정규화한다 — 먼저 채워진 이름을 쓴다."""
+    for key in SLOT_ALIASES[slot]:
+        rows = payload.get(key)
         if not isinstance(rows, list):
             continue
-        for index, raw in enumerate(rows[:6]):
-            item = normalize_item(raw, slot, index)
-            if item:
-                out[slot].append(item)
-    if not out["rail"] and not out["bottom"]:
+        items = [normalize_item(raw, slot, index) for index, raw in enumerate(rows[:6])]
+        items = [item for item in items if item]
+        if items:
+            return items
+    return []
+
+
+def normalize_payload(payload: Any) -> dict[str, list[dict[str, Any]]] | None:
+    """원격 JSON 전체 검증 — 쓸 만한 배너가 하나도 없으면 ``None``.
+
+    v1 형식(``"bottom": [{...}, {...}]``)은 왼쪽·오른쪽 칸으로 나눠 받는다.
+    """
+    if not isinstance(payload, dict):
+        return None
+    out: dict[str, list[dict[str, Any]]] = {slot: _normalize_slot(payload, slot) for slot in SLOTS}
+    legacy = payload.get("bottom")
+    if isinstance(legacy, list):
+        items = [normalize_item(raw, "bottom_left", index) for index, raw in enumerate(legacy[:2])]
+        items = [item for item in items if item]
+        for item, slot in zip(items, ("bottom_left", "bottom_right")):
+            if not out[slot]:
+                out[slot] = [{**item, "slot": slot}]
+    if not any(out.values()):
         return None
     return out
 
@@ -295,7 +334,7 @@ class BannerService:
                 self._remote_at = time.time()
                 self._remote_error = None
             self._save_disk_cache(data)
-            return {"ok": True, "rail": len(data["rail"]), "bottom": len(data["bottom"])}
+            return {"ok": True, **{slot: len(data[slot]) for slot in SLOTS}}
         except Exception as exc:  # noqa: BLE001 - 오프라인이면 자사 배너로
             with self._lock:
                 self._remote_error = str(exc)
@@ -321,29 +360,31 @@ class BannerService:
             error = self._remote_error
             updated = self._remote_at
         house = house_banners()
-        rail: list[dict[str, Any]] = []
-        bottom: list[dict[str, Any]] = []
+        slots: dict[str, list[dict[str, Any]]] = {slot: [] for slot in SLOTS}
         origin = "local"
-        if cfg["banner_source"] != "local" and remote and (remote.get("rail") or remote.get("bottom")):
-            rail = list(remote.get("rail") or [])
-            bottom = list(remote.get("bottom") or [])
+        if cfg["banner_source"] != "local" and remote and any(remote.get(slot) for slot in SLOTS):
+            for slot in SLOTS:
+                slots[slot] = list(remote.get(slot) or [])
             origin = "remote"
             if cfg["banner_source"] == "auto":
-                # 원격이 한쪽만 채웠으면 빈 자리는 자사 배너로 채운다 (빈 칸 금지)
-                if not rail:
-                    rail = house["rail"]
-                if not bottom:
-                    bottom = house["bottom"]
-        if not rail:
-            rail = house["rail"]
-        if not bottom:
-            bottom = house["bottom"]
+                # 원격이 비운 칸은 자사 배너로 채운다 (빈 칸 금지)
+                for slot in SLOTS:
+                    if not slots[slot]:
+                        slots[slot] = house[slot]
+        for slot in SLOTS:
+            if not slots[slot]:
+                slots[slot] = house[slot]
         self._last_origin = origin
         return {
-            "rail": rail[:3], "bottom": bottom[:1], "origin": origin,
+            "rail": slots["rail"][:3],
+            "bottom_left": slots["bottom_left"][:1],
+            "bottom_right": slots["bottom_right"][:1],
+            "origin": origin,
             "updated_at": datetime.fromtimestamp(updated).astimezone().isoformat(timespec="seconds")
             if updated else None,
-            "error": error, "sizes": {"rail": list(RAIL_SIZE), "bottom": list(BOTTOM_SIZE)},
+            "error": error,
+            "sizes": {"rail": list(RAIL_SIZE), "bottom_left": list(BOTTOM_SIZE),
+                      "bottom_right": list(BOTTOM_SIZE)},
         }
 
     # ---------------------------------------------------------- 표시 여부
@@ -372,7 +413,7 @@ class BannerService:
         if visible:
             payload.update(self.items())
         else:
-            payload.update({"rail": [], "bottom": [], "origin": "hidden"})
+            payload.update({"rail": [], "bottom_left": [], "bottom_right": [], "origin": "hidden"})
         payload["stats"] = self.stats_summary()
         return payload
 

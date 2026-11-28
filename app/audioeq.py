@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -62,6 +63,56 @@ IS_WINDOWS = os.name == "nt"
 BACKUP_FILE = "audioeq_backup.json"
 RESULT_FILE = "audioeq_result.json"
 APO_DIRS = ("EqualizerAPO",)
+
+# FxProperties 에는 REG_BINARY(bytes) 값이 섞여 있다.  그대로 json.dumps 하면
+# "Object of type bytes is not JSON serializable" 로 pywebview 브리지가 죽으므로
+# 바이트는 base64 로 감싸 저장하고, 복원할 때 다시 bytes 로 되돌린다.
+BYTES_TAG = "__bytes_b64__"
+# 화면(JS 브리지)으로 내보내도 되는 장치 필드 — 원시 레지스트리 값(fx)은 제외한다.
+PUBLIC_DEVICE_FIELDS = ("guid", "name", "state", "active", "loudness")
+
+
+def encode_value(value: Any) -> Any:
+    """JSON 에 넣을 수 없는 bytes 를 base64 태그로 감싼다 (나머지는 그대로)."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {BYTES_TAG: base64.b64encode(bytes(value)).decode("ascii")}
+    return value
+
+
+def decode_value(value: Any) -> Any:
+    """:func:`encode_value` 로 감싼 값을 다시 bytes 로 되돌린다."""
+    if isinstance(value, dict) and BYTES_TAG in value:
+        try:
+            return base64.b64decode(str(value[BYTES_TAG]).encode("ascii"), validate=True)
+        except (ValueError, TypeError):
+            return b""
+    return value
+
+
+def encode_fx(fx: Any) -> dict[str, Any]:
+    """FxProperties 전체(값 dict)를 JSON 안전한 모양으로."""
+    return {str(name): encode_value(value) for name, value in dict(fx or {}).items()}
+
+
+def decode_fx(fx: Any) -> dict[str, Any]:
+    """백업에서 읽은 FxProperties 를 원래 값(dict)으로."""
+    return {str(name): decode_value(value) for name, value in dict(fx or {}).items()}
+
+
+def kind_for(value: Any) -> int:
+    """값 모양으로 레지스트리 형식(winreg kind)을 정한다 — bytes 는 REG_BINARY(3)."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return 3
+    if isinstance(value, str):
+        return 1
+    if isinstance(value, (list, tuple)):
+        return 7
+    return 4
+
+
+def public_device(device: dict[str, Any]) -> dict[str, Any]:
+    """화면에 내보낼 장치 정보 — 원시 레지스트리 dict(fx)는 뺀다."""
+    return {key: device[key] for key in PUBLIC_DEVICE_FIELDS if key in device}
 
 
 def _now() -> str:
@@ -208,7 +259,7 @@ def loudness_state(reg: Any = None) -> dict[str, Any]:
         return {"supported": False, "devices": [], "applied": False,
                 "message": "윈도우에서만 동작합니다"}
     devices = render_devices(reg)
-    active = [d for d in devices if d["active"]]
+    active = [public_device(d) for d in devices if d["active"]]
     applied = bool(active) and all(d["loudness"] for d in active)
     return {"supported": bool(devices), "devices": active, "applied": applied,
             "message": ("음량 이퀄라이제이션 값 적용됨" if applied
@@ -232,7 +283,8 @@ def apply_loudness(reg: Any = None, path: str | os.PathLike[str] | None = None) 
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps({"at": _now(), "devices": [
-            {"guid": d["guid"], "name": d["name"], "fx": d["fx"]} for d in devices]},
+            {"guid": d["guid"], "name": d["name"], "fx": encode_fx(d.get("fx"))}
+            for d in devices]},
             ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError as exc:
         return {"ok": False, "message": f"백업 파일을 쓰지 못했습니다 · {exc}"}
@@ -275,7 +327,7 @@ def restore_loudness(reg: Any = None, path: str | os.PathLike[str] | None = None
     restored = 0
     for device in payload.get("devices") or []:
         base = f"{RENDER_KEY}\\{device.get('guid')}\\FxProperties"
-        original = device.get("fx") or {}
+        original = decode_fx(device.get("fx"))
         current = reg.values(HKLM, base)
         for name in current:
             if name in original:
@@ -287,7 +339,7 @@ def restore_loudness(reg: Any = None, path: str | os.PathLike[str] | None = None
                     pass
         for name, value in original.items():
             try:
-                reg.set(HKLM, base, name, value, 1 if isinstance(value, str) else 4)
+                reg.set(HKLM, base, name, value, kind_for(value))
                 restored += 1
             except OSError:
                 pass

@@ -96,13 +96,29 @@ class Registry:
             return True, int(value or 0), 4
         if kind == self._r.REG_SZ:
             return True, str(value or ""), 1
+        if kind == self._r.REG_EXPAND_SZ:
+            return True, str(value or ""), 2
+        if kind == self._r.REG_BINARY:
+            return True, bytes(value or b""), 3
         return True, value, int(kind)
 
     def set(self, root: str, path: str, name: str, value: Any, kind: int = 4) -> None:
-        reg_kind = self._r.REG_SZ if int(kind) == 1 else self._r.REG_DWORD
+        """값 쓰기 — kind 1(REG_SZ) · 3(REG_BINARY) · 7(REG_MULTI_SZ) · 그 외(DWORD)."""
+        kind = int(kind or 4)
+        if kind == 3:                                   # REG_BINARY — bytes 그대로
+            reg_kind = self._r.REG_BINARY
+            data: Any = bytes(value or b"")
+        elif kind == 1:
+            reg_kind, data = self._r.REG_SZ, str(value if value is not None else "")
+        elif kind == 2:
+            reg_kind, data = self._r.REG_EXPAND_SZ, str(value if value is not None else "")
+        elif kind == 7:
+            reg_kind, data = self._r.REG_MULTI_SZ, [str(v) for v in (value or [])]
+        else:
+            reg_kind, data = self._r.REG_DWORD, int(value or 0)
         with self._r.CreateKeyEx(self._root(root), path, 0,
                                  self._r.KEY_SET_VALUE | self._r.KEY_WOW64_64KEY) as key:
-            self._r.SetValueEx(key, name, 0, reg_kind, value)
+            self._r.SetValueEx(key, name, 0, reg_kind, data)
 
     def delete(self, root: str, path: str, name: str) -> bool:
         try:
@@ -130,7 +146,10 @@ class Registry:
 
 
 class FakeRegistry:
-    """테스트용 — {root: {path: {name: (value, kind)}}} 를 그대로 흉내낸다."""
+    """테스트용 — {root: {path: {name: (value, kind)}}} 를 그대로 흉내낸다.
+
+    bytes 값과 kind 3(REG_BINARY)도 실제 레지스트리처럼 **그대로** 보관한다.
+    """
 
     supported = True
 

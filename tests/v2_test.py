@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -1974,7 +1975,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.0.7: 버전 2.0.7", paths_mod.APP_VERSION == "2.0.7", paths_mod.APP_VERSION)
+    check("v2.0.8: 버전 2.0.8", paths_mod.APP_VERSION == "2.0.8", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -1991,8 +1992,8 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 예전 배율 저장값도 무시", a.effective_ui_scale() == 100, str(a.effective_ui_scale()))
 
 
-def test_v207_banners() -> None:
-    """자체 배너 — 자사 기본 · 원격 검증/캐시 · PRO 숨김 · 카운터."""
+def test_v208_banners() -> None:
+    """자체 배너 — 자사 기본 · 원격 검증/캐시 · PRO 숨김 · 슬롯 3개 카운터."""
     import tempfile
 
     from app import banners
@@ -2002,31 +2003,54 @@ def test_v207_banners() -> None:
     store = Store(d / "data.json")
     svc = banners.BannerService(store, data_dir=d / "banners")
     state = svc.state("free")
-    check("v2.0.7: 자사 배너 기본", state["visible"] and state["origin"] == "local", str(state.get("origin")))
-    check("v2.0.7: 세로 배너 160×600", tuple(state["sizes"]["rail"]) == (160, 600))
-    check("v2.0.7: 가로 배너 728×90", tuple(state["sizes"]["bottom"]) == (728, 90))
-    check("v2.0.7: 자사 배너 클릭은 문의 창구",
-          state["rail"][0]["url"] == banners.PARTNER_URL and state["rail"][0]["email"] == banners.CONTACT_EMAIL)
-    check("v2.0.7: PRO 회원은 배너 숨김", svc.state("pro")["visible"] is False)
+    check("v2.0.8: 자사 배너 기본", state["visible"] and state["origin"] == "local", str(state.get("origin")))
+    check("v2.0.8: 세로 배너 160×600", tuple(state["sizes"]["rail"]) == (160, 600))
+    check("v2.0.8: 하단 2칸 595×90",
+          tuple(state["sizes"]["bottom_left"]) == (580, 90)
+          and tuple(state["sizes"]["bottom_right"]) == (580, 90))
+    check("v2.0.8: 하단 왼쪽·오른쪽 배너 존재",
+          len(state["bottom_left"]) == 1 and len(state["bottom_right"]) == 1,
+          str((len(state["bottom_left"]), len(state["bottom_right"]))))
+    check("v2.0.8: 하단 2칸은 서로 다른 배너",
+          state["bottom_left"][0]["id"] != state["bottom_right"][0]["id"]
+          and state["bottom_left"][0]["title"] != state["bottom_right"][0]["title"],
+          str((state["bottom_left"][0]["title"], state["bottom_right"][0]["title"])))
+    check("v2.0.8: 자사 배너 클릭은 문의 창구",
+          all(item["url"] == banners.PARTNER_URL and item["email"] == banners.CONTACT_EMAIL
+              for item in state["rail"] + state["bottom_left"] + state["bottom_right"]))
+    check("v2.0.8: 문의 문구에 하단 2칸", "하단" in state["bottom_left"][0]["sub"]
+          or "하단" in state["bottom_left"][0]["title"], str(state["bottom_left"][0]))
+    check("v2.0.8: PRO 회원은 배너 숨김", svc.state("pro")["visible"] is False)
     store.update_settings({"banner_hide_pro": False})
     svc2 = banners.BannerService(store, data_dir=d / "banners")
-    check("v2.0.7: 숨김 끄면 PRO 도 표시", svc2.state("pro")["visible"] is True)
+    check("v2.0.8: 숨김 끄면 PRO 도 표시", svc2.state("pro")["visible"] is True)
     store.update_settings({"banner_enabled": False})
-    check("v2.0.7: 배너 끄기", banners.BannerService(store, data_dir=d / "banners").state()["visible"] is False)
+    check("v2.0.8: 배너 끄기", banners.BannerService(store, data_dir=d / "banners").state()["visible"] is False)
     store.update_settings({"banner_enabled": True})
 
     # 원격 JSON — 검증·폴백
     bad = banners.normalize_payload({"rail": [{"title": "no url"}], "bottom": "x"})
-    check("v2.0.7: 원격 배너 형식 검증", bad is None)
+    check("v2.0.8: 원격 배너 형식 검증", bad is None)
     good = banners.normalize_payload({"rail": [{"id": "ad1", "title": "클랜 모집", "url": "https://example.com",
                                                 "image": "javascript:alert(1)", "accent": "#123456",
                                                 "points": ["가", "나"], "weight": "3"}],
                                       "bottom": [{"title": "하단", "url": "https://example.com/2"}]})
-    check("v2.0.7: 원격 배너 정규화", good and good["rail"][0]["weight"] == 3, str(good))
-    check("v2.0.7: 위험한 이미지 URL 차단", good["rail"][0]["image"] == "")
+    check("v2.0.8: 원격 배너 정규화", good and good["rail"][0]["weight"] == 3, str(good))
+    check("v2.0.8: 위험한 이미지 URL 차단", good["rail"][0]["image"] == "")
+    check("v2.0.8: 옛 bottom 키 → 왼쪽 칸",
+          good["bottom_left"] and good["bottom_left"][0]["id"] == "bottom_left-1"
+          and good["bottom_left"][0]["slot"] == "bottom_left", str(good["bottom_left"]))
+    three = banners.normalize_payload({
+        "right": [{"id": "r9", "title": "세로", "url": "https://example.com/r"}],
+        "bottom_left": [{"id": "bl", "title": "왼쪽", "url": "https://example.com/l"}],
+        "bottom_right": [{"id": "br", "title": "오른쪽", "url": "https://example.com/rr"}]})
+    check("v2.0.8: right·bottom_left·bottom_right 3슬롯",
+          three and three["rail"][0]["id"] == "r9" and three["bottom_left"][0]["id"] == "bl"
+          and three["bottom_right"][0]["id"] == "br", str(three))
 
     payload = {"rail": [{"id": "r1", "title": "광고", "url": "https://example.com", "accent": "#00FF00"}],
-               "bottom": [{"id": "b1", "title": "하단 광고", "url": "https://example.com/b"}]}
+               "bottom": [{"id": "b1", "title": "하단 왼쪽 광고", "url": "https://example.com/b1"},
+                          {"id": "b2", "title": "하단 오른쪽 광고", "url": "https://example.com/b2"}]}
     remote_store = Store((d / "remote.json"))
     remote_store.update_settings({"banner_source": "remote",
                                   "banner_json_url": "https://example.com/banners.json"})
@@ -2038,40 +2062,54 @@ def test_v207_banners() -> None:
 
     rsvc = banners.BannerService(remote_store, opener=opener, data_dir=d / "banners2")
     res = rsvc.refresh(force=True)
-    check("v2.0.7: 원격 배너 받기", res.get("ok") is True and res.get("rail") == 1, str(res))
+    check("v2.0.8: 원격 배너 받기", res.get("ok") is True and res.get("rail") == 1, str(res))
+    check("v2.0.8: 원격 하단 2칸 집계", res.get("bottom_left") == 1 and res.get("bottom_right") == 1, str(res))
     st_remote = rsvc.state("free")
-    check("v2.0.7: 원격이 있으면 원격 배너", st_remote["origin"] == "remote"
+    check("v2.0.8: 원격이 있으면 원격 배너", st_remote["origin"] == "remote"
           and st_remote["rail"][0]["id"] == "r1", str(st_remote["origin"]))
-    check("v2.0.7: 원격 배너는 house=False", st_remote["rail"][0]["house"] is False)
+    check("v2.0.8: 원격 배너는 house=False", st_remote["rail"][0]["house"] is False)
+    check("v2.0.8: 원격 하단 2칸이 서로 다른 배너",
+          st_remote["bottom_left"][0]["id"] == "b1" and st_remote["bottom_right"][0]["id"] == "b2",
+          str((st_remote["bottom_left"][0]["id"], st_remote["bottom_right"][0]["id"])))
     # 캐시 파일로 다시 열어도 원격 배너 유지
     again = banners.BannerService(remote_store, opener=lambda *a: {}, data_dir=d / "banners2")
-    check("v2.0.7: 원격 배너 디스크 캐시", again.state("free")["origin"] == "remote")
+    check("v2.0.8: 원격 배너 디스크 캐시", again.state("free")["origin"] == "remote"
+          and again.state("free")["bottom_right"][0]["id"] == "b2")
 
     def boom(url, timeout):
         raise OSError("offline")
 
     fsvc = banners.BannerService(remote_store, opener=boom, data_dir=d / "banners3")
     fsvc.refresh(force=True)
-    check("v2.0.7: 원격 실패 → 자사 배너", fsvc.state("free")["origin"] == "local")
+    check("v2.0.8: 원격 실패 → 자사 배너", fsvc.state("free")["origin"] == "local")
 
-    # 카운터 — 노출은 하루 한 번, 클릭은 매번
+    # 카운터 — 슬롯·배너 id 별로 따로 쌓인다 (노출은 하루 한 번)
     csvc = banners.BannerService(Store(d / "count.json"), data_dir=d / "banners4")
-    csvc.record("impressions", ["house-rail-1", "house-bottom-1"])
-    csvc.record("impressions", ["house-rail-1", "house-bottom-1"])
+    ids = ["house-rail-1", "house-bottom-left-1", "house-bottom-right-1"]
+    csvc.record("impressions", ids)
+    csvc.record("impressions", ids)
     summary = csvc.stats_summary()
-    check("v2.0.7: 노출 카운터는 하루 한 번", summary["impressions"] == 2, str(summary))
-    csvc.record("clicks", ["house-rail-1"])
-    csvc.record("clicks", ["house-rail-1"])
-    check("v2.0.7: 클릭 카운터 누적", csvc.stats_summary()["clicks"] == 2, str(csvc.stats_summary()))
-    check("v2.0.7: 배너 id 없으면 실패", csvc.record("clicks", []).get("ok") is False)
+    check("v2.0.8: 노출 카운터는 하루 한 번", summary["impressions"] == 3, str(summary))
+    check("v2.0.8: 하단 2칸 노출이 따로 집계",
+          summary["by_id"]["impressions"].get("house-bottom-left-1") == 1
+          and summary["by_id"]["impressions"].get("house-bottom-right-1") == 1,
+          str(summary["by_id"]))
+    csvc.record("clicks", ["house-bottom-left-1"])
+    csvc.record("clicks", ["house-bottom-left-1"])
+    csvc.record("clicks", ["house-bottom-right-1"])
+    check("v2.0.8: 클릭 카운터 누적", csvc.stats_summary()["clicks"] == 3, str(csvc.stats_summary()))
+    check("v2.0.8: 클릭도 슬롯별",
+          csvc.stats_summary()["by_id"]["clicks"].get("house-bottom-right-1") == 1,
+          str(csvc.stats_summary()["by_id"]["clicks"]))
+    check("v2.0.8: 배너 id 없으면 실패", csvc.record("clicks", []).get("ok") is False)
     # 원격 카운터 모드 — 보낼 주소가 없으면 조용히 로컬만
     store_remote = Store(d / "count2.json")
     store_remote.update_settings({"banner_stats": "remote", "banner_stats_url": "https://example.com/stats"})
     rcount = banners.BannerService(store_remote, data_dir=d / "banners5")
-    check("v2.0.7: 원격 카운터 설정 인식",
+    check("v2.0.8: 원격 카운터 설정 인식",
           rcount.settings()["banner_stats"] == "remote"
           and rcount.settings()["banner_stats_url"] == "https://example.com/stats")
-    check("v2.0.7: 원격 카운터여도 로컬 합계는 남음",
+    check("v2.0.8: 원격 카운터여도 로컬 합계는 남음",
           rcount.record("impressions", ["x1"])["ok"] and rcount.stats_summary()["impressions"] == 1)
 
 
@@ -2184,8 +2222,8 @@ def test_v207_audioeq() -> None:
     check("v2.0.7: 사플 대역 2~6kHz", "Fc 2000 Hz" in src and "Fc 6000 Hz" in src)
 
 
-def test_v207_ui_banners() -> None:
-    """헤드리스 — 배너 2칸 · 1440×880 · 새 카드 · 로그인 이어 띄우기."""
+def test_v208_ui_banners() -> None:
+    """헤드리스 — 하단 배너 2칸 나란히 · 1440×880 · 새 카드 · 로그인 이어 띄우기."""
     from playwright.sync_api import sync_playwright
 
     state = build_state(signed_in=False)
@@ -2201,24 +2239,52 @@ def test_v207_ui_banners() -> None:
         page.goto((ROOT / "ui" / "index.html").as_uri())
         page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
         page.wait_for_timeout(1200)
-        check("v2.0.7 UI: 부팅 오류 없음", not errors, str(errors[:3]))
+        check("v2.0.8 UI: 부팅 오류 없음", not errors, str(errors[:3]))
         rail = page.evaluate("()=>{const e=document.querySelector('#ad-rail-slot .ad-card');if(!e)return null;const r=e.getBoundingClientRect();return [Math.round(r.width),Math.round(r.height)];}")
-        bottom = page.evaluate("()=>{const e=document.querySelector('#ad-bottom-slot .ad-card');if(!e)return null;const r=e.getBoundingClientRect();return [Math.round(r.width),Math.round(r.height)];}")
-        check("v2.0.7 UI: 세로 배너 160×600", rail == [160, 600], str(rail))
-        check("v2.0.7 UI: 가로 배너 728×90", bottom == [728, 90], str(bottom))
-        check("v2.0.7 UI: 배너 2칸 (세로+가로)",
-              page.eval_on_selector_all("#ad-rail-slot .ad-card, #ad-bottom-slot .ad-card", "els=>els.length") == 2)
-        check("v2.0.7 UI: 자사 배너 문의 문구", "문의" in page.eval_on_selector("#ad-rail-slot", "e=>e.innerText"))
+        cards = page.evaluate("""()=>{const els=[...document.querySelectorAll('#ad-bottom-slot .ad-card')];
+            return els.map(e=>{const r=e.getBoundingClientRect();
+              return {w:Math.round(r.width),h:Math.round(r.height),x:Math.round(r.x),y:Math.round(r.y),
+                      id:e.dataset.adId,slot:e.dataset.adSlot};});}""")
+        check("v2.0.8 UI: 세로 배너 160×600", rail == [160, 600], str(rail))
+        check("v2.0.8 UI: 하단 배너 2칸", len(cards) == 2, str(cards))
+        check("v2.0.8 UI: 하단 왼쪽·오른쪽 슬롯",
+              [c["slot"] for c in cards] == ["bottom_left", "bottom_right"], str(cards[:2]))
+        check("v2.0.8 UI: 하단 2칸 각 580×90",
+              all(c["w"] in (579, 580, 581) and c["h"] == 90 for c in cards), str(cards))
+        check("v2.0.8 UI: 하단 2칸 같은 줄",
+              len({c["y"] for c in cards}) == 1, str([c["y"] for c in cards]))
+        check("v2.0.8 UI: 하단 2칸 겹침 없음 · 좌우 순서",
+              cards[1]["x"] - (cards[0]["x"] + cards[0]["w"]) >= 8, str(cards))
+        check("v2.0.8 UI: 하단 2칸 서로 다른 배너",
+              cards[0]["id"] != cards[1]["id"], str([c["id"] for c in cards]))
+        check("v2.0.8 UI: 배너 3칸 (세로+하단 2칸)",
+              page.eval_on_selector_all("#ad-rail-slot .ad-card, #ad-bottom-slot .ad-card", "els=>els.length") == 3)
+        check("v2.0.8 UI: 자사 배너 문의 문구", "문의" in page.eval_on_selector("#ad-rail-slot", "e=>e.innerText"))
+        check("v2.0.8 UI: 하단 왼쪽 문구", "클랜" in page.eval_on_selector("#ad-bottom-slot .ad-card:nth-child(1)", "e=>e.innerText"))
+        check("v2.0.8 UI: 하단 오른쪽 문구", "제휴" in page.eval_on_selector("#ad-bottom-slot .ad-card:nth-child(2)", "e=>e.innerText"))
+        # 하단 2칸 안쪽이 잘리지 않는지 (넘침·겹침)
+        overflow = page.evaluate("""()=>[...document.querySelectorAll('#ad-bottom-slot .ad-card')].map(e=>{
+            const inner=e.querySelector('.ad-in');
+            return inner ? inner.scrollWidth - e.clientWidth : -1;})""")
+        check("v2.0.8 UI: 하단 카드 내용 넘침 없음", all(v <= 0 for v in overflow), str(overflow))
         # 자동 로그인 안내가 떠 있으면 배너 클릭을 가로막는다 — 닫고 진행
         page.evaluate("()=>{AL.authLater=true;document.querySelectorAll('.mask.show').forEach(m=>m.classList.remove('show'));}")
         page.wait_for_timeout(200)
         # 자사 배너 클릭 → 문의 창구
         page.click("#ad-rail-slot .ad-card")
         page.wait_for_timeout(400)
-        check("v2.0.7 UI: 배너 클릭 → 문의 창",
+        check("v2.0.8 UI: 배너 클릭 → 문의 창",
               page.evaluate("()=>document.getElementById('partner-mask').classList.contains('show')") is True)
-        check("v2.0.7 UI: 문의 이메일 표시",
+        check("v2.0.8 UI: 문의 이메일 표시",
               page.eval_on_selector("#partner-email", "e=>e.value") == "ckdwns04176@gmail.com")
+        check("v2.0.8 UI: 문의 문구에 하단 2칸",
+              "하단 가로 2칸" in page.eval_on_selector("#partner-mask", "e=>e.innerText"))
+        page.evaluate("()=>document.getElementById('partner-mask').classList.remove('show')")
+        # 오른쪽 하단 배너 클릭도 같은 문의 창구
+        page.click("#ad-bottom-slot .ad-card:nth-child(2)")
+        page.wait_for_timeout(400)
+        check("v2.0.8 UI: 하단 오른쪽 클릭 → 문의 창",
+              page.evaluate("()=>document.getElementById('partner-mask').classList.contains('show')") is True)
         page.evaluate("()=>document.getElementById('partner-mask').classList.remove('show')")
 
         # 요약 팝업을 닫으면 로그인 안내가 이어서 뜬다
@@ -2242,11 +2308,23 @@ def test_v207_ui_banners() -> None:
               page.evaluate("()=>{const s=document.getElementById('s-utils');return s.scrollWidth<=s.clientWidth+1;}") is True)
         check("v2.0.7 UI: 시스템 탭 세로 잘림 없음",
               page.evaluate("()=>{const s=document.getElementById('s-utils');return s.scrollHeight<=s.clientHeight+1;}") is True)
-        page.screenshot(path=str(SHOTS / "v207-system.png"))
+        page.screenshot(path=str(SHOTS / "v208-system.png"))
         page.evaluate("()=>{showScreen('home');}")
         page.wait_for_timeout(500)
-        page.screenshot(path=str(SHOTS / "v207-home.png"))
-        check("v2.0.7 UI: 1440×880 넘침 없음",
+        page.screenshot(path=str(SHOTS / "v208-home.png"))
+        # 사용자에게 보이는 검수용 스샷 — downloads/sa-aim-labs/shots-v2.0.8/
+        shot_dir = ROOT.parent.parent / "downloads" / "sa-aim-labs" / "shots-v2.0.8"
+        try:
+            shot_dir.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(shot_dir / "home.png"))
+            page.evaluate("()=>{showScreen('utils'); if(window.showUtilTab) showUtilTab('system');}")
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(shot_dir / "system.png"))
+            page.evaluate("()=>{showScreen('home');}")
+            page.wait_for_timeout(300)
+        except Exception:  # noqa: BLE001 - 스샷 실패는 테스트와 무관
+            pass
+        check("v2.0.8 UI: 1440×880 넘침 없음",
               page.evaluate("()=>[document.documentElement.scrollWidth,document.documentElement.scrollHeight]") == [1440, 880])
         browser.close()
 
@@ -2262,6 +2340,122 @@ def test_v207_share() -> None:
     check("v2.0.7: 내전 팀 포맷", "⚖️ 내전 팀 밸런스" in bridge)
 
 
+def _json_safe(value: Any) -> bool:
+    """json.dumps 가 통과하고 결과에 bytes 가 하나도 없는지 — pywebview 브리지 조건."""
+    json.dumps(value, ensure_ascii=False)
+
+    def walk(node: Any) -> bool:
+        if isinstance(node, dict):
+            return all(walk(key) and walk(row) for key, row in node.items())
+        if isinstance(node, (list, tuple, set)):
+            return all(walk(row) for row in node)
+        return not isinstance(node, (bytes, bytearray, memoryview))
+
+    return walk(value)
+
+
+def test_v208_bytes() -> None:
+    """FxProperties 의 REG_BINARY(bytes) — JSON 직렬화·백업·복원 (v2.0.8).
+
+    윈도우 실제 장치에는 ``REG_BINARY`` 값이 들어 있어 예전에는
+    ``Object of type bytes is not JSON serializable`` 로 화면이 죽었다.
+    """
+    import tempfile
+
+    from app import audioeq, netopt
+
+    render = audioeq.RENDER_KEY
+    fx_path = render + r"\{DEV1}\FxProperties"
+    binary_key = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},4"
+    binary = b"\x01\x00\x02\xff"
+    tree = {"HKLM": {
+        render + r"\{DEV1}": {"DeviceState": (1, 4)},
+        render + r"\{DEV1}\Properties": {"{a45c254e-df1c-4efd-8020-67d146a850e0},2": ("Speakers", 1)},
+        fx_path: {
+            binary_key: (binary, 3),
+            "{fc52a749-4be9-4510-8db4-1c88f8dd0b44},1": (1, 4),
+            "{7f2b1c00-0000-4000-8000-000000000001},0": ("keep me", 1),
+        },
+        render + r"\{DEV2}": {"DeviceState": (2, 4)},
+    }}
+    reg = netopt.FakeRegistry(tree)
+
+    # 검사기 자체가 의미 있는지 — bytes 가 섞이면 json.dumps 가 터진다
+    raised = False
+    try:
+        json.dumps({"fx": {binary_key: binary}})
+    except TypeError:
+        raised = True
+    check("v2.0.8: bytes 는 그대로 json.dumps 불가", raised)
+
+    ok, value, kind = reg.get("HKLM", fx_path, binary_key)
+    check("v2.0.8: FakeRegistry bytes·kind 3 보존", ok and value == binary and kind == 3,
+          str((value, kind)))
+    reg.set("HKLM", fx_path, "{6c6f9f00-0000-4000-8000-000000000002},0", b"\xaa\xbb", 3)
+    ok2, value2, kind2 = reg.get("HKLM", fx_path, "{6c6f9f00-0000-4000-8000-000000000002},0")
+    check("v2.0.8: FakeRegistry.set(kind=3) bytes 보존", ok2 and value2 == b"\xaa\xbb" and kind2 == 3,
+          str((value2, kind2)))
+
+    old_audio, old_net = audioeq.IS_WINDOWS, netopt.IS_WINDOWS
+    original_registry = netopt.registry
+    audioeq.IS_WINDOWS = netopt.IS_WINDOWS = True
+    netopt.registry = lambda reg_=None: reg_ if reg_ is not None else reg  # noqa: ARG005
+    d = Path(tempfile.mkdtemp(prefix="sa_bytes_"))
+    try:
+        state = audioeq.state(reg=reg)
+        check("v2.0.8: audioeq.state JSON 직렬화", _json_safe(state))
+        check("v2.0.8: 화면 상태에 fx 없음",
+              all("fx" not in row for row in state["loudness"]["devices"]), str(state["loudness"]))
+        check("v2.0.8: 화면 장치 필드는 5개만",
+              set(state["loudness"]["devices"][0]) == {"guid", "name", "state", "active", "loudness"},
+              str(list(state["loudness"]["devices"][0])))
+        check("v2.0.8: 장치 이름 표시", state["loudness"]["devices"][0]["name"] == "Speakers")
+
+        applied = audioeq.apply_loudness(reg, path=d / "eq.json")
+        check("v2.0.8: apply_loudness JSON 직렬화", _json_safe(applied))
+        raw = (d / "eq.json").read_text(encoding="utf-8")
+        backup = json.loads(raw)
+        fx_backup = (backup["devices"][0]["fx"] or {})
+        check("v2.0.8: 백업에 bytes 를 base64 로",
+              isinstance(fx_backup.get(binary_key), dict)
+              and audioeq.BYTES_TAG in fx_backup[binary_key], str(fx_backup.get(binary_key)))
+        check("v2.0.8: 백업 base64 값이 원본",
+              audioeq.decode_value(fx_backup[binary_key]) == binary)
+
+        # pywebview 로 나가는 경로 — api 상태에도 bytes 가 없어야 한다
+        from app.api import Api
+        from app.store import Store
+
+        api = Api(store=Store(d / "data.json"))
+        bridge_payload = {"audioeq": api.audio_state(force=True), "netopt": api.net_state(force=True)}
+        check("v2.0.8: api 상태 JSON 직렬화", _json_safe(bridge_payload))
+        check("v2.0.8: api 사운드 상태에 bytes 없음",
+              _json_safe(bridge_payload["audioeq"]["loudness"]["devices"]))
+
+        # 적용 전에 원래 bytes 를 망가뜨려 두고, 복구가 base64 → bytes 로 되돌리는지
+        reg.set("HKLM", fx_path, binary_key, b"\x00", 3)
+        reg.set("HKLM", fx_path, "{fc52a749-4be9-4510-8db4-1c88f8dd0b44},1", 0, 4)
+        restored = audioeq.restore_loudness(reg, path=d / "eq.json")
+        check("v2.0.8: restore_loudness JSON 직렬화", _json_safe(restored))
+        ok3, value3, kind3 = reg.get("HKLM", fx_path, binary_key)
+        check("v2.0.8: bytes 원본 복원 · REG_BINARY",
+              value3 == binary and kind3 == 3, str((value3, kind3)))
+        ok4, value4, kind4 = reg.get("HKLM", fx_path, "{fc52a749-4be9-4510-8db4-1c88f8dd0b44},1")
+        check("v2.0.8: DWORD 원복", value4 == 1 and kind4 == 4, str((value4, kind4)))
+        check("v2.0.8: 추가했던 값 제거",
+              not any(name in reg.values("HKLM", fx_path) for name, _ in audioeq.FX_EFFECT_VALUES))
+        check("v2.0.8: 문자열 값 유지",
+              reg.get("HKLM", fx_path, "{7f2b1c00-0000-4000-8000-000000000001},0")[1] == "keep me")
+    finally:
+        audioeq.IS_WINDOWS, netopt.IS_WINDOWS = old_audio, old_net
+        netopt.registry = original_registry
+
+    src = (ROOT / "app" / "audioeq.py").read_text(encoding="utf-8")
+    check("v2.0.8: audioeq 가 base64 태그로 저장", audioeq.BYTES_TAG in src and "b64encode" in src)
+    net_src = (ROOT / "app" / "netopt.py").read_text(encoding="utf-8")
+    check("v2.0.8: Registry.set 이 REG_BINARY 지원", "REG_BINARY" in net_src)
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_overlay, test_api,
@@ -2271,8 +2465,8 @@ def main() -> int:
                test_v203_scan_teams, test_v203_scout_overlay, test_v203_scout_speed,
                test_v203_shutdown, test_v203_overlay_scout_api, test_v205_nvidia_single,
                test_v206_api_savings, test_v207_overlay_thread, test_v207_accounts,
-               test_v207_recover, test_v207_ui_text, test_v207_banners, test_v207_netopt,
-               test_v207_audioeq, test_v207_share):
+               test_v207_recover, test_v207_ui_text, test_v208_banners, test_v207_netopt,
+               test_v207_audioeq, test_v207_share, test_v208_bytes):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
@@ -2286,11 +2480,11 @@ def main() -> int:
         traceback.print_exc()
         check("test_ui_v201 실행", False, str(exc))
     try:
-        test_v207_ui_banners()
+        test_v208_ui_banners()
     except Exception as exc:  # noqa: BLE001
         import traceback
         traceback.print_exc()
-        check("test_v207_ui_banners 실행", False, str(exc))
+        check("test_v208_ui_banners 실행", False, str(exc))
     try:
         shots = test_ui()
         print("screenshots:", len(shots))

@@ -2605,16 +2605,19 @@ button.hm-chip:hover{border-color:var(--ac22);color:var(--txt)}
 .pill-seg button.on{color:var(--txt)}
 .pill-seg button i{width:10px;height:10px;border-radius:50%;display:block;flex:0 0 10px}
 /* ==================================================================
-   v2.0.7 — 창 안 자체 배너 (우측 160×600 · 하단 728×90)
+   v2.0.8 — 창 안 자체 배너 (우측 160×600 · 하단 2칸 각 580×90)
    · 광고주가 없을 때는 자사 배너(문의 창구)가 기본
    · PRO 회원은 숨김 (body.ad-off)
    ================================================================== */
 .ad-rail{flex:0 0 176px;display:flex;justify-content:center;align-items:flex-start;
   padding:12px 16px 14px 0;position:relative;z-index:4}
 .ad-rail-slot{width:160px;height:600px;position:relative}
+/* v2.0.8 — 하단은 2칸 나란히 (본문 영역 폭에 맞춤 · 각 580×90 · 좁으면 같이 줄어든다) */
 .ad-bottom{flex:0 0 100px;height:100px;display:flex;align-items:center;justify-content:center;
-  padding:4px 16px 10px;position:relative;z-index:4}
-.ad-bottom-slot{width:728px;height:90px;position:relative}
+  padding:5px 192px 5px 76px;position:relative;z-index:4}
+.ad-bottom-slot{width:100%;height:90px;display:grid;
+  grid-template-columns:1fr 1fr;gap:12px}
+.ad-bottom-slot > .ad-card, .ad-bottom-slot > .ad-empty{min-width:0}
 body.ad-off .ad-rail, body.ad-off .ad-bottom{display:none}
 body.ad-off .main{margin-right:0}
 .ad-card{position:relative;display:block;width:100%;height:100%;border-radius:14px;overflow:hidden;
@@ -2667,16 +2670,17 @@ body.ad-off .main{margin-right:0}
 .ad-rail .ad-cta svg{width:11px;height:11px}
 .ad-rail .ad-foot{margin-top:9px;font-size:8.5px;font-weight:600;color:#68768C;text-align:center;
   letter-spacing:.01em}
-.ad-bottom .ad-in{position:relative;z-index:1;display:grid;grid-template-columns:1fr auto;
-  align-items:center;gap:14px;height:100%;padding:0 18px 0 20px}
-.ad-bottom .ad-title{font-size:14px;font-weight:900;letter-spacing:-.01em;white-space:nowrap;
+.ad-bottom .ad-in{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;gap:10px;height:100%;padding:0 13px 0 16px}
+.ad-bottom .ad-title{font-size:13px;font-weight:900;letter-spacing:-.01em;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
-.ad-bottom .ad-sub{font-size:10px;font-weight:600;color:#9AA8BC;margin-top:3px;white-space:nowrap;
+.ad-bottom .ad-sub{font-size:9.5px;font-weight:600;color:#9AA8BC;margin-top:3px;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
-.ad-bottom .ad-right{display:flex;align-items:center;gap:10px}
-.ad-bottom .ad-mail{font-family:var(--num);font-size:9.5px;font-weight:700;color:#7F8DA3}
-.ad-bottom .ad-cta{height:32px;padding:0 16px;border-radius:8px;display:flex;align-items:center;gap:6px;
-  font-size:11px;font-weight:800;color:#0B0D12;white-space:nowrap;
+.ad-bottom .ad-right{display:flex;align-items:center;gap:9px;flex:0 0 auto}
+.ad-bottom .ad-mail{font-family:var(--num);font-size:9px;font-weight:700;color:#7F8DA3;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.ad-bottom .ad-cta{height:31px;padding:0 14px;border-radius:8px;display:flex;align-items:center;gap:6px;
+  font-size:10.5px;font-weight:800;color:#0B0D12;white-space:nowrap;
   background:linear-gradient(180deg, #F6F8FC, var(--ad-accent, var(--ac)))}
 .ad-bottom .ad-cta svg{width:11px;height:11px}
 .ad-bottom .ad-tag{position:static;order:-1}
@@ -2684,6 +2688,7 @@ body.ad-off .main{margin-right:0}
   background:rgba(255,255,255,.015)}
 @media (max-width:1240px){
   .ad-rail{display:none}
+  .ad-bottom{padding-right:16px}
 }
 
 /* ---- v2.0.7 · 네트워크 · 사플 EQ 카드 ---- */
@@ -3521,7 +3526,7 @@ body.ad-off .main{margin-right:0}
     </aside>
   </div>
 
-  <!-- ================= v2.0.7 · 하단 가로 배너 (728×90) ================= -->
+  <!-- ================= v2.0.8 · 하단 가로 배너 2칸 (각 580×90) ================= -->
   <div class="ad-bottom" id="ad-bottom">
     <div class="ad-bottom-slot" id="ad-bottom-slot"></div>
   </div>
@@ -3557,7 +3562,7 @@ body.ad-off .main{margin-right:0}
         <button class="x" data-close="partner-mask">✕</button>
       </div>
       <div class="modal-bd" style="gap:9px">
-        <div class="mnote" style="display:block">서든어택 유저가 <b>매일 여는 앱</b>입니다 · 우측 세로(160×600)와 하단 가로(728×90) 자리에 클랜 모집·광고·제휴 배너를 넣을 수 있습니다.</div>
+        <div class="mnote" style="display:block">서든어택 유저가 <b>매일 여는 앱</b>입니다 · 우측 세로(160×600)와 하단 가로 2칸(각 580×90) 자리에 클랜 모집·광고·제휴 배너를 넣을 수 있습니다.</div>
         <div class="field"><label>문의 이메일</label>
           <div style="display:flex;gap:6px;align-items:center">
             <input id="partner-email" class="inp" value="ckdwns04176@gmail.com" readonly style="flex:1">

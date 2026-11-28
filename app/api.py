@@ -103,7 +103,7 @@ class Api:
         self._net_state_at = 0.0
         self._audio_state: dict[str, Any] | None = None
         self._audio_state_at = 0.0
-        # v2.0.7 — 창 안 자체 배너 (우측 160×600 · 하단 728×90)
+        # v2.0.8 — 창 안 자체 배너 (우측 160×600 · 하단 2칸 각 580×90)
         self.banners = banners_mod.BannerService(self.store)
         try:
             if self.banners.settings().get("banner_source") != "local":
@@ -971,7 +971,10 @@ class Api:
         except Exception:  # noqa: BLE001
             state = {}
         item = None
-        for row in (state.get("rail") or []) + (state.get("bottom") or []):
+        rows: list[dict[str, Any]] = []
+        for slot in ("rail", "bottom_left", "bottom_right"):
+            rows.extend(state.get(slot) or [])
+        for row in rows:
             if str(row.get("id")) == str(banner_id):
                 item = row
                 break
