@@ -189,9 +189,38 @@
     const message = (result && result.message) || fallback || '요청을 처리하지 못했습니다';
     const quota = !!(result && (result.quota || /한도|OPENAPI00007/.test(message)));
     toast(quota ? (message || '오늘 넥슨 API 일일 호출 한도(1,000건)를 초과했어요. 자정 이후 초기화됩니다')
-                : message, false, quota ? 8000 : 4200);
+                : prettyError(message, fallback), false, quota ? 8000 : 4200);
     return result;
   }
+
+  /* ------------------------------------------------------------------
+     v2.0.9 — 브리지 오류를 사람 말로
+     파이썬 예외 문구(Object of type ... is not JSON serializable, Traceback ...)나
+     영문 스택이 화면에 그대로 뜨지 않게 한국어 안내로 바꾸고, 원문은 콘솔에만 남긴다.
+     ------------------------------------------------------------------ */
+  function prettyError(raw, fallback) {
+    const text = String(raw == null ? '' : raw).trim();
+    if (!text) return fallback || '요청을 처리하지 못했습니다';
+    const low = text.toLowerCase();
+    if (/not json serializable|object of type|circular reference/.test(low)) {
+      return '앱 내부 값 변환에 실패했습니다 · 잠시 후 다시 시도해 주세요';
+    }
+    if (/traceback \(most recent|\.py\", line |attributeerror|keyerror|indexerror|valueerror|typeerror|nameerror|oserror|importerror/.test(low)) {
+      return '앱 내부 처리 중 오류가 났습니다 · 다시 시도해 주세요 (자세한 내용은 로그에 남겼습니다)';
+    }
+    if (/pywebview|bridge|is not a function|undefined is not/.test(low)) {
+      return '앱 연결이 잠시 끊겼습니다 · 다시 시도해 주세요';
+    }
+    if (/timed? ?out|timeout|시간이 지났/.test(low)) {
+      return '응답이 늦어지고 있습니다 · 잠시 후 다시 시도해 주세요';
+    }
+    if (/[a-z]{4,}\s+[a-z]{4,}/.test(low) && !/[가-힣]/.test(text)) {
+      /* 한국어가 전혀 없는 영문 예외 — 원문을 그대로 보여 주지 않는다 */
+      return fallback || '요청을 처리하지 못했습니다 · 잠시 후 다시 시도해 주세요';
+    }
+    return text;
+  }
+  AL.prettyError = prettyError;
 
   /* ------------------------------------------------------------------ API 호출 */
   async function call(name, ...args) {
@@ -202,7 +231,9 @@
       const result = await window.pywebview.api[name](...args);
       return result === undefined || result === null ? { ok: true } : result;
     } catch (err) {
-      return { ok: false, message: String((err && err.message) || err) };
+      const detail = String((err && err.message) || err);
+      try { console.error('[bridge] ' + name + ' failed:', detail); } catch (e) { /* ignore */ }
+      return { ok: false, message: prettyError(detail), detail };
     }
   }
   AL.call = call;
@@ -297,7 +328,7 @@
   }
 
   /* ==================================================================
-     v2.0.8 — 창 안 자체 배너 (우측 160×600 · 하단 2칸 나란히 각 580×90)
+     v2.0.8 — 창 안 자체 배너 (우측 160×600 · 하단 2칸 나란히 각 667×90 · v2.0.9 우하단 끝까지)
      ================================================================== */
   const AD_TAGS = { rail: '세로', bottom_left: '가로', bottom_right: '가로' };
 
@@ -622,6 +653,17 @@
     AL.uiScale = 100;
   }
 
+  /* v2.0.9 — 렌더러 하나가 터져도 화면 전체(스플래시·부팅)가 멈추지 않게 한다. */
+  function safeRender(label, fn) {
+    try {
+      return fn();
+    } catch (err) {
+      try { console.error('[render] ' + label + ' 실패', err); } catch (e) { /* ignore */ }
+      return undefined;
+    }
+  }
+  AL.safeRender = safeRender;
+
   function applyState(st) {
     if (!st) return;
     AL.state = st;
@@ -631,9 +673,9 @@
     const set = st.settings || {};
     const home = st.home || {};
     AL.meta = meta;
-    renderAccounts(st);
-    renderBanners(st);
-    renderTweaks(st);
+    safeRender('accounts', () => renderAccounts(st));
+    safeRender('banners', () => renderBanners(st));
+    safeRender('tweaks', () => renderTweaks(st));
     /* 설정창 닉네임 칸을 현재 계정과 맞춘다 (입력 중이면 건드리지 않는다). */
     syncNickInputs(String(home.nickname || (st.nexon || {}).nickname || set.nickname || '').trim());
 
@@ -712,25 +754,25 @@
     const lbMe = $('#lb-me-name');
     if (lbMe) lbMe.textContent = nick || '—';
 
-    /* ---------- 다시 그리기 ---------- */
-    refreshAll();
-    renderUtilsState(utils);
-    if (AL.peek) renderPeek(); else renderBarracks(barracks, st);
-    renderSettings(st);
-    renderAccount(st);
-    if (AL.syncOverlayPane) AL.syncOverlayPane(st);
-    renderCloudState(st);
-    renderUtilRecent(st);
-    if (typeof compactGrayNotes === 'function') compactGrayNotes();
-    renderUpdate(st.update);
-    renderTray(st.tray);
-    maybeShowDigest();
-    if (typeof drawHome === 'function') drawHome();
-    maybeShowOnboarding(st);
-    maybeShowUpdateGate(st);
-    maybeShowLogin(st);
-    maybeShowNickLink(st);
-    startTiltPoll();
+    /* ---------- 다시 그리기 (v2.0.9 — 한 렌더러가 터져도 나머지는 그린다) ---------- */
+    safeRender('refreshAll', refreshAll);
+    safeRender('utils', () => renderUtilsState(utils));
+    safeRender('barracks', () => (AL.peek ? renderPeek() : renderBarracks(barracks, st)));
+    safeRender('settings', () => renderSettings(st));
+    safeRender('account', () => renderAccount(st));
+    safeRender('overlay pane', () => { if (AL.syncOverlayPane) AL.syncOverlayPane(st); });
+    safeRender('cloud', () => renderCloudState(st));
+    safeRender('util recent', () => renderUtilRecent(st));
+    safeRender('notes', () => { if (typeof compactGrayNotes === 'function') compactGrayNotes(); });
+    safeRender('update', () => renderUpdate(st.update));
+    safeRender('tray', () => renderTray(st.tray));
+    safeRender('digest', maybeShowDigest);
+    safeRender('home', () => { if (typeof drawHome === 'function') drawHome(); });
+    safeRender('onboarding', () => maybeShowOnboarding(st));
+    safeRender('update gate', () => maybeShowUpdateGate(st));
+    safeRender('login', () => maybeShowLogin(st));
+    safeRender('nick link', () => maybeShowNickLink(st));
+    safeRender('tilt', startTiltPoll);
   }
   AL.applyState = applyState;
 
@@ -4039,14 +4081,14 @@
         }), BOOTSTRAP_TIMEOUT))
       ]);
     } catch (err) {
-      result = { ok: false, message: String((err && err.message) || err) };
+      result = { ok: false, message: prettyError(String((err && err.message) || err)) };
     }
     busy(false);
     if (!result || !result.ok) {
       phase = 'failed';
       AL.real = false;
       if (result && result.log_file) setLogHint(result.log_file);
-      const message = (result && result.message) || '앱 데이터를 불러오지 못했습니다';
+      const message = prettyError((result && result.message), '앱 데이터를 불러오지 못했습니다');
       if (DESKTOP) {
         splashFinish('앱 데이터를 불러오지 못했습니다');
         showBridgeError(message, ['앱은 실행됐지만 데이터를 불러오지 못했습니다.']);
@@ -4067,7 +4109,7 @@
       phase = 'failed';
       AL.real = false;
       splashFinish('화면을 그리지 못했습니다');
-      showBridgeError('화면을 그리지 못했습니다 · ' + String((err && err.message) || err), []);
+      showBridgeError('화면을 그리지 못했습니다 · ' + prettyError(String((err && err.message) || err)), []);
       return;
     }
     splashSet(92, '화면을 그리는 중…');

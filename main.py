@@ -171,11 +171,12 @@ def _os_scale() -> float:
             return float(percent) / 100.0
     except Exception:  # noqa: BLE001 - 구형 윈도우
         try:
-            import ctypes
-
-            dc = ctypes.windll.user32.GetDC(0)
-            dpi = ctypes.windll.gdi32.GetDeviceCaps(dc, 88)   # LOGPIXELSX
-            ctypes.windll.user32.ReleaseDC(0, dc)
+            # v2.0.9 — GetDC/ReleaseDC/GetDeviceCaps 를 64비트 안전 서명으로 부른다.
+            # (예전에는 HDC 가 32비트 int 로 잘려 배율을 엉뚱하게 읽을 수 있었다)
+            user32 = winutil.win_lib("user32")
+            dc = user32.GetDC(None)
+            dpi = winutil.win_lib("gdi32").GetDeviceCaps(dc, 88)   # LOGPIXELSX
+            user32.ReleaseDC(None, dc)
             if dpi:
                 return float(dpi) / 96.0
         except Exception:  # noqa: BLE001

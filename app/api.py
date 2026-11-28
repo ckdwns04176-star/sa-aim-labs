@@ -6,9 +6,13 @@ without losing the page.
 """
 from __future__ import annotations
 
+import base64
 import datetime as _dt
+import functools
+import inspect
 import json
 import logging
+import math
 import os
 import platform
 import time
@@ -24,6 +28,112 @@ from .store import Store, now_iso, scrub_secrets as store_scrub, today_str
 MATCH_REFRESH_SECONDS = 65
 
 log = logging.getLogger("api")
+
+
+# ======================================================================
+# v2.0.9 — 브리지 반환값 JSON 안전 변환
+# ======================================================================
+# pywebview 는 js_api 메서드의 반환값을 ``json.dumps(result)`` 로 직렬화한다.
+# bytes·Path·set·datetime 같은 값이 **어느 한 메서드**에서라도 섞이면 그 호출이
+# 통째로 실패하고 UI 에는 "Object of type ... is not JSON serializable" 이 뜬다
+# (v2.0.8 에서 사플 EQ 상태의 bytes 로 한 번 터졌다).
+# 그래서 개별 메서드를 고치는 대신 공개 메서드 전체에 이 변환기를 씌워
+# 어떤 경로에서도 직렬화 오류가 날 수 없게 막는다.
+_JSON_MAX_DEPTH = 24
+_JSON_MAX_STR = 4000
+
+
+def json_safe(value: Any, _depth: int = 0, _seen: set[int] | None = None) -> Any:
+    """무엇이 오더라도 ``json.dumps`` 가능한 값으로 바꾼다."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if _depth > _JSON_MAX_DEPTH:
+        return str(value)[:_JSON_MAX_STR]
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        try:
+            return raw.decode("utf-8")
+        except (UnicodeDecodeError, ValueError):
+            return base64.b64encode(raw).decode("ascii")
+    if isinstance(value, (Path, os.PathLike)):
+        return os.fspath(value)
+    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
+        try:
+            return value.isoformat()
+        except (ValueError, TypeError):
+            return str(value)
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds()
+    try:
+        from decimal import Decimal
+
+        if isinstance(value, Decimal):
+            return float(value)
+    except Exception:  # noqa: BLE001 - decimal 은 표준 라이브러리지만 방어
+        pass
+    if isinstance(value, BaseException):
+        return str(value)
+
+    _seen = _seen if _seen is not None else set()
+    marker = id(value)
+    if isinstance(value, (dict, list, tuple, set, frozenset)):
+        if marker in _seen:            # 순환 참조 — 문자열로 끊는다
+            return "[순환 참조]"
+        _seen.add(marker)
+        try:
+            if isinstance(value, dict):
+                out: dict[str, Any] = {}
+                for key, item in value.items():
+                    name = key if isinstance(key, str) else json_safe(key, _depth + 1, _seen)
+                    out[str(name)] = json_safe(item, _depth + 1, _seen)
+                return out
+            return [json_safe(item, _depth + 1, _seen) for item in value]
+        finally:
+            _seen.discard(marker)
+
+    # dataclass · Enum · to_dict() 를 가진 객체
+    try:
+        import dataclasses
+        import enum
+
+        if isinstance(value, enum.Enum):
+            return json_safe(value.value, _depth + 1, _seen)
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            return json_safe(dataclasses.asdict(value), _depth + 1, _seen)
+    except Exception:  # noqa: BLE001
+        pass
+    for getter in ("to_dict", "as_dict", "to_json"):
+        fn = getattr(value, getter, None)
+        if callable(fn):
+            try:
+                return json_safe(fn(), _depth + 1, _seen)
+            except Exception:  # noqa: BLE001 - 변환 실패는 문자열로
+                break
+    try:
+        return str(value)[:_JSON_MAX_STR]
+    except Exception:  # noqa: BLE001 - __str__ 마저 터지는 객체
+        return f"<{type(value).__name__}>"
+
+
+def _bridge_json_safe(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """공개 브리지 메서드의 반환값을 JSON 안전하게 만든다 (서명은 그대로 유지)."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return json_safe(fn(*args, **kwargs))
+
+    # pywebview 는 ``inspect.getfullargspec`` 으로 JS 쪽 인자 이름을 만든다.
+    # ``*args`` 래퍼의 빈 목록이 넘어가지 않도록 원본 서명을 붙여 둔다.
+    try:
+        wrapper.__signature__ = inspect.signature(fn)  # type: ignore[attr-defined]
+    except (TypeError, ValueError):  # noqa: BLE001
+        pass
+    wrapper._bridge_safe = True  # type: ignore[attr-defined]
+    return wrapper
 
 # pywebview builds ``window.pywebview.api`` by walking *every public attribute*
 # of the js_api object (``webview.util.inject_pywebview`` → ``get_functions``)
@@ -103,7 +213,7 @@ class Api:
         self._net_state_at = 0.0
         self._audio_state: dict[str, Any] | None = None
         self._audio_state_at = 0.0
-        # v2.0.8 — 창 안 자체 배너 (우측 160×600 · 하단 2칸 각 580×90)
+        # v2.0.8 — 창 안 자체 배너 (우측 160×600 · 하단 2칸 각 667×90)
         self.banners = banners_mod.BannerService(self.store)
         try:
             if self.banners.settings().get("banner_source") != "local":
@@ -322,8 +432,8 @@ class Api:
             guard = _GUARD_REF
             if guard is not None and hasattr(guard, "pause"):
                 guard.pause(1.5)
-            ctypes.windll.user32.ReleaseCapture()  # type: ignore[attr-defined]
-            ctypes.windll.user32.SendMessageW(  # type: ignore[attr-defined]
+            winutil.win_lib("user32").ReleaseCapture()  # type: ignore[attr-defined]
+            winutil.win_lib("user32").SendMessageW(  # type: ignore[attr-defined]
                 ctypes.c_void_p(handle), 0x00A1, 2, 0   # WM_NCLBUTTONDOWN, HTCAPTION
             )
             return self._ok(supported=True, mode="wm-nclbuttondown")
@@ -347,7 +457,7 @@ class Api:
             try:
                 import ctypes
 
-                found = ctypes.windll.user32.FindWindowW(None, paths.APP_TITLE)  # type: ignore[attr-defined]
+                found = winutil.win_lib("user32").FindWindowW(None, paths.APP_TITLE)  # type: ignore[attr-defined]
                 return int(found) or None
             except Exception:  # noqa: BLE001
                 return None
@@ -405,6 +515,19 @@ class Api:
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             return self._err(exc)
+
+    def _safe_state(self, label: str, fn: Callable[[], Any], default: Any) -> Any:
+        """상태 한 조각을 계산하다 터져도 화면 전체를 막지 않는다 (v2.0.9).
+
+        레지스트리 권한·드라이버/DLL 미설치·오디오 장치 없음·파일 잠금 같은
+        윈도우 환경 문제로 ``_build_state`` 가 통째로 실패하면 UI 는 아무것도
+        못 그린다.  그런 값은 기본값으로 두고 나머지는 정상 표시한다.
+        """
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001 - 부분 실패는 기본값으로
+            log.exception("state · %s failed", label)
+            return default
 
     def _build_state(self, light: bool = False) -> dict[str, Any]:
         """화면 첫 페인트용 상태 — **서든어택 전적**만 담는다.
@@ -504,7 +627,7 @@ class Api:
             form = insights.recent_form(matches, 8)
         except Exception:  # noqa: BLE001
             form = insights.recent_form([], 8)
-        weak_maps = insights.weak_maps(maps, 3)
+        weak_maps = self._safe_state("weak maps", lambda: insights.weak_maps(maps, 3), [])
 
         # ── 유틸(엔비디아 · 마우스) ──────────────────────────────────
         if light:
@@ -519,7 +642,11 @@ class Api:
                 "last_restore_at": store.utils().get("last_restore_at"),
             }
         else:
-            utils_state = self._drs_summary()
+            utils_state = self._safe_state("drs summary", self._drs_summary,
+                                           {"pending": False, "supported": os.name == "nt",
+                                            "mode": None, "alias": False, "backups": [],
+                                            "points": [], "modes": {}, "missing": [],
+                                            "error": "상태를 읽지 못했습니다", "needs_admin": False})
             try:
                 utils_state["accel"] = winutil.get_mouse_accel() if os.name == "nt" else store.utils().get("accel")
             except Exception:  # noqa: BLE001
@@ -568,9 +695,13 @@ class Api:
             deltas = v150.delta_badges(store.barracks_history())
         except Exception:  # noqa: BLE001
             deltas = []
-        links = self._barracks_links(barracks)
-        overlay_settings = self._overlay_settings()
-        overlay_state = {**self._overlay.state(), **{
+        links = self._safe_state("barracks links", lambda: self._barracks_links(barracks), {})
+        overlay_settings = self._safe_state("overlay settings", self._overlay_settings,
+                                            {"enabled": False, "hotkey_lobby": "", "hotkey_scout": "",
+                                             "toast_enabled": False, "toast_auto": False,
+                                             "toast_position": ""})
+        overlay_core = self._safe_state("overlay", self._overlay.state, {})
+        overlay_state = {**overlay_core, **{
             "enabled": overlay_settings["enabled"],
             "hotkey_lobby": overlay_settings["hotkey_lobby"],
             "hotkey_scout": overlay_settings["hotkey_scout"],
@@ -578,6 +709,30 @@ class Api:
             "toast_auto": overlay_settings["toast_auto"],
             "toast_position": overlay_settings["toast_position"],
         }}
+
+        # ── v2.0.9 — 윈도우·파일·네트워크를 건드리는 조각은 따로 감싼다.
+        #    하나가 실패해도 나머지 화면은 그대로 뜬다.
+        plan_name = str(((account_state or {}).get("plan") or {}).get("plan") or "")
+        accounts_payload = self._safe_state("accounts", store.accounts_state, {})
+        banners_payload = self._safe_state("banners", lambda: self.banners.state(plan_name), {})
+        leaderboard_payload = self._safe_state("leaderboard",
+                                               lambda: nexon.leaderboard_payload(members), {})
+        map_index_payload = self._safe_state("map index", v150.map_index_payload, {})
+        update_payload = self._safe_state("update", updates.cached, {})
+        tray_payload = self._safe_state("tray", self._tray_state, {})
+        hotkeys_payload = self._safe_state("hotkeys", self._hotkeys.state, {})
+        presets_payload = self._safe_state(
+            "party presets", lambda: party_lobby.preset_payload(store.party_presets()), {})
+        steam_ok = self._safe_state("steam", winutil.steam_installed, False)
+        admin_ok = self._safe_state("admin", winutil.is_admin, False)
+        net_payload = self._safe_state(
+            "network state", lambda: self.net_state(pending=light),
+            {"supported": os.name == "nt", "pending": bool(light), "applied": False,
+             "label": "확인 실패", "counts": {}, "done": 0, "total": 0})
+        audio_payload = self._safe_state(
+            "audio state", lambda: self.audio_state(pending=light),
+            {"supported": os.name == "nt", "pending": bool(light), "applied": False,
+             "label": "확인 실패", "counts": {}, "done": 0, "total": 0})
 
         return {
             "meta": {
@@ -588,8 +743,8 @@ class Api:
                 "portable": paths.portable_mode(),
                 "data_dir": str(paths.data_dir()),
                 "data_file": str(store.path),
-                "is_admin": winutil.is_admin(),
-                "steam": winutil.steam_installed(),
+                "is_admin": admin_ok,
+                "steam": steam_ok,
                 "load_error": store.load_error,
                 "now": now_iso(),
                 "today": today_str(),
@@ -598,10 +753,10 @@ class Api:
                 "mode": "suddenattack",
             },
             "settings": settings,
-            "accounts": store.accounts_state(),
-            "banners": self.banners.state(str(((account_state or {}).get("plan") or {}).get("plan") or "")),
-            "netopt": self.net_state(pending=light),
-            "audioeq": self.audio_state(pending=light),
+            "accounts": accounts_payload,
+            "banners": banners_payload,
+            "netopt": net_payload,
+            "audioeq": audio_payload,
             "nexon": {
                 "connected": bool((store.settings.get("api_key") or "").strip()),
                 "nickname": store.settings.get("nickname") or "",
@@ -612,7 +767,7 @@ class Api:
                 "key_required": False,
             },
             "barracks": barracks,
-            "leaderboard": nexon.leaderboard_payload(members),
+            "leaderboard": leaderboard_payload,
             "home": {
                 "rank": rank,
                 "condition": condition,
@@ -632,7 +787,7 @@ class Api:
             },
             "play_grass": grass,
             "weak_maps": weak_maps,
-            "map_index": v150.map_index_payload(),
+            "map_index": map_index_payload,
             "memos": dict(store.memos()),
             "utils": utils_state,
             "cloud": cloud_state,
@@ -640,8 +795,8 @@ class Api:
             "auth": {"signed_in": account_state.get("signed_in"),
                      "email": account_state.get("email"), "plan": account_state.get("plan")},
             "goals": goals,
-            "update": updates.cached(),
-            "tray": self._tray_state(),
+            "update": update_payload,
+            "tray": tray_payload,
             "digest": digest,
             "map_guides": guides,
             "condition": condition,
@@ -674,10 +829,10 @@ class Api:
             "match_refresh": {"interval": self._match_interval, **self._match_refresh},
             "recency": {"newest_match": (barracks or {}).get("newest_match") or ""},
             "overlay": {**overlay_state, "settings": overlay_settings,
-                        "hotkeys": self._hotkeys.state(),
+                        "hotkeys": hotkeys_payload,
                         "last_scan": list(store.overlay_cache().get("last_scan") or [])[:5],
                         "last_scan_at": store.overlay_cache().get("last_scan_at")},
-            "party_presets": party_lobby.preset_payload(store.party_presets()),
+            "party_presets": presets_payload,
             "attribution": "Data based on NEXON Open API",
             "cache_cleanup": self._cache_cleanup or {"ok": True, "skipped": True},
             "guest": not bool((store.settings.get("nickname") or "").strip()) and not bool(barracks),
@@ -1716,12 +1871,26 @@ class Api:
             st = self._drs().state()
         except Exception as exc:  # noqa: BLE001
             st = {"supported": False, "error": str(exc), "backups": [], "modes": {},
-                  "mode": None, "game_running": None, "writable": False, "last_backup": None}
-        st["points"] = self.store.utils().get("nvidia", {}).get("points", [])[:3]
-        st["needs_admin"] = bool(st.get("supported") and st.get("drs_exists") and not st.get("writable"))
-        pending = nvidia.read_result()
-        if pending:
-            st["elevated_result"] = pending
+                  "mode": None, "game_running": None, "writable": False, "last_backup": None,
+                  "drs_exists": False, "drs_dir": "", "missing": [], "accel": None,
+                  "needs_admin": False,
+                  "stairfix": {"ready": False, "applied": False, "value": None,
+                               "label": "확인 실패", "target": "0x00401241", "verified": False}}
+        # v2.0.9 — 저장 파일이 깨져 있어도 유틸 상태가 통째로 터지지 않게
+        try:
+            st["points"] = ((self.store.utils().get("nvidia") or {}).get("points") or [])[:3]
+            st["needs_admin"] = bool(st.get("supported") and st.get("drs_exists")
+                                     and not st.get("writable"))
+        except Exception:  # noqa: BLE001
+            log.debug("drs summary · points failed", exc_info=True)
+            st.setdefault("points", [])
+            st.setdefault("needs_admin", False)
+        try:
+            pending = nvidia.read_result()
+            if pending:
+                st["elevated_result"] = pending
+        except Exception:  # noqa: BLE001 - 결과 파일 손상은 무시
+            log.debug("drs summary · read_result failed", exc_info=True)
         self._drs_state, self._drs_state_at = st, time.monotonic()
         return dict(st)
 
@@ -3022,7 +3191,7 @@ class Api:
         try:
             import ctypes
 
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32 = winutil.win_lib("user32")  # type: ignore[attr-defined]
             if user32.IsIconic(ctypes.c_void_p(handle)):
                 return True
             if not user32.IsWindowVisible(ctypes.c_void_p(handle)):
@@ -3539,3 +3708,24 @@ def _sample_scout_rows() -> list[dict[str, Any]]:
         row["badge"] = _sc.badge_text(row)
         rows.append(row)
     return rows
+
+
+# ======================================================================
+# v2.0.9 — 공개 메서드 전체에 JSON 안전 변환을 씌운다.
+#   · ``_serializable = False`` (JS 에 노출하지 않는 메서드) 는 건드리지 않는다.
+#   · property·클래스는 제외.  이미 감싼 메서드는 다시 감싸지 않는다.
+# ======================================================================
+def _wrap_api_for_bridge(cls: type) -> None:
+    for name, member in list(vars(cls).items()):
+        if name.startswith("_") or isinstance(member, (property, staticmethod, classmethod, type)):
+            continue
+        if not callable(member):
+            continue
+        if getattr(member, "_serializable", True) is False:
+            continue
+        if getattr(member, "_bridge_safe", False):
+            continue
+        setattr(cls, name, _bridge_json_safe(member))
+
+
+_wrap_api_for_bridge(Api)

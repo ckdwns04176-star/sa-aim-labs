@@ -1975,7 +1975,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.0.8: 버전 2.0.8", paths_mod.APP_VERSION == "2.0.8", paths_mod.APP_VERSION)
+    check("v2.0.9: 버전 2.0.9", paths_mod.APP_VERSION == "2.0.9", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -2005,9 +2005,10 @@ def test_v208_banners() -> None:
     state = svc.state("free")
     check("v2.0.8: 자사 배너 기본", state["visible"] and state["origin"] == "local", str(state.get("origin")))
     check("v2.0.8: 세로 배너 160×600", tuple(state["sizes"]["rail"]) == (160, 600))
-    check("v2.0.8: 하단 2칸 595×90",
-          tuple(state["sizes"]["bottom_left"]) == (580, 90)
-          and tuple(state["sizes"]["bottom_right"]) == (580, 90))
+    check("v2.0.9: 하단 2칸 667×90 (우하단 끝까지)",
+          tuple(state["sizes"]["bottom_left"]) == (667, 90)
+          and tuple(state["sizes"]["bottom_right"]) == (667, 90),
+          str(state["sizes"]))
     check("v2.0.8: 하단 왼쪽·오른쪽 배너 존재",
           len(state["bottom_left"]) == 1 and len(state["bottom_right"]) == 1,
           str((len(state["bottom_left"]), len(state["bottom_right"]))))
@@ -2249,12 +2250,40 @@ def test_v208_ui_banners() -> None:
         check("v2.0.8 UI: 하단 배너 2칸", len(cards) == 2, str(cards))
         check("v2.0.8 UI: 하단 왼쪽·오른쪽 슬롯",
               [c["slot"] for c in cards] == ["bottom_left", "bottom_right"], str(cards[:2]))
-        check("v2.0.8 UI: 하단 2칸 각 580×90",
-              all(c["w"] in (579, 580, 581) and c["h"] == 90 for c in cards), str(cards))
+        check("v2.0.9 UI: 하단 2칸 각 667×90",
+              all(c["w"] in (666, 667, 668) and c["h"] == 90 for c in cards), str(cards))
         check("v2.0.8 UI: 하단 2칸 같은 줄",
               len({c["y"] for c in cards}) == 1, str([c["y"] for c in cards]))
         check("v2.0.8 UI: 하단 2칸 겹침 없음 · 좌우 순서",
               cards[1]["x"] - (cards[0]["x"] + cards[0]["w"]) >= 8, str(cards))
+        # v2.0.9 — 하단 2칸이 우측 세로 배너 아래 모서리까지 이어진다
+        edges = page.evaluate("""()=>{
+            const rail=document.querySelector('#ad-rail-slot .ad-card').getBoundingClientRect();
+            const rb=[...document.querySelectorAll('#ad-bottom-slot .ad-card')][1].getBoundingClientRect();
+            const main=document.querySelector('#s-home .card').getBoundingClientRect();
+            return {railRight:Math.round(rail.right), railBottom:Math.round(rail.bottom),
+                    rightRight:Math.round(rb.right), rightBottom:Math.round(rb.bottom),
+                    mainRight:Math.round(main.right), vw:innerWidth, vh:innerHeight};}""")
+        check("v2.0.9 UI: 하단 오른쪽 = 우측 배너 오른쪽 선",
+              abs(edges["rightRight"] - edges["railRight"]) <= 1, str(edges))
+        check("v2.0.9 UI: 우하단 빈 모서리 없음 (창 끝까지)",
+              edges["rightRight"] >= edges["vw"] - 18 and edges["rightBottom"] >= edges["vh"] - 12,
+              str(edges))
+        check("v2.0.9 UI: 하단 2칸이 본문 폭보다 넓다",
+              edges["rightRight"] > edges["mainRight"] + 100, str(edges))
+        # PRO 숨김 — 세로·하단 배너가 함께 사라지고 본문이 그 자리를 채운다
+        hidden = page.evaluate("""()=>{document.body.classList.add('ad-off');
+            const railEl=document.querySelector('.ad-rail'), botEl=document.querySelector('.ad-bottom');
+            const box=document.querySelector('#s-home').getBoundingClientRect();
+            const out={rail:getComputedStyle(railEl).display, bottom:getComputedStyle(botEl).display,
+                       mainH:Math.round(box.height), mainW:Math.round(box.width), vw:innerWidth, vh:innerHeight};
+            document.body.classList.remove('ad-off');
+            return out;}""")
+        check("v2.0.9 UI: PRO 숨김 시 세로·하단 배너 함께 숨김",
+              hidden["rail"] == "none" and hidden["bottom"] == "none", str(hidden))
+        check("v2.0.9 UI: PRO 숨김 시 본문이 아래·오른쪽을 채운다",
+              hidden["mainH"] >= hidden["vh"] - 60 and hidden["mainW"] >= hidden["vw"] - 70,
+              str(hidden))
         check("v2.0.8 UI: 하단 2칸 서로 다른 배너",
               cards[0]["id"] != cards[1]["id"], str([c["id"] for c in cards]))
         check("v2.0.8 UI: 배너 3칸 (세로+하단 2칸)",
@@ -2456,6 +2485,186 @@ def test_v208_bytes() -> None:
     check("v2.0.8: Registry.set 이 REG_BINARY 지원", "REG_BINARY" in net_src)
 
 
+# ======================================================================
+# v2.0.9 — 브리지 JSON 안전 · 64비트 ctypes 서명
+# ======================================================================
+def test_v209_bridge_json() -> None:
+    """공개 브리지 메서드 반환값이 어떤 타입이어도 json.dumps 가 터지지 않는다."""
+    import inspect
+
+    from app.api import Api, json_safe
+    from app.store import Store
+
+    mixed = {"b": b"\x00\xff", "p": Path("/tmp/x"), "s": {3, 1}, "t": (1, 2),
+             "d": dt.datetime(2026, 1, 2, 3, 4, 5), "dd": dt.timedelta(seconds=90),
+             "nan": float("inf"), "err": ValueError("boom"), "nested": [{"k": b"ok"}]}
+    safe = json_safe(mixed)
+    json.dumps(safe, ensure_ascii=False)
+    check("v2.0.9: bytes → 문자열", isinstance(safe["b"], str), repr(safe["b"]))
+    check("v2.0.9: Path → 경로 문자열", safe["p"] == "/tmp/x", str(safe["p"]))
+    check("v2.0.9: set/tuple → 목록", sorted(safe["s"]) == [1, 3] and safe["t"] == [1, 2], str(safe["s"]))
+    check("v2.0.9: datetime → ISO 문자열", str(safe["d"]).startswith("2026-01-02T03:04:05"), str(safe["d"]))
+    check("v2.0.9: timedelta → 초", safe["dd"] == 90.0, str(safe["dd"]))
+    check("v2.0.9: inf/nan → None", safe["nan"] is None)
+    check("v2.0.9: 예외 → 문자열", isinstance(safe["err"], str))
+    cycle: dict[str, Any] = {}
+    cycle["self"] = cycle
+    check("v2.0.9: 순환 참조도 직렬화", bool(json.dumps(json_safe(cycle), ensure_ascii=False)))
+
+    check("v2.0.9: 공개 메서드 서명 유지",
+          inspect.getfullargspec(Api.save_member_memo).args == ["self", "nickname", "text"],
+          str(inspect.getfullargspec(Api.save_member_memo).args))
+    check("v2.0.9: 공개 메서드에 JSON 변환기",
+          getattr(Api.get_state, "_bridge_safe", False) is True
+          and getattr(Api.banner_state, "_bridge_safe", False) is True)
+    check("v2.0.9: JS 미노출 메서드는 그대로",
+          getattr(Api.set_display, "_bridge_safe", False) is not True
+          and getattr(Api.effective_ui_scale, "_bridge_safe", False) is not True)
+
+    d = Path(tempfile.mkdtemp(prefix="sa_json_"))
+    api = Api(store=Store(d / "data.json"))
+    calls = [("get_state", api.get_state), ("bridge_ping", api.bridge_ping),
+             ("banner_state", api.banner_state), ("account_state", api.account_state),
+             ("overlay_state", api.overlay_state), ("tray_state", api.tray_state),
+             ("app_info", api.app_info), ("net_state", lambda: api.net_state(force=True)),
+             ("audio_state", lambda: api.audio_state(force=True)),
+             ("nvidia_state", api.get_nvidia_state), ("tilt_state", api.tilt_state)]
+    bad: list[str] = []
+    for name, fn in calls:
+        try:
+            json.dumps(fn(), ensure_ascii=False)
+        except Exception as exc:  # noqa: BLE001 - 어떤 경로든 오면 실패
+            bad.append(f"{name}: {type(exc).__name__} {exc}")
+    check("v2.0.9: 주요 메서드 반환값 전부 JSON 직렬화", not bad, str(bad))
+
+
+def test_v209_ctypes_sigs() -> None:
+    """native_overlay 의 Win32·GDI+ 서명 인자 수가 호출부와 100% 일치한다."""
+    import ast
+
+    from app import native_overlay
+
+    src = (ROOT / "app" / "native_overlay.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+
+    def name_of(node: ast.AST) -> str | None:
+        return node.attr if isinstance(node, ast.Attribute) else None
+
+    # 1) _Win32.__init__ 의 sig(fn, restype, *argtypes) 등록 표
+    reg: dict[str, int] = {}
+    font_args: list[ast.AST] = []
+    for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "_Win32"]:
+        for fn_node in [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"]:
+            for call in [n for n in ast.walk(fn_node) if isinstance(n, ast.Call)]:
+                if isinstance(call.func, ast.Name) and call.func.id == "sig" and len(call.args) >= 2:
+                    label = name_of(call.args[0])
+                    if label:
+                        reg[label] = len(call.args) - 2   # fn · restype 제외
+                        if label == "CreateFontW":
+                            font_args = list(call.args)
+    check("v2.0.9: CreateFontW 14인자 등록", reg.get("CreateFontW") == 14, str(reg.get("CreateFontW")))
+    check("v2.0.9: CreateFontW = c_int 5 + DWORD 8 + LPCWSTR 1",
+          len(font_args) == 16
+          and [name_of(a) for a in font_args[2:7]] == ["c_int"] * 5
+          and [name_of(a) for a in font_args[7:15]] == ["DWORD"] * 8
+          and name_of(font_args[15]) == "LPCWSTR",
+          str([name_of(a) for a in font_args]))
+
+    # 2) 모듈 안의 모든 Win32 호출 인자 수
+    bad: list[str] = []
+    for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
+        if not isinstance(call.func, ast.Attribute):
+            continue
+        label = call.func.attr
+        if label not in reg or any(isinstance(a, ast.Starred) for a in call.args):
+            continue
+        if len(call.args) != reg[label]:
+            bad.append(f"{label} L{getattr(call, 'lineno', '?')}: {len(call.args)} != {reg[label]}")
+    check("v2.0.9: Win32 서명·호출 인자 수 일치", not bad, "; ".join(bad[:6]))
+
+    # 3) _GdiPlus._bind 등록과 gp.* 호출
+    gdi: dict[str, int] = {}
+    for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "_GdiPlus"]:
+        for fn_node in [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_bind"]:
+            for stmt in [n for n in ast.walk(fn_node) if isinstance(n, ast.Assign)]:
+                val = stmt.value
+                if (isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute)
+                        and val.func.attr == "_fn" and val.args):
+                    target = stmt.targets[0]
+                    if isinstance(target, ast.Attribute):
+                        gdi[target.attr] = len(val.args) - 2   # name · restype 제외
+    gdi_bad: list[str] = []
+    for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
+        if not isinstance(call.func, ast.Attribute):
+            continue
+        if not (isinstance(call.func.value, ast.Name) and call.func.value.id == "gp"):
+            continue
+        label = call.func.attr
+        if label not in gdi or any(isinstance(a, ast.Starred) for a in call.args):
+            continue
+        if len(call.args) != gdi[label]:
+            gdi_bad.append(f"{label} L{getattr(call, 'lineno', '?')}: {len(call.args)} != {gdi[label]}")
+    check("v2.0.9: GDI+ 서명·호출 인자 수 일치 (등록 %d개)" % len(gdi), not gdi_bad,
+          "; ".join(gdi_bad[:6]))
+
+    # 4) 가짜 DLL 로 _Win32 를 실제 생성 — argtypes 가 14개인지 런타임 확인
+    class _FakeDll:
+        def __init__(self, name: str = "x", **_kw: Any) -> None:
+            self._fns: dict[str, Any] = {}
+
+        def __getattr__(self, item: str) -> Any:
+            if item.startswith("__"):
+                raise AttributeError(item)
+            fns = object.__getattribute__(self, "_fns")
+            if item not in fns:
+                fns[item] = type("F", (), {"argtypes": None, "restype": None})()
+            return fns[item]
+
+    had = hasattr(ctypes, "WinDLL")
+    old_lib = getattr(ctypes, "WinDLL", None)
+    old_win = native_overlay._WIN32
+    ctypes.WinDLL = _FakeDll  # type: ignore[attr-defined]
+    try:
+        native_overlay._WIN32 = None
+        win = native_overlay._Win32()
+        check("v2.0.9: CreateFontW 실제 등록 14개",
+              len(win.gdi32.CreateFontW.argtypes or []) == 14,
+              str(win.gdi32.CreateFontW.argtypes))
+    finally:
+        native_overlay._WIN32 = old_win
+        if had:
+            ctypes.WinDLL = old_lib  # type: ignore[attr-defined]
+        else:
+            del ctypes.WinDLL  # type: ignore[attr-defined]
+
+
+def test_v209_win64_signatures() -> None:
+    """winutil/api/hotkeys 의 Win32 서명이 64비트 핸들에 안전한지."""
+    from app import winutil
+
+    sigs = winutil._nt_sigs()
+    for label in ("GetForegroundWindow", "FindWindowW", "FindWindowExW", "MonitorFromPoint",
+                  "MonitorFromWindow", "OpenProcess", "GlobalAlloc", "GlobalLock",
+                  "CreateWindowExW", "LoadIconW", "GetClipboardData", "SetClipboardData"):
+        check(f"v2.0.9: {label} 핸들 반환 = c_void_p",
+              sigs.get(label, (None,))[0] is ctypes.c_void_p, str((sigs.get(label) or (None,))[0]))
+    check("v2.0.9: GetWindowLongPtrW = c_ssize_t",
+          sigs["GetWindowLongPtrW"][0] is ctypes.c_ssize_t)
+    check("v2.0.9: GetWindowThreadProcessId 2인자",
+          len(sigs["GetWindowThreadProcessId"][1] or ()) == 2)
+    check("v2.0.9: GetDpiForWindow = UINT", sigs["GetDpiForWindow"][0] is ctypes.c_uint)
+    check("v2.0.9: EnumWindows 는 콜백 타입 보존(restype 만)",
+          sigs["EnumWindows"][1] is None and sigs["EnumWindows"][0] is not None)
+
+    for rel in ("app/winutil.py", "app/api.py", "app/hotkeys.py"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        check(f"v2.0.9: {rel} 에 ctypes.windll 직접 호출 없음", "ctypes.windll" not in text)
+    check("v2.0.9: win_lib 헬퍼 한 곳에서 서명 관리",
+          "def win_lib(" in (ROOT / "app" / "winutil.py").read_text(encoding="utf-8")
+          and "win_lib(" in (ROOT / "app" / "api.py").read_text(encoding="utf-8")
+          and "win_lib(" in (ROOT / "app" / "hotkeys.py").read_text(encoding="utf-8"))
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_overlay, test_api,
@@ -2466,7 +2675,8 @@ def main() -> int:
                test_v203_shutdown, test_v203_overlay_scout_api, test_v205_nvidia_single,
                test_v206_api_savings, test_v207_overlay_thread, test_v207_accounts,
                test_v207_recover, test_v207_ui_text, test_v208_banners, test_v207_netopt,
-               test_v207_audioeq, test_v207_share, test_v208_bytes):
+               test_v207_audioeq, test_v207_share, test_v208_bytes, test_v209_bridge_json,
+               test_v209_ctypes_sigs, test_v209_win64_signatures):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

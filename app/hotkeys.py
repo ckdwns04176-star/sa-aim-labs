@@ -16,6 +16,8 @@ import os
 import threading
 from typing import Any, Callable
 
+from .winutil import win_lib
+
 log = logging.getLogger("hotkeys")
 
 WM_HOTKEY = 0x0312
@@ -100,7 +102,7 @@ class HotkeyListener:
         thread = self._thread
         if thread and thread.is_alive() and self._thread_id:
             try:
-                ctypes.windll.user32.PostThreadMessageW(int(self._thread_id), WM_QUIT, 0, 0)  # type: ignore[attr-defined]
+                win_lib("user32").PostThreadMessageW(int(self._thread_id), WM_QUIT, 0, 0)  # type: ignore[attr-defined]
             except Exception:  # noqa: BLE001
                 pass
         self._thread = None
@@ -112,8 +114,8 @@ class HotkeyListener:
 
     # ------------------------------------------------------------ 내부
     def _loop(self) -> None:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        self._thread_id = int(ctypes.windll.kernel32.GetCurrentThreadId())  # type: ignore[attr-defined]
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
+        self._thread_id = int(win_lib("kernel32").GetCurrentThreadId())  # type: ignore[attr-defined]
         ids: list[int] = []
         for hotkey_id, name in self._mapping.items():
             parsed = parse(self._specs.get(name, ""))

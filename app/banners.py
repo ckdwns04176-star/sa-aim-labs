@@ -1,4 +1,4 @@
-"""자체 광고 배너 — 창 안에 붙는 우측 세로(160×600) · 하단 가로 2칸(각 580×90).
+"""자체 광고 배너 — 창 안에 붙는 우측 세로(160×600) · 하단 가로 2칸(각 667×90).
 
 설계
 ----
@@ -42,7 +42,7 @@ from typing import Any, Callable
 from . import paths
 
 RAIL_SIZE = (160, 600)
-BOTTOM_SIZE = (580, 90)        # 하단은 2칸 — 1440 창의 본문 폭에서 각 580×90
+BOTTOM_SIZE = (667, 90)        # 하단은 2칸 — 1440 창에서 우측 배너 아래까지 채운 폭 667×90
 SLOTS = ("rail", "bottom_left", "bottom_right")
 # 원격 JSON 에서 허용하는 슬롯 이름 (별칭 포함)
 SLOT_ALIASES: dict[str, tuple[str, ...]] = {

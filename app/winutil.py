@@ -28,6 +28,153 @@ WINDOW_WIDTH = 1440   # v2.0.7 — 우측 세로 배너(160)를 넣어도 본문
 WINDOW_HEIGHT = 880  # v2.0.7 — 하단 가로 배너(90) 포함
 
 
+# ------------------------------------------------------------------ 64비트 안전 Win32 (v2.0.9)
+# ctypes 는 argtypes/restype 를 지정하지 않으면 반환값을 32비트 ``int`` 로 읽는다.
+# Win64 에서 HWND·HANDLE·HGLOBAL 은 64비트 포인터라 그대로 두면 잘리거나 음수가 되어
+# FindWindowW·GetForegroundWindow·OpenProcess·GlobalAlloc 같은 호출이 조용히 실패한다.
+# (그 결과 게임 창을 못 찾아 오버레이 위치가 어긋나고, 클립보드 복사도 실패했다.)
+# 이 앱이 부르는 함수만 서명을 못박아 한 곳에서 관리한다.
+_NT_LIBS: dict[str, Any] = {}
+_NT_LOCK = threading.Lock()
+
+
+def _nt_sigs() -> dict[str, tuple[Any, tuple[Any, ...] | None]]:
+    """함수 이름 → (restype, argtypes).  argtypes None 이면 restype 만 지정한다."""
+    import ctypes
+    from ctypes import wintypes
+
+    H = ctypes.c_void_p
+    LP = ctypes.c_void_p
+    return {
+        # ---- user32 · 창
+        "GetForegroundWindow": (H, ()),
+        "SetForegroundWindow": (wintypes.BOOL, (H,)),
+        "BringWindowToTop": (wintypes.BOOL, (H,)),
+        "FindWindowW": (H, (wintypes.LPCWSTR, wintypes.LPCWSTR)),
+        "FindWindowExW": (H, (H, H, wintypes.LPCWSTR, wintypes.LPCWSTR)),
+        "GetWindowRect": (wintypes.BOOL, (H, LP)),
+        "GetClientRect": (wintypes.BOOL, (H, LP)),
+        "ClientToScreen": (wintypes.BOOL, (H, LP)),
+        "ScreenToClient": (wintypes.BOOL, (H, LP)),
+        "SetWindowPos": (wintypes.BOOL, (H, H, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, wintypes.UINT)),
+        "ShowWindow": (wintypes.BOOL, (H, ctypes.c_int)),
+        "IsWindowVisible": (wintypes.BOOL, (H,)),
+        "IsIconic": (wintypes.BOOL, (H,)),
+        "IsZoomed": (wintypes.BOOL, (H,)),
+        "GetWindowTextW": (ctypes.c_int, (H, wintypes.LPWSTR, ctypes.c_int)),
+        "GetWindowTextLengthW": (ctypes.c_int, (H,)),
+        "GetWindowThreadProcessId": (wintypes.DWORD, (H, ctypes.POINTER(wintypes.DWORD))),
+        "GetDpiForWindow": (wintypes.UINT, (H,)),
+        "GetSystemMetrics": (ctypes.c_int, (ctypes.c_int,)),
+        "GetWindowLongPtrW": (ctypes.c_ssize_t, (H, ctypes.c_int)),
+        "SetWindowLongPtrW": (ctypes.c_ssize_t, (H, ctypes.c_int, ctypes.c_ssize_t)),
+        "EnumWindows": (wintypes.BOOL, None),      # 콜백 타입은 부르는 쪽 WINFUNCTYPE
+        "MonitorFromPoint": (H, (wintypes.POINT, wintypes.DWORD)),
+        "MonitorFromWindow": (H, (H, wintypes.DWORD)),
+        "GetMonitorInfoW": (wintypes.BOOL, (H, LP)),
+        "SystemParametersInfoW": (wintypes.BOOL, (wintypes.UINT, wintypes.UINT, LP, wintypes.UINT)),
+        "GetCursorPos": (wintypes.BOOL, (LP,)),
+        "SetCursorPos": (wintypes.BOOL, (ctypes.c_int, ctypes.c_int)),
+        "GetAsyncKeyState": (ctypes.c_short, (ctypes.c_int,)),
+        "PostMessageW": (wintypes.BOOL, (H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)),
+        "SendMessageW": (ctypes.c_ssize_t, (H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)),
+        "ReleaseCapture": (wintypes.BOOL, ()),
+        "RegisterHotKey": (wintypes.BOOL, (H, ctypes.c_int, wintypes.UINT, wintypes.UINT)),
+        "UnregisterHotKey": (wintypes.BOOL, (H, ctypes.c_int)),
+        "OpenClipboard": (wintypes.BOOL, (H,)),
+        "EmptyClipboard": (wintypes.BOOL, ()),
+        "CloseClipboard": (wintypes.BOOL, ()),
+        "SetClipboardData": (H, (wintypes.UINT, H)),
+        "GetClipboardData": (H, (wintypes.UINT,)),
+        "CreateWindowExW": (H, (wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, H, H, H, LP)),
+        "DefWindowProcW": (ctypes.c_ssize_t, (H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)),
+        "DestroyWindow": (wintypes.BOOL, (H,)),
+        "RegisterClassW": (wintypes.ATOM, (LP,)),
+        "RegisterClassExW": (wintypes.ATOM, (LP,)),
+        "LoadIconW": (H, (H, H)),
+        "LoadCursorW": (H, (H, H)),
+        "LoadImageW": (H, (H, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int,
+                          ctypes.c_int, wintypes.UINT)),
+        "DestroyMenu": (wintypes.BOOL, (H,)),
+        "CreatePopupMenu": (H, ()),
+        "AppendMenuW": (wintypes.BOOL, (H, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR)),
+        "TrackPopupMenu": (wintypes.BOOL, (H, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                                           ctypes.c_int, H, LP)),
+        "SetMenuDefaultItem": (wintypes.BOOL, (H, wintypes.UINT, wintypes.UINT)),
+        "GetMessageW": (wintypes.BOOL, (LP, H, wintypes.UINT, wintypes.UINT)),
+        "TranslateMessage": (wintypes.BOOL, (LP,)),
+        "DispatchMessageW": (ctypes.c_ssize_t, (LP,)),
+        "PostQuitMessage": (None, (ctypes.c_int,)),
+        "PostThreadMessageW": (wintypes.BOOL, (wintypes.DWORD, wintypes.UINT,
+                                               wintypes.WPARAM, wintypes.LPARAM)),
+        "UpdateLayeredWindow": (wintypes.BOOL, (H, H, LP, LP, H, LP, wintypes.DWORD, LP, wintypes.DWORD)),
+        # ---- kernel32 · 프로세스/메모리/클립보드
+        "OpenProcess": (H, (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)),
+        "CloseHandle": (wintypes.BOOL, (H,)),
+        "GlobalAlloc": (H, (wintypes.UINT, ctypes.c_size_t)),
+        "GlobalLock": (H, (H,)),
+        "GlobalUnlock": (wintypes.BOOL, (H,)),
+        "GlobalFree": (H, (H,)),
+        "VirtualAllocEx": (H, (H, H, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD)),
+        "VirtualFreeEx": (wintypes.BOOL, (H, H, ctypes.c_size_t, wintypes.DWORD)),
+        "WriteProcessMemory": (wintypes.BOOL, (H, H, LP, ctypes.c_size_t,
+                                              ctypes.POINTER(ctypes.c_size_t))),
+        "ReadProcessMemory": (wintypes.BOOL, (H, LP, LP, ctypes.c_size_t,
+                                             ctypes.POINTER(ctypes.c_size_t))),
+        "GetCurrentThreadId": (wintypes.DWORD, ()),
+        "GetModuleHandleW": (H, (wintypes.LPCWSTR,)),
+        "GetLastError": (wintypes.DWORD, ()),
+        "LoadLibraryW": (H, (wintypes.LPCWSTR,)),
+        "FreeLibrary": (wintypes.BOOL, (H,)),
+        "GetProcAddress": (H, (H, ctypes.c_char_p)),
+        # ---- gdi32 · 화면 DC
+        "GetDC": (H, (H,)),
+        "GetWindowDC": (H, (H,)),
+        "ReleaseDC": (ctypes.c_int, (H, H)),
+        "GetDeviceCaps": (ctypes.c_int, (H, ctypes.c_int)),
+        # ---- shell32 · 권한
+        "IsUserAnAdmin": (wintypes.BOOL, ()),
+        "ShellExecuteW": (H, (H, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                              wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int)),
+    }
+
+
+def win_lib(name: str = "user32") -> Any:
+    """user32·kernel32·shell32 를 64비트 안전 서명과 함께 돌려준다 (한 번만 설정).
+
+    윈도우가 아니면 ``OSError`` — 부르는 쪽은 이미 os.name 을 확인한다.
+    """
+    key = str(name or "user32").lower()
+    cached = _NT_LIBS.get(key)
+    if cached is not None:
+        return cached
+    if os.name != "nt":
+        raise OSError("Windows 전용 기능입니다")
+    import ctypes
+
+    with _NT_LOCK:
+        cached = _NT_LIBS.get(key)
+        if cached is not None:
+            return cached
+        dll = ctypes.WinDLL(key, use_last_error=True)  # type: ignore[attr-defined]
+        for fname, (restype, argtypes) in _nt_sigs().items():
+            try:
+                fn = getattr(dll, fname)
+            except AttributeError:
+                continue
+            try:
+                fn.restype = restype
+                if argtypes is not None:
+                    fn.argtypes = list(argtypes)
+            except (AttributeError, TypeError):  # noqa: PERF203 - 없는 함수는 건너뛴다
+                continue
+        _NT_LIBS[key] = dll
+        return dll
+
+
 # ------------------------------------------------------------------ mouse accel
 def mouse_values(enabled: bool) -> dict[str, str]:
     """Registry values that toggle '포인터 정확도 향상'."""
@@ -96,7 +243,7 @@ def set_mouse_accel(enabled: bool) -> dict[str, Any]:
     try:
         params = mouse_params(bool(enabled))
         gain = (ctypes.c_int * 3)(*params)
-        applied = bool(ctypes.windll.user32.SystemParametersInfoW(  # type: ignore[attr-defined]
+        applied = bool(win_lib("user32").SystemParametersInfoW(  # type: ignore[attr-defined]
             SPI_SETMOUSE, 0, ctypes.byref(gain), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
         ))
     except Exception:  # noqa: BLE001 - 레지스트리 값은 이미 저장됐다
@@ -170,8 +317,8 @@ def copy_text(text: str) -> dict[str, Any]:
     try:
         import ctypes
 
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        user32 = win_lib("user32")
+        kernel32 = win_lib("kernel32")
         CF_UNICODETEXT = 13
         GMEM_MOVEABLE = 0x0002
         if not user32.OpenClipboard(None):
@@ -209,7 +356,7 @@ def is_admin() -> bool:
     import ctypes
 
     try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())  # type: ignore[attr-defined]
+        return bool(win_lib("shell32").IsUserAnAdmin())  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001
         return False
 
@@ -257,7 +404,7 @@ def fixed_window_style(hwnd: int) -> dict[str, Any]:
     try:
         import ctypes
 
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
         get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
         set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
         style = int(get_long(ctypes.c_void_p(hwnd), GWL_STYLE))
@@ -278,7 +425,7 @@ def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
         from ctypes import wintypes
 
         rect = wintypes.RECT()
-        if not ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):  # type: ignore[attr-defined]
+        if not win_lib("user32").GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):  # type: ignore[attr-defined]
             return None
         return int(rect.left), int(rect.top), int(rect.right - rect.left), int(rect.bottom - rect.top)
     except Exception:  # noqa: BLE001
@@ -324,7 +471,7 @@ def foreground_window() -> int:
     try:
         import ctypes
 
-        return int(ctypes.windll.user32.GetForegroundWindow() or 0)  # type: ignore[attr-defined]
+        return int(win_lib("user32").GetForegroundWindow() or 0)  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001
         return 0
 
@@ -336,7 +483,7 @@ def restore_foreground(hwnd: int) -> bool:
     try:
         import ctypes
 
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
         if int(user32.GetForegroundWindow() or 0) == int(hwnd):
             return True
         user32.ShowWindow(ctypes.c_void_p(hwnd), SW_SHOWNOACTIVATE)
@@ -358,7 +505,7 @@ def show_no_activate(hwnd: int) -> dict[str, Any]:
     try:
         import ctypes
 
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
         user32.ShowWindow(ctypes.c_void_p(hwnd), SW_SHOWNOACTIVATE)
         placed = user32.SetWindowPos(
             ctypes.c_void_p(hwnd), ctypes.c_void_p(HWND_TOPMOST), 0, 0, 0, 0,
@@ -375,7 +522,7 @@ def hide_no_activate(hwnd: int) -> None:
     try:
         import ctypes
 
-        ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), SW_HIDE)  # type: ignore[attr-defined]
+        win_lib("user32").ShowWindow(ctypes.c_void_p(hwnd), SW_HIDE)  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001
         pass
 
@@ -387,7 +534,7 @@ def apply_overlay_style(hwnd: int) -> dict[str, Any]:
     try:
         import ctypes
 
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
         get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
         set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
         before = int(get_long(ctypes.c_void_p(hwnd), GWL_EXSTYLE))
@@ -413,7 +560,7 @@ def _client_rect(hwnd: int) -> tuple[int, int, int, int] | None:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
         rect = wintypes.RECT()
         if not user32.GetClientRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
             return None
@@ -433,7 +580,7 @@ def game_window() -> dict[str, Any] | None:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
         found: list[dict[str, Any]] = []
         EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
         buf = ctypes.create_unicode_buffer(256)
@@ -471,7 +618,7 @@ def screen_area() -> tuple[int, int, int, int]:
         from ctypes import wintypes
 
         rect = wintypes.RECT()
-        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # type: ignore[attr-defined]
+        if win_lib("user32").SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):  # type: ignore[attr-defined]
             return int(rect.left), int(rect.top), int(rect.right - rect.left), int(rect.bottom - rect.top)
     except Exception:  # noqa: BLE001
         pass
@@ -486,7 +633,7 @@ def _cursor_pos() -> tuple[int, int] | None:
         from ctypes import wintypes
 
         point = wintypes.POINT()
-        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):  # type: ignore[attr-defined]
+        if not win_lib("user32").GetCursorPos(ctypes.byref(point)):  # type: ignore[attr-defined]
             return None
         return int(point.x), int(point.y)
     except Exception:  # noqa: BLE001
@@ -500,7 +647,7 @@ def _place(hwnd: int, x: int, y: int) -> bool:
     try:
         import ctypes
 
-        return bool(ctypes.windll.user32.SetWindowPos(  # type: ignore[attr-defined]
+        return bool(win_lib("user32").SetWindowPos(  # type: ignore[attr-defined]
             ctypes.c_void_p(hwnd), 0, int(x), int(y), 0, 0,
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
     except Exception:  # noqa: BLE001
@@ -535,7 +682,7 @@ def start_drag_loop(hwnd: int, *, max_seconds: float = 120.0) -> dict[str, Any]:
         cx0, cy0 = cursor[0], cursor[1]
         deadline = _time.monotonic() + max(1.0, float(max_seconds))
         try:
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32 = win_lib("user32")  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001
             return
         moved = False
@@ -585,7 +732,7 @@ def move_window_by(hwnd: int, dx: int, dy: int) -> dict[str, Any]:
     try:
         import ctypes
 
-        dpi = int(ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(hwnd))) or 96  # type: ignore[attr-defined]
+        dpi = int(win_lib("user32").GetDpiForWindow(ctypes.c_void_p(hwnd))) or 96  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001
         dpi = 96
     scale = (dpi / 96.0) if dpi else 1.0
@@ -605,7 +752,7 @@ def work_area_of_point(x: int, y: int) -> tuple[int, int, int, int]:
         from ctypes import wintypes
 
         MONITOR_DEFAULTTONEAREST = 2
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
         hmon = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), MONITOR_DEFAULTTONEAREST)
         if not hmon:
             return 0, 0, 0, 0
@@ -906,7 +1053,7 @@ class WindowGuard:
             import ctypes
             from ctypes import wintypes
 
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32 = win_lib("user32")  # type: ignore[attr-defined]
             hwnd = user32.FindWindowW(None, self.title)
             if not hwnd:
                 return None

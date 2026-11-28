@@ -159,9 +159,14 @@ class _Win32:
         sig(g.CreateSolidBrush, HANDLE, wintypes.DWORD)
         # FillRect 는 GDI 함수가 아니라 User32 함수다.
         sig(u.FillRect, ctypes.c_int, HANDLE, ctypes.c_void_p, HANDLE)
+        # CreateFontW(HFONT) — 인자 14개: c_int 5개(높이·폭·기울임각·방향·굵기)
+        # + DWORD 8개(italic·underline·strikeout·charset·outPrecision·clipPrecision·
+        #   quality·pitchAndFamily) + LPCWSTR 1개(글꼴 이름).
+        # v2.0.9 — 예전에는 DWORD 3개가 빠진 11개로 등록돼 있어 _render_gdi 가
+        # CreateFontW 를 부를 때마다 ctypes.ArgumentError → "첫 렌더 실패"로 떨어졌다.
         sig(g.CreateFontW, HANDLE, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
             ctypes.c_int, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
-            wintypes.DWORD, wintypes.LPCWSTR)
+            wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR)
 
     def last_error(self) -> int:
         """직전 Win32 호출의 오류 코드 — ctypes 가 잡아 둔 값 우선."""
@@ -540,7 +545,9 @@ class _GdiPlus:
         self.add_line = self._fn("GdipAddPathLine", ctypes.c_int, p,
                                  ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
         self.close_figure = self._fn("GdipClosePathFigure", ctypes.c_int, p)
-        self.fill_path = self._fn("GdipFillPath", ctypes.c_int, p, p)
+        # GdipFillPath(GpGraphics*, GpBrush*, GpPath*) — 3인자.  v2.0.9 에서 2개로
+        # 등록돼 있어 둥근 모서리 카드(radius>0)마다 ctypes.ArgumentError 가 났다.
+        self.fill_path = self._fn("GdipFillPath", ctypes.c_int, p, p, p)
         self.draw_path = self._fn("GdipDrawPath", ctypes.c_int, p, p, p)
         self.create_family = self._fn("GdipCreateFontFamilyFromName", ctypes.c_int,
                                       ctypes.c_wchar_p, p, ctypes.POINTER(p))
@@ -640,11 +647,20 @@ class _Bitmap:
 
 
 def render_prims(bitmap: _Bitmap, prims: Sequence[dict[str, Any]], *, force_gdi: bool = False) -> bool:
-    """그리기 명령 → DIB. GDI+ 가 없거나 force_gdi 면 GDI 사각형/글자로 그린다."""
+    """그리기 명령 → DIB. GDI+ 가 없거나 force_gdi 면 GDI 사각형/글자로 그린다.
+
+    v2.0.9 — GDI+ 가 예외(서명·장치 문제)로 터져도 GDI 로 한 번 더 그린다.
+    예전에는 예외가 그대로 올라가 첫 렌더 실패로 떨어졌다.
+    """
     if not force_gdi:
         gp = gdiplus()
         if gp.ok:
-            return _render_gdiplus(gp, bitmap, prims)
+            try:
+                if _render_gdiplus(gp, bitmap, prims):
+                    return True
+                log.debug("GDI+ 렌더 실패 · GDI 폴백")
+            except Exception:  # noqa: BLE001 - GDI 폴백으로 이어 간다
+                log.debug("GDI+ 렌더 예외 · GDI 폴백", exc_info=True)
     return _render_gdi(bitmap, prims)
 
 
@@ -780,12 +796,14 @@ def _render_gdi(bitmap: _Bitmap, prims: Sequence[dict[str, Any]]) -> bool:
                 weight = 700 if prim.get("bold") else 400
                 font = gdi32.CreateFontW(-int(float(prim.get("size") or 12)), 0, 0, 0, weight,
                                          0, 0, 0, 1, 0, 0, 5, 0, "Malgun Gothic")
-                gdi32.SelectObject(bitmap.hdc, font)
+                old_font = gdi32.SelectObject(bitmap.hdc, font)
                 rect = (ctypes.c_int * 4)(int(prim["x"]), int(prim["y"]),
                                           int(prim["x"] + prim["w"]), int(prim["y"] + prim["h"]))
                 align = {"left": 0x0, "center": 0x1, "right": 0x2}.get(str(prim.get("align")), 0)
                 user32.DrawTextW(bitmap.hdc, ctypes.c_wchar_p(str(prim.get("text") or "")), -1,
                                  ctypes.byref(rect), 0x10 | 0x20 | align)  # SINGLELINE|VCENTER
+                # v2.0.9 — DC 에 선택된 글꼴은 DeleteObject 로 지워지지 않는다. 먼저 되돌린다.
+                gdi32.SelectObject(bitmap.hdc, old_font)
                 gdi32.DeleteObject(font)
         return True
     except Exception:  # noqa: BLE001
