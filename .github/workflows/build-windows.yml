@@ -34,11 +34,11 @@ jobs:
         shell: pwsh
         run: python -m compileall -q app main.py
 
-      - name: Build SA_Aim_Labs.exe
+      - name: Build SA_Labs.exe
         shell: pwsh
         run: |
           pyinstaller --noconfirm --onefile --windowed --icon assets/app.ico `
-            --name "SA_Aim_Labs" `
+            --name "SA_Labs" `
             --add-data "ui;ui" `
             --add-data "assets;assets" `
             --add-data "config.json;." `
@@ -48,18 +48,18 @@ jobs:
       - name: Verify artifact
         shell: pwsh
         run: |
-          $exe = "dist/SA_Aim_Labs.exe"
+          $exe = "dist/SA_Labs.exe"
           if (!(Test-Path $exe)) { throw "빌드 결과 $exe 가 없습니다" }
           $size = [math]::Round((Get-Item $exe).Length / 1MB, 2)
-          Write-Host "SA_Aim_Labs.exe · $size MB"
+          Write-Host "SA_Labs.exe · $size MB"
           Get-FileHash $exe -Algorithm SHA256 | Format-List
 
       # Actions에서 별도로 받을 수 있는 빌드 결과물
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SA_Aim_Labs-windows
-          path: dist/SA_Aim_Labs.exe
+          name: SA_Labs-windows
+          path: dist/SA_Labs.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -70,19 +70,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          files: dist/SA_Aim_Labs.exe
+          files: dist/SA_Labs.exe
           fail_on_unmatched_files: true
           overwrite_files: true
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest-build' }}
           name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest build' }}
           body: |
-            SA AIM LABS · Windows 실행 파일 (onefile, 콘솔 없음)
+            SA LABS · Windows 실행 파일 (onefile, 콘솔 없음)
 
             - 빌드 워크플로우: `Build Windows EXE`
             - 커밋: ${{ github.sha }}
-            - 실행: `SA_Aim_Labs.exe` (Windows 10/11 · Edge WebView2 Runtime 필요)
+            - 실행: `SA_Labs.exe` (Windows 10/11 · Edge WebView2 Runtime 필요)
+            - 이전 `SA_Aim_Labs.exe` 사용자는 앱의 자동 업데이트로 같은 파일 자리에 덮어써도 그대로 실행됩니다.
 
-            훈련 기록은 `%APPDATA%\SA_Aim_Labs\data.json` 에 저장됩니다.
+            설정·기록은 `%APPDATA%\SA_Aim_Labs\data.json` 에 저장됩니다 (기존 데이터 그대로 사용).
           prerelease: false
           make_latest: true
 
@@ -100,8 +101,8 @@ jobs:
               repo: context.repo.repo,
               tag
             });
-            const asset = release.assets.find(item => item.name === 'SA_Aim_Labs.exe');
+            const asset = release.assets.find(item => item.name === 'SA_Labs.exe');
             if (!asset) {
-              throw new Error(`Release ${tag} does not contain SA_Aim_Labs.exe`);
+              throw new Error(`Release ${tag} does not contain SA_Labs.exe`);
             }
             core.info(`Release asset verified: ${asset.name} (${asset.size} bytes)`);
