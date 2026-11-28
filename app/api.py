@@ -15,13 +15,13 @@ import logging
 import math
 import os
 import platform
+import re
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
-from . import audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, netopt, capture as capture_mod, insights, nexon, nvidia, overlay, party_lobby, paths, scouting, supabase_sync, tilt, toast, tray, updates, v140, v150, winutil
-from . import hotkeys as hotkeys_mod
+from . import audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, f8watch, insights, netopt, nexon, nvidia, party_lobby, paths, scouting, supabase_sync, tilt, tray, updates, v140, v150, winutil
 from .store import Store, now_iso, scrub_secrets as store_scrub, today_str
 
 # v1.0.1 (#12) — 내 전적 자동 최신화 주기 = 1분 5초
@@ -165,6 +165,140 @@ _GUARD_REF: Any = None
 _CLOSE_ALLOWED = False
 
 
+# ======================================================================
+# v2.1.0 — 매치 보드 (대기실 5인 · 10인 매치) 페이로드 만들기
+# ======================================================================
+# 화면(ui/index.html)은 players / teams / maps 만 그린다.  여기서는 병영수첩
+# 캐시와 직전 판·대기실 OCR 에서 그 모양을 만든다.
+MB_SLOTS = 5
+MB_MIN_MAP_GAMES = 3
+_MB_MAP_SUFFIX = re.compile(
+    r"\s*(\((심플|폭파|폭파미션|클래식|개인전|인질|할로윈|클리어)\)|-(심플|폭파|폭파미션|클래식|개인전|인질|할로윈|클리어))\s*$"
+)
+
+
+def _mb_map_key(name: str) -> str:
+    text = str(name or "").strip()
+    return _MB_MAP_SUFFIX.sub("", text).strip()
+
+
+def _mb_match_key(match: dict[str, Any]) -> tuple[str, str]:
+    return str(match.get("date") or match.get("date_match") or ""), str(match.get("time") or "")
+
+
+def _mb_recent(matches: Sequence[dict[str, Any]], limit: int = 5) -> list[str]:
+    rows = [m for m in (matches or []) if isinstance(m, dict)]
+    rows.sort(key=_mb_match_key, reverse=True)
+    out: list[str] = []
+    for m in rows[:limit]:
+        out.append("W" if str(m.get("result") or m.get("match_result")) in ("승", "1") else "L")
+    return out
+
+
+def _mb_mode_stats(matches: Sequence[dict[str, Any]], party: bool, limit: int = 60) -> dict[str, Any]:
+    rows = [m for m in (matches or [])
+            if isinstance(m, dict) and (str(m.get("type") or "") == "파티") == party]
+    rows.sort(key=_mb_match_key, reverse=True)
+    rows = rows[:max(1, int(limit))]
+    games = len(rows)
+    if not games:
+        return {"win": None, "kd": None, "games": 0}
+    wins = sum(1 for m in rows if str(m.get("result") or m.get("match_result")) in ("승", "1"))
+    kills = sum(int(float(m.get("k") or 0)) for m in rows)
+    deaths = sum(int(float(m.get("d") or 0)) for m in rows)
+    return {"win": round(wins / games * 100, 1),
+            "kd": round(kills / (kills + deaths) * 100, 1) if (kills + deaths) else None,
+            "games": games}
+
+
+def _mb_weapon(barracks: dict[str, Any], fallback: str = "") -> str:
+    recent = (barracks or {}).get("recent") or {}
+    sniper = float(recent.get("sniper") or 0)
+    assault = float(recent.get("assault") or 0)
+    if sniper or assault:
+        return "sniper" if sniper >= assault else "rifle"
+    return fallback
+
+
+def _mb_player_from_barracks(name: str, barracks: dict[str, Any] | None, me: str = "") -> dict[str, Any]:
+    """병영수첩 캐시 1명 → 매치 보드 선수 카드 (솔로/파티 분리 · 최근 5판)."""
+    b = barracks or {}
+    tier = b.get("tier") or {}
+    matches = b.get("matches") or []
+    solo_tier = tier.get("solo") or {}
+    party_tier = tier.get("party") or {}
+    solo = {"tier": str(solo_tier.get("name") or "언랭크"), "rp": int(solo_tier.get("rp") or 0),
+            **_mb_mode_stats(matches, False)}
+    party = {"tier": str(party_tier.get("name") or "언랭크"), "rp": int(party_tier.get("rp") or 0),
+             **_mb_mode_stats(matches, True)}
+    if int(party.get("rp") or 0) <= 0 and not party.get("games"):
+        party["tier"] = "언랭크"
+    return {
+        "name": name, "clan": str((b.get("basic") or {}).get("clan") or ""),
+        "me": bool(me) and name == me, "weapon": _mb_weapon(b),
+        "solo": solo, "party": party, "recent": _mb_recent(matches),
+        "games": int((b.get("stats") or {}).get("games") or 0),
+        "source": "cache" if b else "none",
+    }
+
+
+def _mb_player_from_scout(row: dict[str, Any], me: str = "") -> dict[str, Any]:
+    """스카우팅 행(v140.scout_player) → 매치 보드 선수 카드."""
+    name = str(row.get("name") or "").strip()
+    solo_stats = row.get("solo_stats") or {}
+    party_stats = row.get("party_stats") or {}
+    weapon = row.get("weapon") or {}
+    return {
+        "name": name, "clan": str(row.get("clan") or ""),
+        "me": bool(me) and name == me,
+        "weapon": weapon.get("key") if isinstance(weapon, dict) else str(weapon or ""),
+        "solo": {"tier": str(solo_stats.get("tier") or row.get("solo_tier") or "언랭크"),
+                 "rp": int(row.get("solo") or solo_stats.get("rp") or 0),
+                 "win": solo_stats.get("win"), "kd": solo_stats.get("kd"),
+                 "games": int(solo_stats.get("games") or 0)},
+        "party": {"tier": str(party_stats.get("tier") or row.get("party_tier") or "언랭크"),
+                  "rp": int(row.get("party") or party_stats.get("rp") or 0),
+                  "win": party_stats.get("win"), "kd": party_stats.get("kd"),
+                  "games": int(party_stats.get("games") or 0)},
+        "recent": [str(x) for x in (row.get("recent5") or [])][:5],
+        "games": int(row.get("games") or 0),
+        "error": row.get("error"), "source": "live" if not row.get("error") else "error",
+    }
+
+
+def _mb_maps(barracks_list: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """우리 팀 병영수첩의 맵 전적을 모아 강한/약한 맵 TOP 3."""
+    agg: dict[str, dict[str, Any]] = {}
+    for b in barracks_list:
+        for m in ((b or {}).get("maps") or []):
+            key = _mb_map_key(m.get("map"))
+            games = int(m.get("games") or 0)
+            if not key or games <= 0:
+                continue
+            slot = agg.setdefault(key, {"map": key, "games": 0, "wins": 0.0,
+                                       "kd_sum": 0.0, "kd_games": 0})
+            if key == slot["map"] and str(m.get("map") or "").strip() != key:
+                slot["map"] = str(m.get("map")).strip()
+            slot["games"] += games
+            slot["wins"] += games * float(m.get("win") or 0) / 100
+            if m.get("kd") is not None:
+                slot["kd_sum"] += games * float(m.get("kd") or 0) / 100
+                slot["kd_games"] += games
+    rows = []
+    for slot in agg.values():
+        if slot["games"] < MB_MIN_MAP_GAMES:
+            continue
+        rows.append({"map": slot["map"], "games": slot["games"],
+                     "win": round(slot["wins"] / slot["games"] * 100, 1),
+                     "kd": round(slot["kd_sum"] / slot["kd_games"] * 100, 1) if slot["kd_games"] else None})
+    rows.sort(key=lambda r: (-r["win"], -r["games"]))
+    picks = rows[:3]
+    bans = sorted(rows, key=lambda r: (r["win"], -r["games"]))[:3]
+    return {"picks": picks, "bans": bans,
+            "sample": sum(r["games"] for r in rows)}
+
+
+
 def attach_guard(guard: Any) -> None:
     """창 크기 감시자 — 드래그가 시작될 때 잠깐 멈추는 데 쓴다 (v1.3.0)."""
     global _GUARD_REF
@@ -172,7 +306,7 @@ def attach_guard(guard: Any) -> None:
 
 
 class Api:
-    def __init__(self, store: Store | None = None, *, overlay_factory: Any = None):
+    def __init__(self, store: Store | None = None):
         self.store = Store() if store is None else store
         # 회원 로그인·등급 — 테스트는 client_factory 로 가짜 Supabase 를 넣는다
         self.account = auth_mod.AccountService(self.store)
@@ -190,13 +324,11 @@ class Api:
         self._cloud_thread: Any = None
         # v1.5.0 — 모니터 해상도·OS 배율 (main.py 가 창을 만들기 전에 채운다)
         self._display: dict[str, Any] = {"width": 0, "height": 0, "scale": 1.0, "auto_scale": 100}
-        # v1.0.0 — 인게임 오버레이 · 단축키 · 경기 종료 토스트 · 캐시 정리
-        # v2.0.0 — pywebview 대신 Win32 순정 레이어드 창 (테스트는 window_factory 주입)
-        self._overlay = overlay.OverlayHub(window_factory=overlay_factory)
-        self._hotkeys = hotkeys_mod.HotkeyListener()
-        self._match_watch: toast.MatchWatcher | None = None
-        self._overlay_lock = __import__("threading").Lock()
+        # v2.1.0 — 인게임 오버레이·단축키·결과 토스트를 걷어 내고 `F8` 스크린샷 감시로 대체.
         self._last_scan: list[dict[str, Any]] = []
+        self._f8: f8watch.ScreenshotWatcher | None = None
+        self._f8_board: dict[str, Any] | None = None
+        self._f8_lock = __import__("threading").Lock()
         self._cache_cleanup: dict[str, Any] | None = None
         # v1.0.1 — 내 전적 65초 자동 최신화 상태
         self._match_refresh: dict[str, Any] = {"checked": False, "at": None, "newest": None,
@@ -335,16 +467,16 @@ class Api:
         return self._ok()
 
     def _close_async(self, reason: str = "exit", *, cloud_timeout: float = 1.5) -> None:
-        """창이 사라진 뒤 남은 정리 — 오버레이 닫기 + 마지막 백업(시간 제한).
+        """창이 사라진 뒤 남은 정리 — F8 감시 정지 + 마지막 백업(시간 제한).
 
         daemon 스레드라 프로세스 종료를 붙잡지 않는다.  백업이 늦으면 그냥
         건너뛰고 다음 실행의 주기 백업에 맡긴다.
         """
         def _run() -> None:
             try:
-                self._overlay.hide_all()
+                self.stop_f8_watch()
             except Exception:  # noqa: BLE001
-                log.debug("overlay cleanup on close failed", exc_info=True)
+                log.debug("f8 watcher cleanup on close failed", exc_info=True)
             try:
                 self.shutdown(reason, cloud_timeout=cloud_timeout)
             except Exception:  # noqa: BLE001
@@ -696,19 +828,9 @@ class Api:
         except Exception:  # noqa: BLE001
             deltas = []
         links = self._safe_state("barracks links", lambda: self._barracks_links(barracks), {})
-        overlay_settings = self._safe_state("overlay settings", self._overlay_settings,
-                                            {"enabled": False, "hotkey_lobby": "", "hotkey_scout": "",
-                                             "toast_enabled": False, "toast_auto": False,
-                                             "toast_position": ""})
-        overlay_core = self._safe_state("overlay", self._overlay.state, {})
-        overlay_state = {**overlay_core, **{
-            "enabled": overlay_settings["enabled"],
-            "hotkey_lobby": overlay_settings["hotkey_lobby"],
-            "hotkey_scout": overlay_settings["hotkey_scout"],
-            "toast_enabled": overlay_settings["toast_enabled"],
-            "toast_auto": overlay_settings["toast_auto"],
-            "toast_position": overlay_settings["toast_position"],
-        }}
+        # v2.1.0 — F8 스크린샷 감시 상태 (오버레이·단축키 대체)
+        f8_state = self._safe_state("f8 watch", self.f8_state, {"running": False, "folder": "",
+                                                              "exists": False, "last": None})
 
         # ── v2.0.9 — 윈도우·파일·네트워크를 건드리는 조각은 따로 감싼다.
         #    하나가 실패해도 나머지 화면은 그대로 뜬다.
@@ -720,7 +842,6 @@ class Api:
         map_index_payload = self._safe_state("map index", v150.map_index_payload, {})
         update_payload = self._safe_state("update", updates.cached, {})
         tray_payload = self._safe_state("tray", self._tray_state, {})
-        hotkeys_payload = self._safe_state("hotkeys", self._hotkeys.state, {})
         presets_payload = self._safe_state(
             "party presets", lambda: party_lobby.preset_payload(store.party_presets()), {})
         steam_ok = self._safe_state("steam", winutil.steam_installed, False)
@@ -775,7 +896,7 @@ class Api:
                 "recent": matches[:5],
                 "weak_maps": weak_maps,
                 "form": form,
-                "overlay": overlay_state,
+                "f8": f8_state,
                 "stairfix": utils_state.get("stairfix"),
                 "nvidia": {"mode": utils_state.get("mode"),
                            "applied": bool(utils_state.get("mode")),
@@ -828,10 +949,9 @@ class Api:
             "cloud_auto": {**store.cloud_auto(), "enabled": bool(settings.get("auto_cloud", True))},
             "match_refresh": {"interval": self._match_interval, **self._match_refresh},
             "recency": {"newest_match": (barracks or {}).get("newest_match") or ""},
-            "overlay": {**overlay_state, "settings": overlay_settings,
-                        "hotkeys": hotkeys_payload,
-                        "last_scan": list(store.overlay_cache().get("last_scan") or [])[:5],
-                        "last_scan_at": store.overlay_cache().get("last_scan_at")},
+            "f8": {**f8_state, "last_scan": list(store.scan_cache().get("last_scan") or [])[:5],
+                   "last_scan_at": store.scan_cache().get("last_scan_at"),
+                   "feedback_form": banners_mod.FEEDBACK_FORM_SHORT_URL},
             "party_presets": presets_payload,
             "attribution": "Data based on NEXON Open API",
             "cache_cleanup": self._cache_cleanup or {"ok": True, "skipped": True},
@@ -1104,10 +1224,16 @@ class Api:
             return {"ok": False, "message": str(exc)}
 
     def banner_impression(self, ids: Any = None) -> dict[str, Any]:
-        """노출 카운터 — 하루에 같은 배너는 한 번만 센다."""
+        """노출 카운터 — 하루에 같은 배너는 한 번만 세고, **창이 보일 때만** 센다.
+
+        v2.1.0 — 최소화·트레이 숨김 상태에서 화면이 다시 그려져도 노출로 세지 않는다.
+        """
         try:
             if isinstance(ids, str):
                 ids = [ids]
+            if self._window_hidden():
+                return {"ok": True, "skipped": "hidden", "kind": "impressions",
+                        "ids": [], "message": "창이 숨겨져 있어 노출로 세지 않습니다"}
             return self.banners.record("impressions", list(ids or []))
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": str(exc)}
@@ -1147,9 +1273,7 @@ class Api:
         allowed = {"nickname", "auto_sync", "notify", "hotkey_enabled", "goals", "cloud_email",
                    "tilt_watch", "tilt_interval", "onboarded", "auto_cloud",
                    "theme", "ui_scale", "ui_scale_auto",
-                   "overlay_enabled", "overlay_hotkey_lobby", "overlay_hotkey_scout",
-                   "overlay_mapban_seconds", "overlay_party_seconds", "overlay_scan_x",
-                   "overlay_scan_y", "overlay_scan_scale", "toast_enabled", "toast_position", "toast_auto",
+                   "f8_watch_enabled", "f8_watch_dir",
                    "banner_enabled", "banner_hide_pro", "banner_source", "banner_json_url",
                    "banner_stats", "banner_stats_url"}
         clean: dict[str, Any] = {}
@@ -1171,22 +1295,10 @@ class Api:
                 clean["ui_scale_auto"] = False
             elif key == "ui_scale_auto":
                 value = bool(value)
-            elif key in ("overlay_hotkey_lobby", "overlay_hotkey_scout"):
-                value = overlay.clean_hotkey(value, "Insert" if key.endswith("lobby") else "Home")
-            elif key in ("overlay_mapban_seconds", "overlay_party_seconds"):
-                value = overlay.parse_seconds(value, 12.0 if "mapban" in key else 15.0)
-            elif key in ("overlay_scan_x", "overlay_scan_y"):
-                try:
-                    value = max(-600, min(600, int(float(value))))
-                except (TypeError, ValueError):
-                    continue
-            elif key == "overlay_scan_scale":
-                try:
-                    value = max(0.7, min(1.4, round(float(value), 2)))
-                except (TypeError, ValueError):
-                    continue
-            elif key == "toast_position":
-                value = value if value in overlay.TOAST_POSITIONS else "br"
+            elif key == "f8_watch_dir":
+                value = str(value or "").strip()[:400]
+            elif key == "f8_watch_enabled":
+                value = bool(value)
             elif isinstance(value, bool):
                 value = bool(value)
             clean[key] = value
@@ -1208,19 +1320,11 @@ class Api:
                 log.debug("account sync failed", exc_info=True)
         if "hotkey_enabled" in clean:
             self._apply_hotkey(bool(clean["hotkey_enabled"]))
-        if any(key.startswith("overlay_") or key.startswith("toast_") for key in clean):
+        if any(key.startswith("f8_") for key in clean):
             try:
-                self.apply_overlay_hotkeys()
-            except Exception:  # noqa: BLE001
-                log.debug("overlay hotkeys could not apply", exc_info=True)
-            try:
-                set_ = self.store.settings
-                if set_.get("toast_enabled", False) and set_.get("toast_auto", True):
-                    self._watcher().start()
-                else:
-                    self._watcher().stop()
-            except Exception:  # noqa: BLE001
-                log.debug("match watcher toggle failed", exc_info=True)
+                self.apply_f8_watch()
+            except Exception:  # noqa: BLE001 - 감시 토글이 저장을 막지 않는다
+                log.debug("f8 watch toggle failed", exc_info=True)
         return self.get_state()
 
     def save_cloud_config(self, url: str, anon_key: str) -> dict[str, Any]:
@@ -2062,7 +2166,7 @@ class Api:
             import webview
 
             result = self._win.create_file_dialog(
-                webview.OPEN_DIALOG, allow_multiple=False, file_types=("SA AIM LABS 백업 (*.json)", "모든 파일 (*.*)")
+                webview.OPEN_DIALOG, allow_multiple=False, file_types=("SA LABS 백업 (*.json)", "모든 파일 (*.*)")
             )
         except Exception:  # noqa: BLE001
             return None
@@ -2414,7 +2518,7 @@ class Api:
                 "message": (f"{map_name} · 상대 {len(opponents)}명" if opponents else "상대 팀을 찾지 못했습니다"),
             }
             if opponents:
-                cache = self.store.overlay_cache()
+                cache = self.store.scan_cache()
                 cache["last_opponents"] = {"at": fetched_at, "match": payload["match"],
                                            "rows": payload["rows"], "stale": stale}
                 self.store.save()
@@ -2941,24 +3045,6 @@ class Api:
         return {"ok": True, "tray": self._tray_state(), "state": self._build_state()}
 
     # ------------------------------------------------------------ v1.0.0 · 인게임 오버레이
-    def _overlay_settings(self) -> dict[str, Any]:
-        set_ = self.store.settings
-        return {
-            "enabled": bool(set_.get("overlay_enabled", True)),
-            "hotkey_lobby": overlay.clean_hotkey(set_.get("overlay_hotkey_lobby"), "Insert"),
-            "hotkey_scout": overlay.clean_hotkey(set_.get("overlay_hotkey_scout"), "Home"),
-            "mapban_seconds": overlay.parse_seconds(set_.get("overlay_mapban_seconds"), 12.0),
-            "party_seconds": overlay.parse_seconds(set_.get("overlay_party_seconds"), 15.0),
-            "toast_enabled": bool(set_.get("toast_enabled", False)),
-            "toast_position": (set_.get("toast_position") if set_.get("toast_position") in overlay.TOAST_POSITIONS else "br"),
-            "toast_auto": bool(set_.get("toast_auto", True)),
-            "scan_calib": {"offset_x": set_.get("overlay_scan_x") or 0,
-                           "offset_y": set_.get("overlay_scan_y") or 0,
-                           "scale": set_.get("overlay_scan_scale") or 1.0},
-        }
-
-    _overlay_settings._serializable = False  # type: ignore[attr-defined]
-
     def _cleanup_cache_once(self) -> None:
         """하루 한 번, 30일 지난 넥슨 매치 캐시만 정리한다 (기록·잔디·프리셋 불변)."""
         try:
@@ -3017,88 +3103,6 @@ class Api:
 
     _map_entries_fast._serializable = False  # type: ignore[attr-defined]
 
-    def start_overlays(self) -> dict[str, Any]:
-        """앱 시작 시 오버레이 단축키를 켠다 — 토스트 감시는 설정에서 켰을 때만 (main.py 가 부른다).
-
-        v2.0.6 — 경기 종료 토스트 감시는 기본 꺼짐이다.  18초마다 전적을 읽는 폴링이
-        하루 API 호출의 절반을 차지해, 설정 화면에서 직접 켠 사람만 시작한다.
-        """
-        result = self.apply_overlay_hotkeys()
-        settings = self._overlay_settings()
-        if not (settings.get("toast_enabled") and settings.get("toast_auto")):
-            return {**result, "toast": self._watcher().state()}
-        try:
-            watcher = self._watcher()
-            watcher.start()
-
-            def _prime() -> None:
-                try:
-                    match = toast.last_match(self._client(),
-                                            (self.store.settings.get("nickname") or ""))
-                    if match:
-                        watcher.prime(match.get("match_id"))
-                except Exception:  # noqa: BLE001 - 첫 확인 실패는 무시
-                    log.debug("toast prime failed", exc_info=True)
-
-            __import__("threading").Thread(target=_prime, daemon=True).start()
-        except Exception:  # noqa: BLE001
-            log.debug("match watcher could not start", exc_info=True)
-        return {**result, "toast": self._watcher().state()}
-
-    start_overlays._serializable = False  # type: ignore[attr-defined]
-
-    def apply_overlay_hotkeys(self) -> dict[str, Any]:
-        """설정에 적힌 오버레이 단축키(기본 Insert/Home)를 실제 전역 단축키로 등록한다."""
-        settings = self._overlay_settings()
-        if not settings.get("enabled"):
-            self._hotkeys.stop()
-            return {"ok": True, "enabled": False, "hotkeys": self._hotkeys.state(),
-                    "message": "오버레이가 꺼져 있습니다"}
-        mapping = {"lobby": settings["hotkey_lobby"], "scout": settings["hotkey_scout"]}
-        mapping = {k: v for k, v in mapping.items() if v and v != "None"}
-        self._hotkeys.start(mapping, self._on_hotkey)
-        state = self._hotkeys.state()
-        return {"ok": bool(state.get("registered")), "enabled": True, "hotkeys": state,
-                "message": ("단축키 등록 · " + ", ".join(state.get("registered") or [])) if state.get("registered")
-                           else "단축키를 등록하지 못했습니다 (Windows 전용 / 키 선점 확인)"}
-
-    def _on_hotkey(self, name: str) -> None:
-        if name == "scout":
-            self.overlay_scout_start()
-        else:
-            self.overlay_lobby_toggle()
-
-    _on_hotkey._serializable = False  # type: ignore[attr-defined]
-
-    def _watcher(self) -> toast.MatchWatcher:
-        if self._match_watch is None:
-            # v1.0.1 (#13) — 종료 후 5~30초 안에 뜨도록 18초 간격.  다만 사용자가 직접
-            # 넣은 test_ 키(하루 1,000건)라면 45초로 늘려 한도를 지킨다.
-            key = (self.store.settings.get("api_key") or "").strip()
-            interval = 45.0 if key and key.startswith("test_") else toast.POLL_SECONDS
-            self._match_watch = toast.MatchWatcher(
-                client_factory=lambda: self._client(),
-                nick_provider=lambda: (self.store.settings.get("nickname") or ""),
-                on_match=self._on_match_finished,
-                interval=interval,
-            )
-        return self._match_watch
-
-    _watcher._serializable = False  # type: ignore[attr-defined]
-
-    def _on_match_finished(self, match: dict[str, Any]) -> None:
-        settings = self._overlay_settings()
-        if not (settings.get("toast_enabled") and settings.get("toast_auto")):
-            return
-        self._show_toast(match)
-        # v1.0.1 — 새 판이 감지되면 내 전적(병영수첩 캐시)도 바로 새로 받아 화면을 맞춘다
-        try:
-            __import__("threading").Thread(target=self.refresh_my_matches, kwargs={"force": True},
-                                           daemon=True, name="sa-match-refresh").start()
-        except Exception:  # noqa: BLE001
-            log.debug("post-toast refresh failed", exc_info=True)
-
-    _on_match_finished._serializable = False  # type: ignore[attr-defined]
 
     # ---------------------------------------------------------- 내 전적 자동 최신화 (65초)
     def refresh_my_matches(self, force: bool = False) -> dict[str, Any]:
@@ -3244,190 +3248,13 @@ class Api:
                 **self._match_refresh, "paused": paused,
                 "pause_reason": "창 숨김 · 전적 최신화 대기" if paused else None}
 
-    def _show_toast(self, match: dict[str, Any]) -> dict[str, Any]:
-        settings = self._overlay_settings()
-        lines = overlay.toast_lines(match)
-        payload = {**lines, "seconds": overlay.TOAST_SECONDS}
-        area = overlay.game_area()
-        rect = overlay.toast_rect(area, settings.get("toast_position") or "br")
-        return self._overlay.show("toast", payload, rect=rect, seconds=overlay.TOAST_SECONDS + 0.6)
-
-    _show_toast._serializable = False  # type: ignore[attr-defined]
-
     # ------------------------------------------------------------ 오버레이 공개 API
-    def overlay_state(self) -> dict[str, Any]:
-        settings = self._overlay_settings()
-        return {"ok": True, "overlay": {**self._overlay.state(), **{
-                    "enabled": settings["enabled"], "hotkey_lobby": settings["hotkey_lobby"],
-                    "hotkey_scout": settings["hotkey_scout"], "toast_position": settings["toast_position"],
-                    "toast_enabled": settings["toast_enabled"], "toast_auto": settings["toast_auto"],
-                    "mapban_seconds": settings["mapban_seconds"], "scan_calib": settings["scan_calib"]}},
-                "hotkeys": self._hotkeys.state(), "toast": self._watcher().state(),
-                "cache_cleanup": self._cache_cleanup or {"ok": True, "skipped": True},
-                "api_cache": nexon.memory_cache_stats(),
-                "attribution": "Data based on NEXON Open API"}
-
-    def overlay_payload(self, kind: str = "match") -> dict[str, Any]:
-        """오버레이 페이지가 로드되자마자 자기 내용을 그릴 때 쓴다."""
-        return {"ok": True, "payload": self._overlay.payload(kind), "kind": kind}
-
-    def overlay_hide(self, kind: str = "") -> dict[str, Any]:
-        if kind in overlay.KINDS:
-            return self._ok(**self._overlay.hide(kind))
-        self._overlay.hide_all()
-        return self._ok(hidden=True)
-
-    def overlay_preview(self, kind: str = "toast", position: str = "") -> dict[str, Any]:
-        """설정 화면의 미리보기 — 실제 게임 없이 샘플 데이터로 띄운다."""
-        if kind == "toast":
-            sample = {"map": "제3보급창고", "result": "승", "kills": 14, "deaths": 6,
-                      "damage": 1840, "streak": 3}
-            settings = self._overlay_settings()
-            area = overlay.game_area()
-            rect = overlay.toast_rect(area, position or settings.get("toast_position") or "br")
-            lines = overlay.toast_lines(sample)
-            return self._ok(**self._overlay.show("toast", {**lines, "seconds": 5}, rect=rect,
-                                                 seconds=5.6))
-        if kind == "party":
-            rows = self.store.overlay_cache().get("last_scan") or []
-            area = overlay.game_area()
-            payload = self._party_overlay_payload(rows or _sample_party_rows(self._store_nick()))
-            if not (payload.get("plan") or {}).get("picks"):
-                # 미리보기에는 맵 띠 예시를 보여 준다 (실데이터 없음) — 실제 표시에는 쓰지 않는다
-                payload["plan"] = _sample_plan()
-            return self._ok(**self._overlay.show("party", payload, rect=overlay.party_overlay_rect(area),
-                                                 seconds=10))
-        if kind == "scout":
-            area = overlay.game_area()
-            rows = _sample_scout_rows()
-            payload = {"tab": "scout", "top_team": rows[:5], "bottom_team": rows[5:], "rows": rows}
-            return self._ok(**self._overlay.show("match", payload, rect=overlay.scout_overlay_rect(area),
-                                                 seconds=12))
-        return self._err("알 수 없는 미리보기 종류입니다")
-
     def _store_nick(self) -> str:
         return (self.store.settings.get("nickname") or "").strip()
 
     _store_nick._serializable = False  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------ 파티 대기실 OCR
-    def overlay_lobby_toggle(self) -> dict[str, Any]:
-        """대기실·맵 밴 단축키(기본 Insert) — 열려 있으면 닫고, 아니면 맵 밴 → 파티 대기실 순서로 판별."""
-        settings = self._overlay_settings()
-        if not settings.get("enabled"):
-            return self._ok(enabled=False, message="설정에서 오버레이를 켜 주세요")
-        open_kinds = set(self._overlay.state().get("open") or [])
-        if open_kinds & {"party", "match"}:
-            self._overlay.hide("party")
-            self._overlay.hide("match")
-            return self._ok(closed=True)
-        return self.overlay_mapban_start()
-
-    def party_scan(self) -> dict[str, Any]:
-        """대기실 5칸 OCR → 보정 → API 검증."""
-        try:
-            if os.name != "nt":
-                return self._err("인게임 OCR은 Windows 에서만 동작합니다")
-            settings = self._overlay_settings()
-            area = overlay.game_area()
-            client = self._client()
-            known = self._known_names()
-            scan = party_lobby.scan_party(client, area, known, calib=settings.get("scan_calib"))
-            if scan.get("rows") and any((row or {}).get("name") for row in scan["rows"]):
-                cache = self.store.overlay_cache()
-                cache["last_scan_at"] = now_iso()
-                cache["last_scan"] = scan["rows"]
-                self.store.save()
-                self._last_scan = scan["rows"]
-            return {"ok": bool(scan.get("ok")), "rows": scan.get("rows") or [],
-                    "names": scan.get("names") or [], "run": scan,
-                    "recognized": int(scan.get("recognized") or 0),
-                    "confirmed": int(scan.get("confirmed") or 0),
-                    "stage": str(scan.get("stage") or ""),
-                    "debug_file": str(scan.get("debug_file") or ""),
-                    "presets": self.party_presets()["presets"],
-                    "mapban": self._mapban_payload(scan.get("names") or []) if scan.get("rows") else None,
-                    "message": scan.get("message") or ""}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc, rows=[])
-
-    def _party_overlay_payload(self, rows: list[dict[str, Any]]) -> dict[str, Any]:
-        """파티 오버레이 한 화면분 — 배지 5칸 + 카드 밑 맵 띠(픽 3·밴 3)."""
-        area = overlay.game_area()
-        rect = overlay.party_overlay_rect(area)
-        names = [str(r.get("name") or "") for r in rows if r.get("name")]
-        plan: dict[str, Any] = {"picks": [], "bans": []}
-        try:
-            entries = self._map_entries_fast(names)
-            full = v150.party_map_plan(entries)
-            if full.get("available"):
-                plan = {"picks": full.get("picks") or [], "bans": full.get("bans") or [],
-                        "headline": full.get("headline") or ""}
-        except Exception:  # noqa: BLE001 - 맵 띠는 보조 정보
-            log.debug("party overlay map plan failed", exc_info=True)
-        return {"rows": rows, "presets": self.party_presets()["presets"],
-                "plan": plan, "me": self._store_nick(),
-                "layout": overlay.party_layout(rect, area)}
-
-    def _party_autofill(self, rows: list[dict[str, Any]]) -> None:
-        """v1.0.1 (#11) — 대기실 단축키(기본 Insert)로 읽은 5인을 파티랭크 맵 밴·픽에 채운다."""
-        names = [str(r.get("name") or "").strip() for r in rows if r.get("name")]
-        if not names:
-            return
-        window = self._win
-        if window is None:
-            return
-        try:
-            window.evaluate_js("window.AL && AL.partyAutoFill ? AL.partyAutoFill(%s) : null"
-                              % json.dumps(names, ensure_ascii=False))
-        except Exception:  # noqa: BLE001 - 화면이 없으면 조용히
-            log.debug("party autofill push failed", exc_info=True)
-
-    _party_autofill._serializable = False  # type: ignore[attr-defined]
-
-    def overlay_party_show(self) -> dict[str, Any]:
-        settings = self._overlay_settings()
-        if not settings.get("enabled"):
-            return self._err("오버레이가 꺼져 있습니다")
-        scan = self.party_scan()
-        rows = scan.get("rows") or []
-        if not rows:
-            # 스캔 함수 자체가 행을 반환하지 못한 경우에만 직전 판 API 폴백을 사용한다.
-            # 5개 실시간 OCR 슬롯이 비어 있는 경우 과거 명단을 현재 대기실 결과처럼 보이지 않는다.
-            try:
-                me = self._store_nick()
-                fallback = party_lobby.last_match_teams(self._client(), me) if me else {"ok": False}
-                mine = [r for r in (fallback.get("rows") or []) if r.get("team") in ("mine", "내 팀", "red")][:5]
-                if mine:
-                    rows = [{"slot": i, "name": r.get("name"), "status": "ok", "score": 1.0}
-                            for i, r in enumerate(mine)]
-                    scan = {**scan, "ok": True, "rows": rows, "names": [r["name"] for r in rows],
-                            "message": "직전 판 API 에서 우리 팀 5명을 불러왔습니다"}
-                    self._last_scan = rows
-            except Exception:  # noqa: BLE001 - 폴백 실패는 원래 메시지를 보여 준다
-                log.debug("party fallback failed", exc_info=True)
-        if not rows:
-            # OCR 및 직전 경기 API 폴백이 모두 실패해도 Insert 오버레이 창은 표시한다.
-            # 빈 슬롯으로 화면을 열어 사용자가 인식 실패 여부를 확인할 수 있게 한다.
-            rows = [
-                {"slot": i, "name": "", "status": "empty", "score": 0.0}
-                for i in range(5)
-            ]
-            scan = {
-                **scan,
-                "rows": rows,
-                "names": [],
-                "message": scan.get("message") or "닉네임을 읽지 못했습니다 · 대기실 화면을 확인해 주세요",
-            }
-        payload = self._party_overlay_payload(rows)
-        payload["scan_message"] = str(scan.get("message") or "")
-        payload["debug_file"] = str(scan.get("debug_file") or (scan.get("run") or {}).get("debug_file") or "")
-        shown = self._overlay.show("party", payload, rect=overlay.party_overlay_rect(overlay.game_area()),
-                                   seconds=settings.get("party_seconds"))
-        # 5인을 읽었으면 앱 전술 도구 슬롯에도 채우고 분석까지 돌린다 (#11)
-        self._party_autofill(rows)
-        return {**scan, **shown, "kind": "party"}
-
     def party_presets(self) -> dict[str, Any]:
         return {"ok": True, "presets": party_lobby.preset_payload(self.store.party_presets())}
 
@@ -3457,182 +3284,349 @@ class Api:
         hit = next((r for r in rows if r["name"] == str(name or "").strip()), None)
         if not hit:
             return self._err("프리셋을 찾지 못했습니다")
-        return self._ok(preset=hit, members=hit["members"], mapban=self._mapban_payload(hit["members"]),
+        return self._ok(preset=hit, members=hit["members"],
                         message=f"프리셋 · {hit['name']} ({len(hit['members'])}명)")
 
-    # ------------------------------------------------------------ 맵 밴
-    def _mapban_payload(self, names: list[str]) -> dict[str, Any]:
-        """5개 카드 이름 + 파티/내 맵 전적 → PICK/BAN 배지."""
-        area = overlay.game_area()
-        rects = overlay.mapban_name_rects(area, self._overlay_settings().get("scan_calib"))
-        shot = capture_mod.ocr_regions([(r["x"], r["y"], r["w"], r["h"]) for r in rects])
-        card_names: list[str] = []
-        if shot.get("ok"):
-            for lines in shot.get("lines") or []:
-                card_names.append(_map_line(lines))
-        # 맵 이름으로 **확인된 카드**가 2개 이상이어야 맵 밴 화면으로 본다.
-        # (대기실·채팅 UI 글자를 맵 이름으로 오인하지 않도록)
-        known = [(name, v150.map_key(name)) for name in card_names]
-        known = [(name, key) for name, key in known if key]
-        if len(known) < 2:
-            return {"ok": False, "cards": [], "source": "ocr-failed",
-                    "message": "맵 이름을 읽지 못했습니다 · 맵 밴 화면에서 다시 눌러 주세요"}
-        table: dict[str, dict[str, Any]] = {}
-        for entry in self._map_entries_fast(names or [self._store_nick()]):
-            for row in entry.get("maps") or []:
-                key = v150.map_key(row.get("map"))
-                slot = table.setdefault(key, {"map": row.get("map"), "win": 0.0, "games": 0, "_w": 0.0})
-                games = float(row.get("games") or 0)
-                slot["games"] += int(games)
-                slot["_w"] += float(row.get("win") or 0) * games
-        entries = []
-        for name in card_names:
-            key = v150.map_key(name)
-            slot = table.get(key) or {}
-            games = int(slot.get("games") or 0)
-            win = round(slot["_w"] / games, 1) if games else None
-            entries.append({"map": name, "win": win, "games": games})
-        rows = overlay.verdict_rows(entries)
-        return {"ok": True, "cards": rows, "maps": card_names, "source": "nexon-cache",
-                "message": f"맵 {len([n for n in card_names if n])}개 인식 · 픽/밴 추천"}
+    # ------------------------------------------------------------ 매치 보드
+    def _mb_scan_names(self, limit: int = 10) -> list[str]:
+        """대기실 OCR 로 마지막에 읽은 5칸 (메모리 → 저장된 스캔)."""
+        rows = list(getattr(self, "_last_scan", None) or [])
+        if not rows:
+            try:
+                rows = list(self.store.scan_cache().get("last_scan") or [])
+            except Exception:  # noqa: BLE001
+                rows = []
+        names = [str((r or {}).get("name") or "").strip() for r in rows if isinstance(r, dict)]
+        return [n for n in names if n][:limit]
 
-    def overlay_mapban_start(self) -> dict[str, Any]:
-        settings = self._overlay_settings()
-        if not settings.get("enabled"):
-            return self._err("오버레이가 꺼져 있습니다")
-        if os.name != "nt":
-            return self._err("인게임 오버레이는 Windows 에서만 동작합니다")
-        preset = party_lobby.preset_payload(self.store.party_presets())
-        names: list[str] = []
-        if self._last_scan:
-            names = [str(r.get("name") or "") for r in self._last_scan if r.get("name")]
-        if not names and preset:
-            names = list(preset[0].get("members") or [])
-        if not names:
-            names = [self._store_nick()]
-        plan = self._mapban_payload(names)
-        if not plan.get("ok"):
-            # 맵 밴 화면이 아니면 대기실 스캔으로 넘어간다
-            party = self.overlay_party_show()
-            if party.get("ok"):
-                return {**party, "screen": "party"}
-            return {**plan, "screen": "unknown", "party": party.get("message")}
-        area = overlay.game_area()
-        payload = {"tab": "mapban", "cards": plan.get("cards") or [],
-                   "maps": plan.get("maps") or [], "seconds": settings.get("mapban_seconds"),
-                   "tab_pad": overlay.mapban_tab_pad(area)}
-        shown = self._overlay.show("match", payload, rect=overlay.mapban_overlay_rect(area),
-                                    seconds=settings.get("mapban_seconds"))
-        if shown.get("ok"):
-            self._overlay.arm_disappear("match", rect=overlay.mapban_overlay_rect(area))
-        return {**plan, **shown, "screen": "mapban", "kind": "match"}
+    def _mb_last_teams(self) -> dict[str, Any]:
+        me = self._store_nick()
+        if not me:
+            return {}
+        try:
+            return party_lobby.last_match_teams(self._client(), me)
+        except Exception:  # noqa: BLE001 - API 키 없음·오프라인이면 조용히 비운다
+            log.debug("match board last teams failed", exc_info=True)
+            return {}
 
-    # ------------------------------------------------------------ 10초 상대 스카우팅
-    def overlay_scout_start(self, red: Any = None, blue: Any = None, map_name: str = "") -> dict[str, Any]:
-        """Home 단축키 — 10인 카운트다운의 **상단 5명 / 하단 5명**을 4~5초 안에 분석.
+    def _mb_names(self, mode: str, names: Any) -> tuple[list[str], str]:
+        """매치 보드에 올릴 닉네임 + 출처(scan·match·manual·leaderboard)."""
+        wanted = v140.split_targets(names, limit=10) if names else []
+        if wanted:
+            return wanted, "manual"
+        if mode == "lobby":
+            scan = self._mb_scan_names(5)
+            if scan:
+                return scan, "scan"
+            teams = self._mb_last_teams()
+            mine = [str(r.get("name") or "").strip() for r in (teams.get("rows") or [])
+                    if isinstance(r, dict) and r.get("team") == "mine"]
+            mine = [n for n in mine if n][:MB_SLOTS]
+            if mine:
+                return mine, "match"
+        else:
+            teams = self._mb_last_teams()
+            rows = teams.get("rows") or []
+            mine = [str(r.get("name") or "").strip() for r in rows
+                    if isinstance(r, dict) and r.get("team") == "mine"]
+            opp = [str(r.get("name") or "").strip() for r in rows
+                   if isinstance(r, dict) and r.get("team") == "opp"]
+            mine, opp = [n for n in mine if n][:MB_SLOTS], [n for n in opp if n][:MB_SLOTS]
+            if mine or opp:
+                return mine + opp, "match"
+        try:
+            lb = [str(m.get("name") or "").strip() for m in (self.store.leaderboard() or [])
+                  if isinstance(m, dict)]
+        except Exception:  # noqa: BLE001
+            lb = []
+        lb = list(dict.fromkeys([n for n in lb if n]))
+        return lb[: (MB_SLOTS if mode == "lobby" else MB_SLOTS * 2)], "leaderboard"
 
-        화면에서 위/아래를 그대로 나누고(아군/적군 추정 없음), 각자
-        솔로(티어·승률·K/D) · 파티(티어·승률·K/D) 만 보여 준다.  맵 승률은 뺐다.
+    def match_board(self, mode: str = "lobby", names: Any = None, live: bool = False) -> dict[str, Any]:
+        """매치 보드 한 화면분 — 대기실 5인 / 게임 시작 10인.
+
+        · 기본은 저장된 병영수첩 캐시만 쓰고(빠름·호출 0), ``live=True`` 면 없는 이름만
+          NEXON API 로 채운다.
+        · 왼쪽 레일 '매치 보드' 탭과 F8 스크린샷 감시(``AL.showMatchBoard``)가 함께 쓴다.
         """
-        settings = self._overlay_settings()
-        if not settings.get("enabled"):
-            return self._err("오버레이가 꺼져 있습니다")
-        guard = self._account_guard("overlay")
-        if guard:
-            return guard
-        open_kinds = set(self._overlay.state().get("open") or [])
-        if open_kinds & {"party", "match"}:
-            self._overlay.hide("party")
-            self._overlay.hide("match")
-            return self._ok(closed=True)
         try:
-            client = self._client()
+            mode = "match10" if str(mode) == "match10" else "lobby"
             me = self._store_nick()
-            top_names: list[str] = []
-            bottom_names: list[str] = []
-            source = "center-ocr"
-            scan_message = ""
-            scan_rect: dict[str, Any] = {}
-            if red or blue:
-                top_names = party_lobby.clean_members(red, 5)
-                bottom_names = party_lobby.clean_members(blue, 5)
-                source = "manual"
-            else:
-                area = overlay.game_area()
-                scan = party_lobby.scan_teams(area, self._known_names(), client)
-                top_names = [str(r.get("name")) for r in scan.get("top") or [] if r.get("name")]
-                bottom_names = [str(r.get("name")) for r in scan.get("bottom") or [] if r.get("name")]
-                scan_message = str(scan.get("message") or "")
-                scan_rect = scan.get("capture_rect") or {}
-                if len(top_names) + len(bottom_names) < 6:
-                    fallback = party_lobby.last_match_teams(client, me) if me else {"ok": False}
-                    if fallback.get("ok"):
-                        rows = fallback.get("rows") or []
-                        top_names = [str(r.get("name")) for r in rows
-                                     if r.get("team") == "mine" and r.get("name")][:5]
-                        bottom_names = [str(r.get("name")) for r in rows
-                                        if r.get("team") == "opp" and r.get("name")][:5]
-                        source = "last-match"
-            targets = top_names + bottom_names
-            if not targets:
-                return self._err(scan_message or "10인 화면에서 닉네임을 찾지 못했습니다 · 카운트다운에서 다시 눌러 주세요")
-            area = overlay.game_area()
-            head = max(1, len(top_names))
-
-            def _split(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-                rows = list(rows or [])
-                return rows[:head], rows[head:head + 5]
-
-            payload: dict[str, Any] = {
-                "tab": "scout", "top_team": [], "bottom_team": [], "loading": True,
-                "top": len(top_names), "bottom": len(bottom_names), "seconds": 16,
-            }
-            shown = self._overlay.show("match", payload, rect=overlay.scout_overlay_rect(area),
-                                        seconds=16)
-
-            def _update(rows_payload: list[dict[str, Any]]) -> None:
-                top_rows, bottom_rows = _split(rows_payload)
-                self._overlay.refresh("match", {**payload, "top_team": top_rows,
-                                                "bottom_team": bottom_rows,
-                                                "loading": len(rows_payload) == 0})
-
-            result = scouting.quick_scout(client, targets, map_name, on_update=_update)
-            if result.get("busy"):
-                return {"ok": False, "busy": True, "shown": shown, "rows": [],
-                        "message": result.get("message") or "이미 같은 상대를 분석 중입니다"}
-            self._account_use("overlay")
-            rows = result.get("rows") or []
-            top_rows, bottom_rows = _split(rows)
-            payload["top_team"] = top_rows
-            payload["bottom_team"] = bottom_rows
-            payload["loading"] = False
-            payload["elapsed"] = result.get("elapsed")
-            self._overlay.refresh("match", payload)
-            cache = self.store.overlay_cache()
-            cache["last_team"] = rows
-            self.store.save()
-            return {"ok": bool(result.get("ok")), "shown": shown, "rows": rows,
-                    "top_team": top_rows, "bottom_team": bottom_rows,
-                    "names": targets, "source": source, "capture_rect": scan_rect,
-                    "elapsed": result.get("elapsed"),
-                    "message": (result.get("message") or f"상단 {len(top_names)}명 · 하단 {len(bottom_names)}명 분석")
-                               + (f" · {scan_message}" if scan_message else "")}
+            wanted, source = self._mb_names(mode, names)
+            cache = self.store.barracks_cache()
+            client = None
+            players: list[dict[str, Any]] = []
+            used: list[dict[str, Any]] = []
+            for name in wanted[:(MB_SLOTS if mode == "lobby" else MB_SLOTS * 2)]:
+                barracks = cache.get(name)
+                if barracks:
+                    used.append(barracks)
+                    players.append(_mb_player_from_barracks(name, barracks, me))
+                    continue
+                if live:
+                    try:
+                        client = client or self._client()
+                        players.append(_mb_player_from_scout(v140.scout_player(client, name, me_rp=0), me))
+                        source = "live"
+                        continue
+                    except Exception as exc:  # noqa: BLE001 - 한 명 실패가 화면을 막지 않는다
+                        players.append(_mb_player_from_barracks(name, None, me))
+                        players[-1]["error"] = nexon.friendly_error(str(exc))
+                        continue
+                players.append(_mb_player_from_barracks(name, None, me))
+            return self._mb_board_payload(mode, players, me, source, used, live=bool(live))
         except Exception as exc:  # noqa: BLE001
-            return self._err(exc, rows=[])
+            return self._err(exc, players=[], teams={}, maps={"picks": [], "bans": []})
 
-    def overlay_toast_preview(self, position: str = "") -> dict[str, Any]:
-        return self.overlay_preview("toast", position=position)
+    def _mb_board_payload(self, mode: str, players: list[dict[str, Any]], me: str,
+                          source: str, used: Sequence[dict[str, Any]] | None = None,
+                          *, live: bool = False, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        """선수 카드 목록 → 매치 보드 한 화면분 (탭·F8 이 같은 모양을 쓴다)."""
+        if mode == "match10":
+            cut = MB_SLOTS if len(players) >= MB_SLOTS * 2 or source == "match" else max(1, (len(players) + 1) // 2)
+            if source == "f8" and len(players) > MB_SLOTS:
+                cut = MB_SLOTS
+            ours, theirs = players[:cut][:MB_SLOTS], players[cut:cut + MB_SLOTS]
+            teams = {"ours": {"label": "상단 5명", "role": "우리 팀", "players": ours},
+                     "theirs": {"label": "하단 5명", "role": "상대 팀", "players": theirs}}
+        else:
+            teams = {"ours": {"label": "대기실 5인", "role": "우리 팀", "players": players[:MB_SLOTS]},
+                     "theirs": {"players": []}}
+        maps = _mb_maps(list(used or [])) if used else {"picks": [], "bans": [], "sample": 0}
+        found = len([p for p in players if not p.get("error")])
+        label = "대기실 5인" if mode == "lobby" else "10인 매치"
+        return self._ok(mode=mode, me=me, players=players, teams=teams, maps=maps,
+                        source=source, at=now_iso(), live=bool(live),
+                        message=f"매치 보드 · {label} · {found}명", **(extra or {}))
 
-    def overlay_toast_last(self) -> dict[str, Any]:
-        """방금 끝난 판으로 토스트를 띄운다 (수동)."""
+    _mb_board_payload._serializable = False  # type: ignore[attr-defined]
+
+    # ------------------------------------------------------------ v2.1.0 · F8 스크린샷
+    def f8_dir(self) -> Path:
+        """감시 폴더 — 설정값이 비어 있으면 `내 문서\\SuddenAttack\\ScreenShot`."""
+        return f8watch.resolve_dir(self.store.settings.get("f8_watch_dir"))
+
+    f8_dir._serializable = False  # type: ignore[attr-defined]
+
+    def f8_state(self) -> dict[str, Any]:
+        return self._f8_watcher().state()
+
+    def _f8_watcher(self) -> f8watch.ScreenshotWatcher:
+        if self._f8 is None:
+            self._f8 = f8watch.ScreenshotWatcher(
+                analyze=self._f8_analyze, on_result=self._f8_publish,
+                folder_provider=self.f8_dir, data_dir=paths.data_dir())
+        return self._f8
+
+    _f8_watcher._serializable = False  # type: ignore[attr-defined]
+
+    def start_f8_watch(self) -> dict[str, Any]:
+        """앱 시작 시 스크린샷 감시를 켠다 (설정 ON 일 때만)."""
+        settings = self.store.settings
+        enabled = bool(settings.get("f8_watch_enabled", True))
+        watcher = self._f8_watcher()
+        if enabled:
+            try:
+                watcher.start()
+            except Exception:  # noqa: BLE001 - 감시 실패가 앱 시작을 막지 않는다
+                log.debug("f8 watcher could not start", exc_info=True)
+        else:
+            watcher.stop()
+        return {"ok": True, "enabled": enabled, "watch": watcher.state()}
+
+    start_f8_watch._serializable = False  # type: ignore[attr-defined]
+
+    def apply_f8_watch(self) -> dict[str, Any]:
+        """설정 변경(켜기/끄기·폴더)을 감시기에 바로 반영한다."""
+        enabled = bool(self.store.settings.get("f8_watch_enabled", True))
+        watcher = self._f8_watcher()
+        folder = self.f8_dir()
+        if enabled:
+            watcher.start()
+            if str(getattr(watcher, "_state", {}).get("folder") or "") != str(folder):
+                # 폴더가 바뀌었으면 새 폴더 기준으로 다시 시작한다
+                watcher.stop()
+                watcher.start()
+        else:
+            watcher.stop()
+        return {"ok": True, "enabled": enabled, "watch": watcher.state()}
+
+    apply_f8_watch._serializable = False  # type: ignore[attr-defined]
+
+    def stop_f8_watch(self) -> None:
+        if self._f8 is not None:
+            self._f8.stop()
+
+    stop_f8_watch._serializable = False  # type: ignore[attr-defined]
+
+    def f8_watch_state(self) -> dict[str, Any]:
+        """설정 화면용 — 감시 상태 + 마지막 분석 결과."""
+        state = self._f8_watcher().state()
+        return {"ok": True, "f8": {**state, "default_dir": str(f8watch.default_dir()),
+                                   "feedback_form": banners_mod.FEEDBACK_FORM_SHORT_URL,
+                                   "supported": os.name == "nt"}}
+
+    def f8_set_dir(self, path: str = "") -> dict[str, Any]:
+        """감시 폴더 변경 (빈 값이면 기본 폴더)."""
+        value = str(path or "").strip()[:400]
+        if value:
+            folder = f8watch.resolve_dir(value)
+            if not folder.is_dir():
+                return self._err(f"폴더를 찾지 못했습니다 · {folder}")
+            if not os.access(folder, os.R_OK):
+                return self._err(f"폴더를 읽을 수 없습니다 · {folder}")
+        self.store.update_settings({"f8_watch_dir": value})
+        self._f8 = None
+        self.start_f8_watch()
+        return {"ok": True, "state": self._build_state(),
+                "message": f"감시 폴더 · {self.f8_dir()}"}
+
+    def f8_open_dir(self) -> dict[str, Any]:
+        """감시 폴더를 탐색기로 연다 (없으면 만든 뒤 연다)."""
+        folder = self.f8_dir()
         try:
-            match = toast.last_match(self._client(), self._store_nick())
-            if not match:
-                return self._err("최근 경기를 찾지 못했습니다")
-            return self._ok(**self._show_toast(match), match=match,
-                            message=f"{match.get('map') or '최근 경기'} 결과 토스트")
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return self._err(f"폴더를 만들지 못했습니다 · {exc}")
+        result = winutil.open_folder(str(folder))
+        return {**result, "folder": str(folder),
+                "message": (result.get("message") if isinstance(result, dict) else "") or f"폴더 · {folder}"}
+
+    def f8_scan(self, path: str = "") -> dict[str, Any]:
+        """스크린샷 한 장을 지금 분석한다.  path 가 비면 가장 최근 파일."""
+        try:
+            target = Path(path) if str(path or "").strip() else self._f8_latest()
+            if target is None:
+                return self._err(f"스크린샷이 없습니다 · {self.f8_dir()}")
+            result = self._f8_watcher().analyze_file(target)
+            board = self.f8_board(path=str(target))
+            return {"ok": bool(result.get("ok")), "analysis": result, "board": board.get("board"),
+                    "message": result.get("message") or "", "board_message": board.get("message") or ""}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
+
+    def f8_board(self, path: str = "", *, live: bool = True) -> dict[str, Any]:
+        """분석 결과로 매치 보드를 만들어 앱 화면(매치 보드 탭)까지 바꾼다."""
+        try:
+            target = Path(path) if str(path or "").strip() else self._f8_latest()
+            if target is None:
+                return self._err("스크린샷이 없습니다")
+            result = f8watch.analyze(str(target))
+            return self._f8_build(result, live=live)
+        except Exception as exc:  # noqa: BLE001
+            return self._err(exc)
+
+    def _f8_latest(self) -> Path | None:
+        folder = self.f8_dir()
+        try:
+            files = [p for p in folder.iterdir() if p.is_file() and f8watch.is_image(p)]
+        except OSError:
+            return None
+        if not files:
+            return None
+        return max(files, key=lambda p: p.stat().st_mtime)
+
+    _f8_latest._serializable = False  # type: ignore[attr-defined]
+
+    def _f8_analyze(self, path: str) -> dict[str, Any]:
+        """감시 스레드가 부르는 분석 — OCR 결과만 (NEXON 호출 없음)."""
+        result = f8watch.analyze(path)
+        if result.get("ok") and result.get("names"):
+            rows = [{"slot": i, "name": name, "status": "ocr"}
+                    for i, name in enumerate(result.get("names") or [])]
+            self._last_scan = rows
+            try:
+                cache = self.store.scan_cache()
+                cache["last_scan"] = rows
+                cache["last_scan_at"] = now_iso()
+                self.store.save()
+            except Exception:  # noqa: BLE001 - 저장 실패가 분석을 막지 않는다
+                log.debug("f8 scan cache save failed", exc_info=True)
+        return result
+
+    _f8_analyze._serializable = False  # type: ignore[attr-defined]
+
+    def _f8_build(self, result: dict[str, Any], *, live: bool = True) -> dict[str, Any]:
+        """OCR 결과 → 매치 보드 payload (없는 사람만 NEXON API 로 병렬 조회)."""
+        names = [str(n) for n in (result.get("names") or []) if str(n or "").strip()]
+        mode = "match10" if result.get("screen") == "match10" else "lobby"
+        if not names:
+            return self._err(result.get("message") or "닉네임을 읽지 못했습니다", analysis=result)
+        me = self._store_nick()
+        players: list[dict[str, Any]] = []
+        used: list[dict[str, Any]] = []
+        source = "f8"
+        cache = self.store.barracks_cache() if live else {}
+        missing: list[str] = []
+        for name in names[:(MB_SLOTS * 2)]:
+            barracks = cache.get(name) if live else None
+            if barracks:
+                used.append(barracks)
+                players.append(_mb_player_from_barracks(name, barracks, me))
+            else:
+                missing.append(name)
+        if missing:
+            try:
+                client = self._client()
+                got = scouting.quick_scout(client, missing, budget=5.0)
+                live_rows = {str(row.get("name") or "").strip(): row
+                             for row in (got.get("rows") or []) if isinstance(row, dict)}
+                for name in missing:
+                    row = live_rows.get(name)
+                    if row and not row.get("error"):
+                        players.append(_mb_player_from_scout(row, me))
+                        source = "f8-live"
+                    else:
+                        fallback = _mb_player_from_barracks(name, None, me)
+                        if row:
+                            fallback["error"] = row.get("error") or "정보 없음"
+                        players.append(fallback)
+            except Exception as exc:  # noqa: BLE001 - API 실패는 빈 카드로
+                log.debug("f8 live scouting failed", exc_info=True)
+                for name in missing:
+                    row = _mb_player_from_barracks(name, None, me)
+                    row["error"] = nexon.friendly_error(str(exc))
+                    players.append(row)
+        payload = self._mb_board_payload(mode, players, me, source, used, live=live, extra={
+            "f8": {"screen": result.get("screen"), "label": result.get("label"),
+                   "file": os.path.basename(str(result.get("path") or "")),
+                   "at": result.get("at") or now_iso(),
+                   "names": names,
+                   "top": result.get("top") or [], "bottom": result.get("bottom") or []}})
+        with self._f8_lock:
+            self._f8_board = payload
+        return {"ok": bool(payload.get("ok")), "board": payload,
+                "message": payload.get("message") or ""}
+
+    _f8_build._serializable = False  # type: ignore[attr-defined]
+
+    def _f8_publish(self, result: dict[str, Any]) -> None:
+        """감시 결과를 화면에 반영 — OS 창을 끌어올리지 않고 앱 탭만 바꾼다."""
+        board: dict[str, Any] | None = None
+        if result.get("ok"):
+            try:
+                built = self._f8_build(result, live=True)
+                board = built.get("board")
+            except Exception:  # noqa: BLE001 - 한 장 실패는 다음 스크린샷으로
+                log.exception("f8 board build failed")
+        window = self._win
+        if window is None:
+            return
+        try:
+            if board:
+                window.evaluate_js(
+                    "window.AL && AL.showF8Board ? AL.showF8Board(%s) : null"
+                    % json.dumps(board, ensure_ascii=False))
+            else:
+                window.evaluate_js(
+                    "window.AL && AL.f8Notice ? AL.f8Notice(%s) : null"
+                    % json.dumps({"message": result.get("message") or "",
+                                  "screen": result.get("screen"),
+                                  "label": result.get("label") or ""}, ensure_ascii=False))
+        except Exception:  # noqa: BLE001 - 화면이 없으면 조용히
+            log.debug("f8 push failed", exc_info=True)
+
+    _f8_publish._serializable = False  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------ misc
     def app_info(self) -> dict[str, Any]:
@@ -3647,67 +3641,6 @@ class Api:
 
     def open_devtools(self) -> dict[str, Any]:
         return self._ok()
-
-
-def _map_line(lines: Any) -> str:
-    """맵 카드 이름 OCR 줄 → 맵 이름 (괄호 접미사는 남겨 두고 매칭에서 뗀다)."""
-    best = ""
-    for line in (lines or []):
-        text = str(line or "").strip().replace("　", " ")
-        text = "".join(ch for ch in text if ch.isalnum() or ch in "()-심플폭파클래식[]")
-        if len(text) < 2:
-            continue
-        if len(text) > len(best):
-            best = text
-    return best[:24]
-
-
-def _sample_party_rows(me: str) -> list[dict[str, Any]]:
-    names = [me or "게스트", "시티캣", "프로방스", "제5보급", "크로스포트"]
-    return [{"slot": i, "name": name, "status": "ok", "score": 1.0}
-            for i, name in enumerate(names[:5])]
-
-
-def _sample_plan() -> dict[str, Any]:
-    """미리보기용 맵 띠 (실제 파티 전적이 없을 때만).  실제 표시 경로에는 쓰지 않는다."""
-    names = ["제3보급창고", "프로방스", "시티캣", "크로스포트", "공항", "빅보급창고"]
-    picks = [{"map": n, "expected": e, "games": 9 - i, "image": v150.map_image(n)}
-             for i, (n, e) in enumerate(zip(names[:3], (61.0, 57.0, 54.0)))]
-    bans = [{"map": n, "expected": e, "games": 8 - i, "image": v150.map_image(n)}
-            for i, (n, e) in enumerate(zip(names[3:], (43.0, 41.0, 39.0)))]
-    return {"picks": picks, "bans": bans, "headline": "미리보기"}
-
-
-def _sample_scout_rows() -> list[dict[str, Any]]:
-    """오버레이 '상단/하단 스카우팅' 미리보기 — 10명(윗줄 5 · 아랫줄 5)."""
-    from . import scouting as _sc
-
-    rows: list[dict[str, Any]] = []
-    spec = [("상단1", "스나", "별레전드", 3610, 57.1, 61.2, "그랜드마스터 III", 3400, 48.3, 55.0),
-            ("상단2", "라플", "그랜드마스터 II", 3240, 44.0, 52.9, "마스터 I", 2500, 51.0, 58.0),
-            ("상단3", "스나", "그랜드마스터 II", 3261, 55.0, 63.0, "언랭크", 0, None, None),
-            ("상단4", "스나", "불레전드", 3720, 52.0, 58.0, "레전드", 3600, 46.0, 54.0),
-            ("상단5", "라플", "마스터 III", 2900, 47.0, 49.0, "골드 I", 1900, 53.0, 56.0),
-            ("하단1", "라플", "그랜드마스터 I", 3130, 50.0, 57.0, "마스터 II", 2700, 49.0, 53.0),
-            ("하단2", "스나", "마스터 I", 2760, 45.0, 51.0, "언랭크", 0, None, None),
-            ("하단3", "라플", "레전드", 3505, 54.0, 59.0, "별레전드", 3810, 51.0, 57.0),
-            ("하단4", "스나", "골드 I", 1980, 41.0, 44.0, "실버 II", 1600, 38.0, 42.0),
-            ("하단5", "라플", "언랭크", 0, None, None, "골드 III", 1850, 50.0, 55.0)]
-    for name, weapon, solo_t, solo_rp, solo_w, solo_kd, party_t, party_rp, party_w, party_kd in spec:
-        row = {
-            "name": name, "clan": "", "weapon": weapon,
-            "solo": solo_rp, "solo_tier": solo_t,
-            "party": party_rp or None, "party_tier": party_t if party_rp else "언랭크",
-            "solo_stats": {"tier": solo_t, "rp": solo_rp, "win": solo_w, "kd": solo_kd,
-                           "games": 12 if solo_rp else 0, "short": _sc.short_tier(solo_t)},
-            "party_stats": {"tier": party_t if party_rp else "", "rp": party_rp, "win": party_w,
-                            "kd": party_kd, "games": 8 if party_rp else 0,
-                            "short": _sc.short_tier(party_t) if party_rp else "언랭"},
-            "kd": solo_kd, "win": solo_w, "badge": "", "error": None,
-        }
-        row["badge"] = _sc.badge_text(row)
-        rows.append(row)
-    return rows
 
 
 # ======================================================================

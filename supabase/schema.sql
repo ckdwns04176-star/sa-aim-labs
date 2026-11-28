@@ -1,5 +1,5 @@
 -- =====================================================================
---  SA AIM LABS · Supabase cloud sync schema
+--  SA LABS · Supabase cloud sync schema
 --  Supabase Dashboard → SQL Editor 에 이 파일을 그대로 붙여 실행하세요.
 --  한 사람당 한 행(user_id = auth.users.id)에 앱 전체 기록(payload JSONB)을
 --  저장하고, RLS 로 본인 행만 읽고 쓸 수 있게 막습니다.
@@ -16,7 +16,7 @@ create table if not exists public.user_profiles (
   updated_at timestamptz not null default now()
 );
 
-comment on table public.user_profiles is 'SA AIM LABS 사용자별 클라우드 백업 (훈련 기록·순위표·설정)';
+comment on table public.user_profiles is 'SA LABS 사용자별 클라우드 백업 (훈련 기록·순위표·설정)';
 comment on column public.user_profiles.payload is 'records / leaderboard / rotation / settings 스냅샷';
 
 -- ---------------------------------------------------------------- RLS

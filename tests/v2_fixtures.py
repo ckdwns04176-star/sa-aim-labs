@@ -257,18 +257,16 @@ def mock_js(state: dict) -> str:
       async wait_elevated_result() { return {ok:true, result:{ok:true, message:'적용'}}; },
       async tray_hide() { window.__CALLS.push(['tray_hide']); return {ok:true, hidden:true}; },
       async tray_show() { return {ok:true, hidden:false}; },
-      async overlay_state() { return {ok:true, overlay:{supported:true, open:[], backend:'win32-layered'}}; },
-      async overlay_preview(kind) { window.__CALLS.push(['overlay_preview', kind]); return {ok:true, message:'미리보기'}; },
-      async overlay_toast_preview() { return {ok:true}; },
-      async overlay_hide() { return {ok:true}; },
+      async f8_watch_state() { return {ok:true, f8:(S().f8||{})}; },
+      async f8_set_dir(dir) { window.__CALLS.push(['f8_set_dir', dir]); return {ok:true, state:S(), message:'감시 폴더'}; },
+      async f8_open_dir() { window.__CALLS.push(['f8_open_dir']); return {ok:true, folder:'C:/Users/x/Documents/SuddenAttack/ScreenShot'}; },
+      async f8_scan(path) { window.__CALLS.push(['f8_scan', path]); return {ok:true, analysis:{ok:true, screen:'lobby_party', label:'파티랭크 대기실', names:['스나이퍼01']}, board:null, message:'1/5명 인식'}; },
       async save_party_preset() { return {ok:true, state:S(), message:'프리셋'}; },
       async delete_party_preset() { return {ok:true, state:S()}; },
       async load_party_preset() { return {ok:true, members:['0.1초의각'], message:'불러옴'}; },
-      async party_scan() { return {ok:true, rows:[], message:'스캔'}; },
-      async overlay_party_show() { return {ok:false, message:'Windows 전용'}; },
       async copy_text(t) { window.__CALLS.push(['copy_text', t]); return {ok:true}; },
       async banner_click(id, url) { window.__CALLS.push(['banner_click', id]); return {ok:true, house:true,
-        partner_url:'https://sa-aim-labs.pages.dev/#partner', email:'ckdwns04176@gmail.com'}; },
+        partner_url:'https://sa-labs.pages.dev/#partner', email:'salabs.kr@gmail.com'}; },
       async banner_impression(ids) { window.__CALLS.push(['banner_impression', ids]); return {ok:true}; },
       async banner_state() { return {ok:true, banners:(S().banners||{})}; },
       async net_state() { return {ok:true, netopt:(S().netopt||{})}; },
@@ -279,6 +277,7 @@ def mock_js(state: dict) -> str:
       async remove_audio_eq() { window.__CALLS.push(['remove_audio_eq']); return {ok:true, message:'해제', state:S()}; },
       async wait_audioeq_result() { return {ok:true, state:S()}; },
       async open_sound_panel() { window.__CALLS.push(['open_sound_panel']); return {ok:true, message:'사운드 속성'}; },
-      async app_info() { return {ok:true}; }
+      async app_info() { return {ok:true}; },
+      async open_external(url) { window.__CALLS.push(['open_external', url]); return {ok:true}; }
     }};
     """.replace("__STATE__", json.dumps(state, ensure_ascii=False))

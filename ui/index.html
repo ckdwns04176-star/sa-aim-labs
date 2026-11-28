@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SA AIM LABS // 서든어택 전술 · 병영 · 최적화</title>
+<title>SA LABS // 서든어택 전술 · 병영 · 최적화</title>
 <style>
 /* ============ FONTS ============ */
 @font-face{font-family:'Pretendard';font-weight:400;src:url('assets/Pretendard-Regular.woff2') format('woff2');font-display:block}
@@ -2419,7 +2419,7 @@ button.hm-chip:hover{border-color:var(--ac22);color:var(--txt)}
 #s-leaderboard .lb-row.hd>span:first-child{text-align:center}
 #s-leaderboard .lb-row.hd span:last-child{text-align:right;padding-right:6px}
 
-/* 오버레이 안내 */
+/* 설정 안내 문구 */
 .ov-badge{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;
   font-size:9px;font-weight:800;letter-spacing:.04em;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);color:#8FA1B8}
 .ov-badge.on{color:#6EE7C0;border-color:rgba(110,231,192,.35);background:rgba(110,231,192,.08)}
@@ -2751,6 +2751,229 @@ body.ad-off .main{margin-right:0}
 .v2-weak-list{flex:1;justify-content:center}
 .v2-recent > div[id], .v2-recent .v2-recent-body{min-height:0}
 
+/* ==================================================================
+   v2.1.0 — 매치 보드 (대기실 5인 · 게임 시작 10인 트래커)
+   · 왼쪽 레일 '매치 보드' → 이 화면.  main 안에서만 그려서 우측 세로 배너
+     (160×600)·하단 2칸(667×90)과 겹치지 않는다.
+   · 1440×880 에서 세로 스크롤 없이 5+5 가 한 화면에 들어가게 밀도를 맞췄다.
+   ================================================================== */
+#s-matchboard{padding:11px 16px 13px;gap:9px;overflow:hidden}
+#s-matchboard .head{height:38px;flex:0 0 38px;align-items:center}
+#s-matchboard .head h1{font-size:19px}
+.mb-live{height:17px;padding:0 6px;border-radius:5px;display:inline-flex;align-items:center;gap:4px;
+  font-family:var(--num);font-size:8.5px;font-weight:800;letter-spacing:.08em;color:#0B0D12;
+  background:linear-gradient(180deg,#F6F8FC,var(--ac));box-shadow:0 2px 8px var(--ac22)}
+.mb-live.sample{color:#C9D5E6;background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.16);
+  box-shadow:none;font-family:'Pretendard',sans-serif;letter-spacing:.02em}
+.mb-mode-chip{height:23px;padding:0 9px;border-radius:6px;display:inline-flex;align-items:center;gap:5px;
+  font-size:10.5px;font-weight:800;color:var(--txt);background:var(--ac10);
+  border:1px solid var(--ac22);white-space:nowrap}
+.mb-mode-chip i{width:5px;height:5px;border-radius:50%;background:var(--ac);box-shadow:0 0 6px var(--ac60)}
+.mb-seg{display:flex;gap:2px;padding:2px;border-radius:8px;background:rgba(7,11,19,.60);
+  border:1px solid rgba(255,255,255,.14)}
+.mb-seg button{height:23px;padding:0 10px;border-radius:6px;font-size:10.5px;font-weight:800;
+  color:var(--txt2);white-space:nowrap;transition:color .15s ease,background .15s ease}
+.mb-seg button:hover{color:var(--txt)}
+.mb-seg button.on{color:var(--on-ac);background:linear-gradient(180deg,#F6F8FC,var(--ac));
+  box-shadow:0 2px 10px var(--ac22)}
+.mb-head #mb-copy{padding:0 12px}
+
+/* ---------- 공통: 티어 블록 ---------- */
+.mb-rk{border-radius:9px;padding:6px 8px 6px 6px;display:flex;align-items:center;gap:8px;
+  background:rgba(255,255,255,.032);border:1px solid rgba(255,255,255,.07);min-width:0}
+#mb-lobby .mb-rk{flex:1;padding:7px 8px 7px 7px}
+.mb-rk .emb{width:38px;height:38px;flex:0 0 38px}
+.mb-r-tx{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:1px}
+.mb-r-l{font-size:9px;font-weight:800;letter-spacing:.09em;color:#6F7E94}
+.mb-r-n{display:flex;align-items:baseline;min-width:0;font-size:12.5px;font-weight:800;
+  letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mb-r-n em{font-style:normal;font-family:var(--num);font-size:10.5px;font-weight:700;color:#B9C6D8;
+  flex:0 0 auto;margin-left:5px}
+.mb-r-s{display:flex;align-items:center;gap:4px;font-family:var(--num);font-size:10px;
+  font-weight:700;color:#8C9AB0;white-space:nowrap;overflow:hidden}
+.mb-r-s b{color:#E2E9F3;font-weight:700}
+.mb-r-s .d{color:#48556A;font-weight:600}
+.mb-r-s .up{color:#5FE0A8}
+.mb-r-s .dn{color:#FF9C96}
+.mb-bar{height:3px;border-radius:2px;background:rgba(255,255,255,.09);overflow:hidden;margin-top:4px}
+.mb-bar i{display:block;height:100%;border-radius:2px;background:#F6B73C}
+.mb-bar i.up{background:linear-gradient(90deg,#2DD4BF,#5FE0A8)}
+.mb-bar i.dn{background:linear-gradient(90deg,#FF6B6B,#FF9C96)}
+
+/* ---------- 최근 5판 W/L 칩 ---------- */
+.mb-wl{display:flex;gap:3px}
+.mb-wl i{width:17px;height:17px;border-radius:4px;display:grid;place-items:center;font-style:normal;
+  font-family:var(--num);font-size:9px;font-weight:800;line-height:1}
+.mb-wl i.w{color:#8CF0C2;background:rgba(52,211,153,.15);border:1px solid rgba(52,211,153,.34)}
+.mb-wl i.l{color:#FFA8A2;background:rgba(239,68,68,.13);border:1px solid rgba(239,68,68,.30)}
+.mb-wl i.n{color:#6F7E94;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10)}
+.mb-wl.sm i{width:16px;height:16px;font-size:8.5px;border-radius:3px}
+
+/* ---------- 모드 1: 대기실 5인 ---------- */
+.mb-view{flex:1;min-height:0;display:flex;flex-direction:column;gap:9px}
+.mb-five{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px;flex:0 0 246px;min-height:0}
+.mb-pc{position:relative;border-radius:12px;padding:9px 9px 8px;display:flex;flex-direction:column;gap:6px;
+  min-width:0;overflow:hidden;
+  background:linear-gradient(168deg,rgba(23,32,52,.96) 0%,rgba(13,19,31,.99) 100%);
+  border:1px solid rgba(255,255,255,.115);
+  box-shadow:0 10px 24px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.045)}
+.mb-pc::before{content:'';position:absolute;left:0;right:0;top:0;height:2px;
+  background:linear-gradient(90deg,var(--mb-side,var(--ac)),transparent 76%)}
+.mb-pc.me{border-color:var(--ac40);
+  background:radial-gradient(220px 120px at 20% -20%,var(--ac14),transparent 70%),
+             linear-gradient(168deg,rgba(26,32,50,.97) 0%,rgba(13,19,31,.99) 100%)}
+.mb-pc-top{display:flex;align-items:center;gap:7px;min-width:0;flex:0 0 36px}
+.mb-slot{width:13px;flex:0 0 13px;font-family:var(--num);font-size:10px;font-weight:700;color:#5C6B82;text-align:center}
+.mb-ava{width:34px;height:34px;flex:0 0 34px;border-radius:9px;display:grid;place-items:center;
+  font-size:14px;font-weight:900;color:#0B0D12;
+  background:linear-gradient(150deg,#F6F8FC,var(--mb-side,var(--ac)));
+  box-shadow:0 4px 12px rgba(0,0,0,.32)}
+.mb-id{min-width:0;flex:1}
+.mb-nm{font-size:13.5px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.mb-id-sub{display:flex;align-items:center;gap:4px;margin-top:2px;font-size:9px;font-weight:700;
+  color:#7C8AA0;white-space:nowrap;overflow:hidden}
+.mb-id-sub .s{color:#3E4A5C}
+.mb-tag{height:15px;padding:0 4px;border-radius:4px;display:inline-flex;align-items:center;
+  font-size:8.5px;font-weight:800;color:var(--ac);background:var(--ac14);border:1px solid var(--ac22)}
+.mb-form{margin-top:auto;padding-top:7px;border-top:1px dashed rgba(255,255,255,.09);
+  display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.mb-form .lb{font-size:9px;font-weight:800;color:#6F7E94;white-space:nowrap}
+.mb-form b{margin-left:auto;font-family:var(--num);font-size:10px;font-weight:800;color:#C7D3E3}
+.mb-form b i{font-style:normal;color:#5FE0A8}
+
+/* ---------- 모드 1: 강한/약한 맵 ---------- */
+.mb-maps{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:11px}
+.mb-map-panel{display:flex;flex-direction:column;min-height:0;border-radius:12px;overflow:hidden;
+  background:linear-gradient(168deg,rgba(20,28,46,.9),rgba(12,18,30,.98));
+  border:1px solid rgba(255,255,255,.10)}
+.mb-map-hd{height:31px;flex:0 0 31px;display:flex;align-items:center;gap:7px;padding:0 11px;
+  border-bottom:1px solid rgba(255,255,255,.07);
+  background:linear-gradient(90deg,var(--mb-soft),transparent 72%)}
+.mb-map-hd .bar{width:3px;height:11px;border-radius:2px;background:var(--mb-map);box-shadow:0 0 8px var(--mb-map)}
+.mb-map-hd b{font-size:11.5px;font-weight:800;letter-spacing:-.01em}
+.mb-map-hd .sub{font-size:9.5px;font-weight:700;color:#7C8AA0}
+.mb-map-hd .sp{flex:1}
+.mb-map-hd .tm{font-family:var(--num);font-size:10px;font-weight:800;color:#C7D3E3}
+.mb-map-hd .tm i{font-style:normal;color:#7C8AA0;font-weight:700}
+.mb-map-list{flex:1;min-height:0;display:flex;flex-direction:column;padding:5px;gap:5px}
+.mb-map-row{flex:1;min-height:0;display:grid;grid-template-columns:132px minmax(0,1fr) 104px;
+  align-items:center;gap:10px;padding:4px 9px 4px 4px;border-radius:9px;
+  background:rgba(255,255,255,.028);border:1px solid rgba(255,255,255,.055);transition:.15s}
+.mb-map-row:hover{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.11)}
+.mb-mthumb{position:relative;width:132px;height:100%;max-height:94px;border-radius:7px;overflow:hidden;
+  background:#0B1018;display:grid;place-items:center;color:#334054}
+.mb-mthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.mb-mthumb svg{width:22px;height:22px;opacity:.5}
+.mb-mthumb .rk{position:absolute;left:4px;top:4px;height:15px;min-width:15px;padding:0 3px;border-radius:4px;
+  display:grid;place-items:center;font-family:var(--num);font-size:9px;font-weight:800;
+  color:#0B0D12;background:var(--mb-map);box-shadow:0 2px 6px rgba(0,0,0,.4)}
+.mb-mn{min-width:0}
+.mb-mn b{display:block;font-size:12.5px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.mb-mn span{display:block;margin-top:2px;font-size:9.5px;font-weight:700;color:#7C8AA0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mb-mn .kd{font-family:var(--num);font-size:9.5px;color:#8C9AB0}
+.mb-mn .mb-mbar{display:block;position:relative;height:4px;border-radius:2px;background:rgba(255,255,255,.075);
+  margin-top:8px;max-width:330px;overflow:hidden}
+.mb-mn .mb-mbar i{display:block;height:100%;border-radius:2px;background:var(--mb-map);opacity:.85}
+.mb-mn .mb-mbar::after{content:'';position:absolute;left:50%;top:0;bottom:0;width:1px;
+  background:rgba(255,255,255,.30)}
+.mb-mw{text-align:right;min-width:0}
+.mb-mw b{font-family:var(--num);font-size:19px;font-weight:700;line-height:1;color:var(--mb-map);letter-spacing:-.02em}
+.mb-mw i{display:block;font-style:normal;font-family:var(--num);font-size:9.5px;font-weight:700;
+  color:#8C9AB0;margin-top:3px}
+.mb-map-empty{padding:14px;text-align:center;font-size:10.5px;font-weight:700;color:#6F7E94;line-height:1.7}
+
+/* ---------- 하단 팀 요약 ---------- */
+.mb-sum{flex:0 0 40px;height:40px;display:flex;align-items:center;padding:0 12px;border-radius:10px;
+  background:linear-gradient(90deg,rgba(255,255,255,.05),rgba(255,255,255,.015));
+  border:1px solid rgba(255,255,255,.09)}
+.mb-sum .it{display:flex;align-items:baseline;gap:6px;padding:0 14px;border-right:1px solid rgba(255,255,255,.08)}
+.mb-sum .it:first-child{padding-left:0}
+.mb-sum .it:last-child{border-right:0}
+.mb-sum .it span{font-size:9.5px;font-weight:800;color:#7C8AA0;white-space:nowrap}
+.mb-sum .it b{font-family:var(--num);font-size:14px;font-weight:700;color:#E9ECF3;white-space:nowrap}
+.mb-sum .sp{flex:1}
+.mb-sum .src{font-size:9.5px;font-weight:700;color:#6F7E94;white-space:nowrap}
+.mb-sum .src b{color:#A9B9CE;font-weight:800}
+
+/* ---------- 모드 2: 10인 매치 보드 ---------- */
+.mb-board{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:26px;position:relative}
+.mb-col{display:flex;flex-direction:column;min-height:0;min-width:0;gap:5px}
+.mb-team{flex:0 0 30px;height:30px;display:flex;align-items:center;gap:7px;padding:0 10px;
+  border-radius:9px;border:1px solid rgba(255,255,255,.08);
+  background:linear-gradient(90deg,var(--mb-soft),rgba(255,255,255,.012) 80%)}
+.mb-team .bar{width:3px;height:12px;border-radius:2px;background:var(--mb-side);box-shadow:0 0 8px var(--mb-side)}
+.mb-team b{font-size:11.5px;font-weight:800;letter-spacing:-.01em}
+.mb-team .side{height:16px;padding:0 5px;border-radius:4px;display:inline-flex;align-items:center;
+  font-size:8.5px;font-weight:800;color:var(--mb-side);background:var(--mb-soft);
+  border:1px solid rgba(255,255,255,.10)}
+.mb-team .sp{flex:1}
+.mb-team .avg{font-family:var(--num);font-size:10px;font-weight:800;color:#C7D3E3;white-space:nowrap}
+.mb-team .avg i{font-style:normal;color:#7C8AA0;font-weight:700}
+.mb-row{flex:1;min-height:0;position:relative;display:flex;flex-direction:column;justify-content:center;gap:7px;
+  padding:8px 10px 8px 8px;border-radius:10px;overflow:hidden;min-width:0;
+  background:linear-gradient(100deg,rgba(24,33,53,.94),rgba(13,19,31,.97));
+  border:1px solid rgba(255,255,255,.09)}
+.mb-row::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;
+  background:linear-gradient(180deg,var(--mb-side),transparent);opacity:.9}
+.mb-row.me{border-color:var(--ac40);
+  background:linear-gradient(100deg,rgba(35,30,45,.95),rgba(14,19,31,.97))}
+.mb-r-top{display:flex;align-items:center;gap:8px;min-width:0}
+.mb-r-bot{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;min-width:0}
+.mb-rnum{width:18px;flex:0 0 18px;text-align:center;font-family:var(--num);font-size:16px;font-weight:700;
+  color:#4E5D73;letter-spacing:-.02em}
+.mb-row.me .mb-rnum{color:var(--ac)}
+.mb-rav{width:38px;height:38px;flex:0 0 38px;border-radius:9px;display:grid;place-items:center;
+  font-size:14px;font-weight:900;color:#0B0D12;
+  background:linear-gradient(150deg,#EAF0F9,var(--mb-side));box-shadow:0 3px 10px rgba(0,0,0,.32)}
+.mb-rname{flex:1;min-width:0}
+.mb-rname .n{display:flex;align-items:center;gap:5px;font-size:13.5px;font-weight:800;
+  letter-spacing:-.02em;white-space:nowrap;overflow:hidden}
+.mb-rname .n span{overflow:hidden;text-overflow:ellipsis}.mb-rname .c{display:flex;align-items:center;gap:4px;margin-top:2px;font-size:9px;font-weight:700;
+  color:#7C8AA0;white-space:nowrap;overflow:hidden}
+.mb-rform{margin-left:auto;display:flex;align-items:center;gap:7px;flex:0 0 auto}
+.mb-rform .mb-rec{font-family:var(--num);font-size:10.5px;font-weight:800;color:#C7D3E3;white-space:nowrap}
+.mb-rk2{flex:1;min-width:0;display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:8px;
+  background:rgba(255,255,255,.028);border:1px solid rgba(255,255,255,.06)}
+.mb-rk2 .emb{width:34px;height:34px;flex:0 0 34px}
+.mb-rk2 .tx{min-width:0;flex:1;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.mb-rk2 .l1{display:flex;align-items:baseline;min-width:0;font-size:12px;font-weight:800;
+  letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mb-rk2 .l1 em{font-style:normal;font-family:var(--num);font-size:10px;font-weight:700;color:#B9C6D8;flex:0 0 auto;margin-left:5px}
+.mb-rk2 .l2{display:flex;align-items:center;gap:3px;font-family:var(--num);font-size:10px;
+  font-weight:700;color:#8C9AB0;white-space:nowrap;overflow:hidden}
+.mb-rk2 .l2 b{color:#E2E9F3;font-weight:700}
+.mb-rk2 .l2 b.up{color:#5FE0A8}
+.mb-rk2 .l2 b.dn{color:#FF9C96}
+.mb-rk2 .l2 .d{color:#48556A}
+.mb-rk2 .l3{display:flex;align-items:center;gap:6px;margin-top:3px}
+.mb-rk2 .l3 .bar{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.09);overflow:hidden}
+.mb-rk2 .l3 .bar i{display:block;height:100%;border-radius:2px;background:#F6B73C}
+.mb-rk2 .l3 .bar i.up{background:linear-gradient(90deg,#2DD4BF,#5FE0A8)}
+.mb-rk2 .l3 .bar i.dn{background:linear-gradient(90deg,#FF6B6B,#FF9C96)}
+.mb-rk2 .l3 .g{font-family:var(--num);font-size:9px;font-weight:700;color:#7C8AA0;white-space:nowrap}
+.mb-vs{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:32px;height:32px;
+  border-radius:50%;display:grid;place-items:center;z-index:2;pointer-events:none;
+  font-family:var(--num);font-size:10.5px;font-weight:800;letter-spacing:.02em;color:#E9ECF3;
+  background:linear-gradient(180deg,#232E48,#121926);border:1px solid rgba(255,255,255,.20);
+  box-shadow:0 6px 18px rgba(0,0,0,.55)}
+.mb-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  border-radius:12px;border:1px dashed rgba(255,255,255,.12);background:rgba(255,255,255,.015)}
+.mb-empty b{font-size:13px;font-weight:800;color:#C7D3E3}
+.mb-empty span{font-size:10.5px;font-weight:700;color:#7C8AA0}
+/* 빈 자리 (아직 이름을 못 읽은 슬롯) */
+.mb-pc.empty{border-style:dashed;border-color:rgba(255,255,255,.09);
+  background:rgba(255,255,255,.012);align-items:center;justify-content:center;gap:5px}
+.mb-pc.empty::before{display:none}
+.mb-pc.empty .ph{font-family:var(--num);font-size:11px;font-weight:800;color:#5C6B82}
+.mb-pc.empty .ph-sub{font-size:9.5px;font-weight:700;color:#48556A}
+.mb-row.empty{border-style:dashed;border-color:rgba(255,255,255,.07);
+  background:rgba(255,255,255,.012);align-items:center}
+.mb-row.empty::before{display:none}
+.mb-row.empty .ph{font-size:10.5px;font-weight:700;color:#48556A}
+
 </style>
 </head>
 <body>
@@ -2763,7 +2986,7 @@ body.ad-off .main{margin-right:0}
       <span class="sp-ring"></span>
       <span class="sp-dot"></span>
     </div>
-    <div class="sp-name">SA AIM LABS</div>
+    <div class="sp-name">SA LABS</div>
     <div class="sp-tag">서든어택 전술 · 병영 · 최적화 도우미</div>
   </div>
   <div class="sp-load">
@@ -2846,6 +3069,7 @@ body.ad-off .main{margin-right:0}
 <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20.5c1.2-3.6 4-5.4 7.5-5.4s6.3 1.8 7.5 5.4"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 7v5.3l3.4 2"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9.1M17.1 7H20M4 12h3.1M11.1 12H20M4 17h8.1M16.1 17H20"/><circle cx="15.1" cy="7" r="2"/><circle cx="9.1" cy="12" r="2"/><circle cx="14.1" cy="17" r="2"/></symbol>
+    <symbol id="i-board" viewBox="0 0 24 24"><path d="M3.4 7.6h17.2M3.4 16.4h17.2"/><circle cx="5.4" cy="7.6" r="1.45"/><circle cx="9.7" cy="7.6" r="1.45"/><circle cx="14.3" cy="7.6" r="1.45"/><circle cx="18.6" cy="7.6" r="1.45"/><circle cx="5.4" cy="16.4" r="1.45"/><circle cx="9.7" cy="16.4" r="1.45"/><circle cx="14.3" cy="16.4" r="1.45"/><circle cx="18.6" cy="16.4" r="1.45"/></symbol>
     <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3.6l8.4 15.2H3.6z"/><path d="M12 9.4v4.2"/><circle cx="12" cy="16.4" r=".9" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M4 9.5h9.4a5.4 5.4 0 1 1 0 10.8H8"/><path d="M7.6 5.6L3.7 9.5l3.9 3.9"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.8v11.4M7.4 10.8L12 15.4l4.6-4.6M4.4 20.2h15.2"/></symbol>
@@ -2871,7 +3095,7 @@ body.ad-off .main{margin-right:0}
         <circle cx="16" cy="16" r="1.7" fill="#F6F8FC"/>
         <path d="M16 5.6v4.4M16 22v4.4M5.6 16H10M22 16h4.4" stroke="#A8B1C2" stroke-width="1.4" stroke-linecap="round" opacity=".85"/>
       </svg>
-      <div class="tb-brand">SA AIM LABS</div>
+      <div class="tb-brand">SA LABS</div>
       <div class="tb-attr" title="모든 서든어택 전적은 NEXON Open API 로 조회합니다">Data based on NEXON Open API</div>
       <div class="tb-mid">
         <div class="tb-pill" id="tb-pill"><span class="dot"></span> <span id="tb-pill-text">연결 확인 중</span></div>
@@ -2902,8 +3126,9 @@ body.ad-off .main{margin-right:0}
         <button class="nav-item" data-screen="barracks" title="서든 병영수첩"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><use href="#i-shield"/></svg><span class="ni-t">병영수첩</span></button>
         <button class="nav-item" data-screen="maps" title="맵·약점 분석"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><use href="#i-map"/></svg><span class="ni-t">맵·약점</span></button>
         <button class="nav-item" data-screen="leaderboard" title="친구·클랜 순위표"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><use href="#i-flag"/></svg><span class="ni-t">순위표</span></button>
+        <button class="nav-item" data-screen="matchboard" title="매치 보드 · 대기실 5인 / 10인 매치"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><use href="#i-board"/></svg><span class="ni-t">매치 보드</span></button>
         <div class="rail-sep"></div>
-        <button class="nav-item" data-screen="scout" data-util="scout" title="상대 스카우팅 · 오버레이"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#i-target"/></svg><span class="ni-t">스카우팅</span></button>
+        <button class="nav-item" data-screen="scout" data-util="scout" title="상대 스카우팅 · 대기실"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#i-target"/></svg><span class="ni-t">스카우팅</span></button>
         <button class="nav-item" data-screen="duo" data-util="duo" title="듀오 시너지 · 맵 밴픽"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#i-user"/></svg><span class="ni-t">듀오·밴픽</span></button>
         <button class="nav-item" data-screen="system" data-util="system" title="시스템 최적화 · 백업"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><use href="#i-sliders"/></svg><span class="ni-t">최적화</span></button>
       </nav>
@@ -3024,15 +3249,15 @@ body.ad-off .main{margin-right:0}
           <div class="card v2-status">
             <div class="hm-hd">
               <div class="hm-hd-l">
-                <div class="hm-hd-t"><i></i><h2>오버레이 · 엔비디아 상태</h2></div>
-                <div class="hm-hd-s">게임 위에 겹쳐 보이는 도구 · suddenattack.exe 전용 설정</div>
+                <div class="hm-hd-t"><i></i><h2>F8 스크린샷 · 엔비디아 상태</h2></div>
+                <div class="hm-hd-s">F8 스크린샷 자동 분석 · suddenattack.exe 전용 설정</div>
               </div>
               <button class="ghost" id="home-go-utils">전술 도구<svg viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button>
             </div>
             <div class="v2-status-list">
               <div class="row">
                 <span class="ic"><svg viewBox="0 0 24 24"><use href="#i-target"/></svg></span>
-                <div class="tx"><b>인게임 오버레이</b><i id="home-overlay-sub">Win32 레이어드 창 · 클릭 통과</i></div>
+                <div class="tx"><b>F8 스크린샷 분석</b><i id="home-overlay-sub">내 문서\SuddenAttack\ScreenShot 자동 감시</i></div>
                 <span class="st" id="home-overlay-st">—</span>
               </div>
               <div class="row">
@@ -3053,6 +3278,31 @@ body.ad-off .main{margin-right:0}
             </div>
           </div>
         </div>
+      </section>
+
+      <!-- ========== MATCH BOARD (v2.1.0 · 대기실 5인 · 10인 매치) ========== -->
+      <section class="screen" id="s-matchboard" hidden>
+        <div class="head mb-head">
+          <div>
+            <h1>매치 보드 <span class="mb-live sample" id="mb-live">샘플</span></h1>
+            <div class="sub">
+              <span id="mb-sub">대기실 5인 · 솔로/파티 랭크 · 최근 5판</span>
+              <span class="sep">·</span>
+              <span id="mb-stamp">—</span>
+            </div>
+          </div>
+          <div class="head-right">
+            <span class="mb-mode-chip"><i></i><span id="mb-mode-chip">모드 · 대기실 5인</span></span>
+            <div class="mb-seg" id="mb-mode">
+              <button data-mode="lobby" class="on">대기실 5인</button>
+              <button data-mode="match10">10인 매치</button>
+            </div>
+            <button class="btn btn-ghost" id="mb-sample" title="테스트용 샘플 데이터로 채우기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-sync"/></svg>샘플 채우기</button>
+            <button class="btn btn-primary" id="mb-copy" title="지금 보드를 카톡·디스코드에 붙여넣을 문구로 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-list"/></svg>카톡·디코 복사</button>
+          </div>
+        </div>
+        <div class="mb-view" id="mb-lobby"></div>
+        <div class="mb-view" id="mb-match10" hidden></div>
       </section>
 
       <!-- ========== BARRACKS ========== -->
@@ -3228,7 +3478,7 @@ body.ad-off .main{margin-right:0}
           </div>
         </div>
 
-        <!-- ===== 오버레이 · 스카우팅 ===== -->
+        <!-- ===== 스카우팅 · F8 ===== -->
         <div id="util-pane-scout" class="tac-pane">
           <div class="tac-grid">
             <div class="card tac-card">
@@ -3244,13 +3494,12 @@ body.ad-off .main{margin-right:0}
             <div class="card tac-card">
               <div class="tac-hd">
                 <span class="tac-ic"><svg viewBox="0 0 24 24"><use href="#i-bolt"/></svg></span>
-                <div class="tac-tx"><b>인게임 오버레이</b><i id="pane-ov-sub">Insert 대기실 · 맵 밴 / Home 상대 분석 · 결과 토스트 꺼짐(설정에서 켜기)</i></div>
+                <div class="tac-tx"><b>F8 스크린샷 → 매치 보드</b><i id="pane-ov-sub">게임에서 F8 을 누르면 대기실 5인 · 10인 화면을 자동으로 읽습니다</i></div>
               </div>
               <div class="tac-btns">
-                <button class="btn btn-primary" id="pane-ov-scout">상대 분석 미리보기</button>
-                <button class="btn btn-ghost" id="pane-ov-party">파티 배지</button>
-                <button class="btn btn-ghost" id="pane-ov-toast">결과 토스트</button>
-                <button class="btn btn-ghost" id="pane-ov-hide">오버레이 끄기</button>
+                <button class="btn btn-primary" id="pane-f8-now">지금 분석</button>
+                <button class="btn btn-ghost" id="pane-f8-board">매치 보드 열기</button>
+                <button class="btn btn-ghost" id="pane-f8-folder">감시 폴더</button>
               </div>
             </div>
           </div>
@@ -3560,14 +3809,14 @@ body.ad-off .main{margin-right:0}
   <div class="mask" id="partner-mask">
     <div class="modal" style="width:470px;max-width:94%">
       <div class="modal-hd">
-        <div><h3>광고 · 클랜 · 제휴 문의</h3><span>SA AIM LABS 배너 자리 · 앱 소개</span></div>
+        <div><h3>광고 · 클랜 · 제휴 문의</h3><span>SA LABS 배너 자리 · 앱 소개</span></div>
         <button class="x" data-close="partner-mask">✕</button>
       </div>
       <div class="modal-bd" style="gap:9px">
         <div class="mnote" style="display:block">서든어택 유저가 <b>매일 여는 앱</b>입니다 · 우측 세로(160×600)와 하단 가로 2칸(각 667×90) 자리에 클랜 모집·광고·제휴 배너를 넣을 수 있습니다.</div>
         <div class="field"><label>문의 이메일</label>
           <div style="display:flex;gap:6px;align-items:center">
-            <input id="partner-email" class="inp" value="ckdwns04176@gmail.com" readonly style="flex:1">
+            <input id="partner-email" class="inp" value="salabs.kr@gmail.com" readonly style="flex:1">
             <button class="btn btn-ghost" id="partner-copy">복사</button>
           </div>
         </div>
@@ -3652,20 +3901,20 @@ body.ad-off .main{margin-right:0}
   <div class="mask" id="settings-mask">
     <div class="modal" style="width:812px;max-width:96%">
       <div class="modal-hd">
-        <div><h3>설정</h3><span>닉네임 · 화면 · 오버레이 · 계정 · 전적 알림 · 백업</span></div>
+        <div><h3>설정</h3><span>닉네임 · 화면 · F8 스크린샷 · 계정 · 전적 알림 · 백업</span></div>
         <button class="x" data-close="settings-mask">✕</button>
       </div>
       <div class="modal-bd" style="padding:12px 14px 10px">
         <div class="mtabs" id="set-tabs">
           <button data-set-tab="api" class="on">계정 · 연결</button>
-          <button data-set-tab="overlay">오버레이</button>
+          <button data-set-tab="f8">F8 스크린샷</button>
           <button data-set-tab="run">전적 · 알림</button>
           <button data-set-tab="cloud">클라우드</button>
           <button data-set-tab="more">앱 · 데이터</button>
         </div>
         <div class="settings-grid" id="set-panes">
           <div class="set-card set-pane on" id="set-api" data-pane="api"></div>
-          <div class="set-card set-pane" id="set-overlay" data-pane="overlay"></div>
+          <div class="set-card set-pane" id="set-f8" data-pane="f8"></div>
           <div class="set-card set-pane" id="set-run" data-pane="run"></div>
           <div class="set-card set-pane" id="set-cloud" data-pane="cloud"></div>
           <div class="set-card set-pane" id="set-more" data-pane="more"></div>
@@ -4710,7 +4959,8 @@ function openSettings(){
 function closeToTray(){ appToast('트레이로 숨겼습니다 · Ctrl+Shift+A 로 다시 엽니다', true); }
 /* ================= SCREEN SWITCH ================= */
 const SCREEN_NAME={home:'홈',barracks:'서든 병영수첩',maps:'맵·약점 분석',leaderboard:'친구·클랜 순위표',
-  utils:'전술 도구',scout:'상대 스카우팅 · 오버레이',duo:'듀오 시너지 · 맵 밴픽',system:'시스템 최적화'};
+  matchboard:'매치 보드',
+  utils:'전술 도구',scout:'상대 스카우팅 · 대기실',duo:'듀오 시너지 · 맵 밴픽',system:'시스템 최적화'};
 /* v2.0.1 — 스카우팅/듀오/최적화는 한 화면(s-utils)의 탭으로 열린다 */
 const SCREEN_SECTION={scout:'utils',duo:'utils',system:'utils'};
 const SCREEN_TAB={scout:'scout',duo:'duo',system:'system'};
@@ -4730,6 +4980,7 @@ function showScreen(name){
     active.scrollTop=0;
   }
   if(name==='home'){ drawHome(); }
+  if(name==='matchboard' && window.MatchBoard){ MatchBoard.render(); }
   if(name==='maps'){ drawMaps(); }
   if(name==='leaderboard'){ drawLeaderboard(); }
   if(section==='utils'){
@@ -4901,15 +5152,15 @@ function drawHomeWeak(){
 function drawHomeStatus(){
   const h=homeState();
   const set=(id,v)=>{const el=$('#'+id); if(el) el.textContent=v;};
-  const ol=(h.overlay)||{};
-  const on=!!ol.enabled;
+  /* v2.1.0 — F8 스크린샷 감시 상태 */
+  const f8=(h.f8)||{};
+  const on=!!f8.running;
   const st=$('#home-overlay-st');
-  if(st){ st.textContent=on?'ON':'OFF'; st.className='st '+(on?'on':''); }
-  set('home-overlay-sub',on?`Win32 레이어드 창 · ${ol.hotkey_lobby||'Insert'} 파티 / ${ol.hotkey_scout||'Home'} 스카우트`:'설정에서 켜면 게임 위에 표시됩니다');
-  const strip=$('#home-strip-overlay');
-  if(strip) strip.textContent=on?'켜짐':'꺼짐';
-  const stripSub=$('#home-strip-overlay-sub');
-  if(stripSub) stripSub.textContent=`${ol.hotkey_lobby||'Insert'} 파티 · ${ol.hotkey_scout||'Home'} 스카우트`;
+  if(st){ st.textContent=on?'감시 중':'꺼짐'; st.className='st '+(on?'on':'warn'); }
+  const last=f8.last||null;
+  set('home-overlay-sub', on
+    ? (last && last.label ? `최근 분석 · ${last.label} ${String(last.at||'').replace('T',' ').slice(5,16)}` : 'F8 을 누르면 매치 보드로 자동 전환')
+    : '설정 → F8 스크린샷에서 켜면 자동 분석합니다');
   /* v2.0.7 — 홈 상태는 '서든어택 그래픽 최적화' 적용 여부만 보여 준다 */
   const nv=(h.nvidia)||{};
   const nvSt=$('#home-nv-st');
@@ -5065,6 +5316,554 @@ compactGrayNotes();
 const params=new URLSearchParams(location.search);
 const sc=params.get('screen'); if(sc) showScreen(sc);
 if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
+</script>
+<script>
+/* ==================================================================
+   v2.1.0 — 매치 보드 (대기실 5인 · 게임 시작 10인 트래커)
+   · 왼쪽 레일 '매치 보드' 탭이 부른다.  데이터가 없을 때는 샘플로 채워
+     레이아웃을 바로 확인할 수 있게 하고, 실제 데이터는
+     AL.showMatchBoard('lobby'|'match10', payload) 로 들어온다.
+     (F8 스크린샷 감시가 붙으면 이 진입점만 부르면 된다)
+   ================================================================== */
+(function () {
+  const MB = (window.MatchBoard = {
+    mode: 'lobby',
+    data: { lobby: null, match10: null },
+    source: { lobby: 'sample', match10: 'sample' },
+    seed: 0,
+    busy: { lobby: false, match10: false },
+    rendered: 0,
+  });
+
+  const MODE_LABEL = { lobby: '대기실 5인', match10: '10인 매치' };
+  const SIDE = {
+    ours: { color: '#FF4655', soft: 'rgba(255,70,85,.11)', label: '상단 5명', role: '우리 팀' },
+    theirs: { color: '#5AA6FF', soft: 'rgba(90,166,255,.11)', label: '하단 5명', role: '상대 팀' },
+  };
+
+  /* ---------- 숫자·문자 도우미 ---------- */
+  function mbN(v) {
+    const n = Number(v);
+    if (!isFinite(n)) return '—';
+    return n.toLocaleString('en-US');
+  }
+  function mbPct(v) {
+    const n = Number(v);
+    if (v == null || v === '' || !isFinite(n)) return '—';
+    return (Math.round(n * 10) / 10).toFixed(1) + '%';
+  }
+  function mbF(v) {
+    const n = Number(v);
+    if (v == null || v === '' || !isFinite(n)) return '—';
+    return (Math.round(n * 10) / 10).toFixed(1);
+  }
+  function mbAva(name) {
+    const t = String(name || '?').trim();
+    return t ? t.slice(0, 1).toUpperCase() : '?';
+  }
+
+  /* ---------- 최근 5판 ---------- */
+  function mbRecent(raw) {
+    let r = raw && (raw.recent || raw.recent5 || raw.results || raw.form5);
+    if (typeof r === 'string') r = r.split('');
+    if (!Array.isArray(r)) return [];
+    return r
+      .map((x) => {
+        const s = String(x).trim().toUpperCase();
+        if (s === 'W' || s === '승' || s === '1') return 'W';
+        if (s === 'L' || s === '패' || s === '0') return 'L';
+        return 'N';
+      })
+      .slice(0, 5);
+  }
+  function mbRecord(recent) {
+    const list = Array.isArray(recent) ? recent : [];
+    if (!list.length) return '—';
+    const w = list.filter((x) => x === 'W').length;
+    return `${w}승${list.length - w}패`;
+  }
+  function mbWl(recent, cls) {
+    const list = Array.isArray(recent) ? recent : [];
+    if (!list.length) return '<span class="mb-wl' + (cls ? ' ' + cls : '') + '"><i class="n">·</i></span>';
+    const html = list
+      .slice()
+      .reverse()
+      .map((r) => `<i class="${r === 'W' ? 'w' : r === 'L' ? 'l' : 'n'}">${r === 'W' ? 'W' : r === 'L' ? 'L' : '·'}</i>`)
+      .join('');
+    return `<span class="mb-wl${cls ? ' ' + cls : ''}">${html}</span>`;
+  }
+
+  /* ---------- 선수 정규화 (스카우팅 행 · 매치보드 payload 둘 다) ---------- */
+  function mbRK(raw, party) {
+    if (!raw || typeof raw !== 'object') raw = {};
+    let rp = Number(raw.rp);
+    if (!isFinite(rp)) rp = 0;
+    const tier = String(raw.tier || '').trim();
+    const win = raw.win == null ? null : Number(raw.win);
+    const kd = raw.kd == null ? null : Number(raw.kd);
+    const games = Number(raw.games) || 0;
+    const unranked = rp <= 0 && (!tier || tier === '언랭크' || tier === '언랭');
+    return { tier, rp, win, kd, games, unranked };
+  }
+  function mbPlayer(raw) {
+    if (!raw || typeof raw !== 'object') raw = {};
+    const soloSrc = raw.solo_stats || (typeof raw.solo === 'object' ? raw.solo : { rp: raw.solo, tier: raw.solo_tier });
+    const partySrc = raw.party_stats || (typeof raw.party === 'object' ? raw.party : { rp: raw.party, tier: raw.party_tier });
+    return {
+      name: String(raw.name || raw.nickname || '').trim(),
+      clan: String(raw.clan || '').trim(),
+      me: !!raw.me,
+      weapon: raw.weapon && raw.weapon.key ? raw.weapon.key : String(raw.weapon || ''),
+      solo: mbRK(soloSrc, false),
+      party: mbRK(partySrc, true),
+      recent: mbRecent(raw),
+      games: Number(raw.games) || (Number((soloSrc || {}).games) || 0) + (Number((partySrc || {}).games) || 0),
+    };
+  }
+
+  /* ---------- 티어 → 실제 마크 파일 ---------- */
+  function mbMark(rk, party) {
+    if (!rk || rk.unranked) return 'solo_100';
+    try {
+      return tierMark(rk.tier, rk.rp, !!party);
+    } catch (e) {
+      return party ? 'party_10' : 'solo_100';
+    }
+  }
+  function mbTierName(rk, party) {
+    if (!rk || rk.unranked) return '언랭크';
+    try {
+      return tierNameOf(rk.tier, rk.rp, !!party);
+    } catch (e) {
+      return rk.tier || '언랭크';
+    }
+  }
+
+  /* ---------- 티어 블록 (카드 · 행 공통) ---------- */
+  function mbRankBlock(label, rk, party, compact) {
+    const name = mbTierName(rk, party);
+    const img = mbMark(rk, party);
+    const rp = rk && rk.rp > 0 ? mbN(rk.rp) + ' RP' : '—';
+    const unranked = !rk || rk.unranked;
+    const winNum = rk && isFinite(rk.win) ? Number(rk.win) : null;
+    const winCls = winNum == null ? '' : winNum >= 50 ? 'up' : 'dn';
+    const barCls = winNum == null ? '' : winNum >= 55 ? 'up' : winNum >= 45 ? '' : 'dn';
+    const barW = winNum == null ? 0 : Math.max(2, Math.min(100, winNum));
+    const games = rk && rk.games ? `${rk.games}판` : '—';
+    if (compact) {
+      return `<div class="mb-rk2">
+        <span class="emb"><img src="assets/${escAttr(img)}.png" alt=""></span>
+        <div class="tx">
+          <div class="l1">${escAttr(name)}<em>${rp}</em></div>
+          <div class="l2"><span>승 <b class="${winCls}">${mbPct(rk && rk.win)}</b></span><span class="d">·</span><span>K/D <b>${mbF(rk && rk.kd)}</b></span></div>
+          <div class="l3"><span class="bar"><i class="${barCls}" style="width:${barW}%"></i></span><span class="g">${rk && rk.games ? rk.games + '판' : '—'}</span></div>
+        </div>
+      </div>`;
+    }
+    return `<div class="mb-rk">
+      <span class="emb"><img src="assets/${escAttr(img)}.png" alt=""></span>
+      <div class="mb-r-tx">
+        <div class="mb-r-l">${escAttr(label)}</div>
+        <div class="mb-r-n">${escAttr(name)}<em>${rp}</em></div>
+        <div class="mb-r-s"><span>승 <b class="${winCls}">${mbPct(rk && rk.win)}</b></span><span class="d">·</span><span>K/D <b>${mbF(rk && rk.kd)}</b></span><span class="d">·</span><span>${unranked && !rk.games ? '미참여' : games}</span></div>
+        <div class="mb-bar"><i class="${barCls}" style="width:${barW}%"></i></div>
+      </div>
+    </div>`;
+  }
+
+  /* ---------- 대기실 카드 ---------- */
+  function mbCardEmpty(i) {
+    return `<div class="mb-pc empty"><span class="ph">${i + 1}번 자리</span><span class="ph-sub">아직 정보 없음</span></div>`;
+  }
+  function mbCard(p, i) {
+    const weapon = p.weapon === 'rifle' ? '라플' : p.weapon === 'sniper' ? '스나' : '무기 미상';
+    return `<div class="mb-pc${p.me ? ' me' : ''}">
+      <div class="mb-pc-top">
+        <span class="mb-slot">${i + 1}</span>
+        <span class="mb-ava">${escAttr(mbAva(p.name))}</span>
+        <div class="mb-id">
+          <div class="mb-nm">${escAttr(p.name || '—')}</div>
+          <div class="mb-id-sub">${p.me ? '<span class="mb-tag">나</span>' : ''}<span>${escAttr(p.clan || '클랜 없음')}</span><span class="s">·</span><span>${weapon}</span></div>
+        </div>
+      </div>
+      ${mbRankBlock('솔로 랭크', p.solo, false)}
+      ${mbRankBlock('파티 랭크', p.party, true)}
+      <div class="mb-form">
+        <span class="lb">최근 5판</span>
+        ${mbWl(p.recent)}
+        <b>${mbRecord(p.recent)}</b>
+      </div>
+    </div>`;
+  }
+
+  /* ---------- 맵 패널 ---------- */
+  function mbMapRow(m, i, color) {
+    const name = String((m && m.map) || '');
+    const src = (m && m.img) || (window.mapImg ? mapImg(name) : '');
+    const win = Number(m && m.win);
+    const games = Number(m && m.games) || 0;
+    const kd = m && m.kd != null ? mbF(m.kd) : '';
+    const mode = (m && m.mode) || '';
+    const thumb = src
+      ? `<span class="mb-mthumb"><img src="${escAttr(src)}" alt="" loading="lazy"><span class="rk" style="--mb-map:${color}">${i + 1}</span></span>`
+      : `<span class="mb-mthumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><use href="#i-map"/></svg><span class="rk" style="--mb-map:${color}">${i + 1}</span></span>`;
+    const sub = [mode, kd ? `K/D ${kd}` : ''].filter(Boolean).join(' · ') || '표본 누적 중';
+    return `<div class="mb-map-row">
+      ${thumb}
+      <div class="mb-mn"><b>${escAttr(name || '—')}</b><span>${escAttr(sub)}</span><span class="mb-mbar"><i style="width:${isFinite(win) ? Math.max(2, Math.min(100, win)) : 0}%"></i></span></div>
+      <div class="mb-mw"><b>${isFinite(win) ? mbPct(win) : '—'}</b><i>${games ? games + '판' : '—'}</i></div>
+    </div>`;
+  }
+  function mbMapPanel(kind, picks) {
+    const strong = kind === 'strong';
+    const color = strong ? '#2DD4BF' : '#FF6B6B';
+    const soft = strong ? 'rgba(45,212,191,.10)' : 'rgba(255,107,107,.10)';
+    const list = Array.isArray(picks) ? picks.slice(0, 3) : [];
+    const avg = list.length
+      ? mbPct(list.reduce((s, m) => s + (Number(m && m.win) || 0), 0) / list.length)
+      : '—';
+    const games = list.reduce((s, m) => s + (Number(m && m.games) || 0), 0);
+    const rows = list.length
+      ? list.map((m, i) => mbMapRow(m, i, color)).join('')
+      : '<div class="mb-map-empty">아직 판수가 쌓이지 않았습니다<br>5판 이상인 맵부터 집계합니다</div>';
+    return `<div class="mb-map-panel" style="--mb-map:${color};--mb-soft:${soft}">
+      <div class="mb-map-hd">
+        <span class="bar"></span><b>${strong ? '강한 맵 TOP 3' : '약한 맵 TOP 3'}</b>
+        <span class="sub">${strong ? '이겨주는 맵 — 먼저 픽' : '지는 맵 — 밴 후보'}</span>
+        <span class="sp"></span>
+        <span class="tm">평균 ${avg} <i>· ${games}판</i></span>
+      </div>
+      <div class="mb-map-list">${rows}</div>
+    </div>`;
+  }
+
+  /* ---------- 팀 요약 ---------- */
+  function mbSummary(players, d) {
+    const list = Array.isArray(players) ? players : [];
+    const rps = list.map((p) => Number((p.solo || {}).rp) || 0).filter((v) => v > 0);
+    const wins = list.map((p) => Number((p.solo || {}).win)).filter((v) => isFinite(v));
+    const kds = list.map((p) => Number((p.solo || {}).kd)).filter((v) => isFinite(v));
+    const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+    const rec = list.reduce(
+      (acc, p) => {
+        (p.recent || []).forEach((r) => {
+          if (r === 'W') acc.w += 1;
+          else if (r === 'L') acc.l += 1;
+        });
+        return acc;
+      },
+      { w: 0, l: 0 }
+    );
+    const partyDone = list.filter((p) => p.party && p.party.rp > 0).length;
+    const src = MB.source[MB.mode] === 'sample' ? '샘플 데이터' : MB.source[MB.mode] === 'scan' ? '대기실 OCR' : '실데이터';
+    return `<div class="mb-sum">
+      <div class="it"><span>팀 평균 솔로 RP</span><b>${rps.length ? mbN(Math.round(avg(rps))) : '—'}</b></div>
+      <div class="it"><span>평균 승률</span><b>${avg(wins) == null ? '—' : mbPct(avg(wins))}</b></div>
+      <div class="it"><span>평균 K/D</span><b>${avg(kds) == null ? '—' : mbF(avg(kds))}</b></div>
+      <div class="it"><span>최근 5판 합계</span><b>${rec.w + rec.l ? rec.w + '승' + rec.l + '패' : '—'}</b></div>
+      <div class="it"><span>파티 랭크 참여</span><b>${partyDone}/${list.length || 0}</b></div>
+      <span class="sp"></span>
+      <span class="src"><b>${src}</b>${d && d.at ? ' · ' + escAttr(String(d.at).slice(11, 16)) : ''}</span>
+    </div>`;
+  }
+
+  /* ---------- 모드 1 ---------- */
+  function mbLobbyHtml(d) {
+    const players = (d.players || []).slice(0, 5).map(mbPlayer);
+    if (!players.length) return mbEmptyHtml('대기실 5인을 읽는 중', 'F8 스크린샷 감시가 켜지면 자동으로 채워집니다 · [샘플 채우기] 로 확인');
+    const maps = d.maps || {};
+    const cards = players.map((p, i) => mbCard(p, i));
+    while (cards.length < 5) cards.push(mbCardEmpty(cards.length));
+    return `<div class="mb-five">${cards.join('')}</div>
+      <div class="mb-maps">${mbMapPanel('strong', maps.picks)}${mbMapPanel('weak', maps.bans)}</div>
+      ${mbSummary(players, d)}`;
+  }
+  function mbEmptyHtml(title, sub) {
+    return `<div class="mb-empty"><b>${escAttr(title)}</b><span>${escAttr(sub)}</span></div>`;
+  }
+
+  /* ---------- 모드 2 ---------- */
+  function mbTeamHeader(side, players) {
+    const info = SIDE[side];
+    const rps = players.map((p) => Number((p.solo || {}).rp) || 0).filter((v) => v > 0);
+    const wins = players.map((p) => Number((p.solo || {}).win)).filter((v) => isFinite(v));
+    const avgRp = rps.length ? mbN(Math.round(rps.reduce((a, b) => a + b, 0) / rps.length)) : '—';
+    const avgWin = wins.length ? mbPct(wins.reduce((a, b) => a + b, 0) / wins.length) : '—';
+    return `<div class="mb-team" style="--mb-side:${info.color};--mb-soft:${info.soft}">
+      <span class="bar"></span><b>${info.label}</b><span class="side">${info.role}</span>
+      <span class="sp"></span>
+      <span class="avg">평균 ${avgRp} RP <i>· 승 ${avgWin}</i></span>
+    </div>`;
+  }
+  function mbRow(p, i, side) {
+    const info = SIDE[side];
+    const weapon = p.weapon === 'rifle' ? '라플' : p.weapon === 'sniper' ? '스나' : '';
+    return `<div class="mb-row${p.me ? ' me' : ''}" style="--mb-side:${info.color}">
+      <div class="mb-r-top">
+        <span class="mb-rnum">${i + 1}</span>
+        <span class="mb-rav">${escAttr(mbAva(p.name))}</span>
+        <div class="mb-rname">
+          <div class="n">${p.me ? '<span class="mb-tag">나</span>' : ''}<span>${escAttr(p.name || '—')}</span></div>
+          <div class="c"><span>${escAttr(p.clan || '—')}</span>${weapon ? '<span class="s">·</span><span>' + weapon + '</span>' : ''}<span class="s">·</span><span>${p.games ? mbN(p.games) + '판' : '표본 없음'}</span></div>
+        </div>
+        <div class="mb-rform">${mbWl(p.recent, 'sm')}<span class="mb-rec">${mbRecord(p.recent)}</span></div>
+      </div>
+      <div class="mb-r-bot">
+        ${mbRankBlock('솔로', p.solo, false, true)}
+        ${mbRankBlock('파티', p.party, true, true)}
+      </div>
+    </div>`;
+  }
+  function mbMatch10Html(d) {
+    const teams = d.teams || {};
+    const ours = ((teams.ours || {}).players || d.players || []).slice(0, 5).map(mbPlayer);
+    const theirs = ((teams.theirs || {}).players || []).slice(0, 5).map(mbPlayer);
+    if (!ours.length && !theirs.length) return mbEmptyHtml('10인 매치 보드를 기다리는 중', '게임이 시작되면 상단 5명 / 하단 5명을 한 화면에 보여줍니다 · [샘플 채우기] 로 확인');
+    const col = (side, players) => {
+      const rows = players.map((p, i) => mbRow(p, i, side));
+      while (rows.length < 5) rows.push(`<div class="mb-row empty"><span class="mb-rnum">${rows.length + 1}</span><span class="ph">아직 정보 없음</span></div>`);
+      return `<div class="mb-col" style="--mb-side:${SIDE[side].color};--mb-soft:${SIDE[side].soft}">
+        ${mbTeamHeader(side, players)}
+        ${rows.join('')}
+      </div>`;
+    };
+    return `<div class="mb-board">${col('ours', ours)}${col('theirs', theirs)}<span class="mb-vs">VS</span></div>`;
+  }
+
+  /* ---------- 샘플 데이터 ---------- */
+  const DEMO_OURS = [
+    { name: '스나이퍼01', me: true, clan: '리드', weapon: 'sniper',
+      solo: { tier: '그랜드마스터 II', rp: 3261, win: 47.0, kd: 51.5, games: 100 },
+      party: { tier: '그랜드마스터 III', rp: 3435, win: 48.3, kd: 55.0, games: 42 },
+      recent: ['W', 'W', 'L', 'W', 'L'] },
+    { name: '0.1초의각', clan: '리드', weapon: 'sniper',
+      solo: { tier: '그랜드마스터 II', rp: 3208, win: 50.4, kd: 49.3, games: 74 },
+      party: { tier: '그랜드마스터 III', rp: 3520, win: 52.1, kd: 57.8, games: 55 },
+      recent: ['W', 'L', 'W', 'W', 'W'] },
+    { name: '탄피수집가', clan: '리드', weapon: 'rifle',
+      solo: { tier: '그랜드마스터 I', rp: 3124, win: 53.1, kd: 54.8, games: 61 },
+      party: { tier: '그랜드마스터 II', rp: 3311, win: 49.6, kd: 58.4, games: 38 },
+      recent: ['L', 'W', 'W', 'L', 'W'] },
+    { name: '무빙샷장인', clan: '리드', weapon: 'rifle',
+      solo: { tier: '마스터 III', rp: 2940, win: 56.0, kd: 57.4, games: 48 },
+      party: { tier: '그랜드마스터 I', rp: 3211, win: 54.2, kd: 60.1, games: 44 },
+      recent: ['W', 'W', 'W', 'L', 'W'] },
+    { name: '지하철의신', clan: '리드', weapon: 'sniper',
+      solo: { tier: '그랜드마스터 III', rp: 3380, win: 58.2, kd: 61.0, games: 52 },
+      party: { tier: '레전드', rp: 3605, win: 57.0, kd: 63.4, games: 27 },
+      recent: ['W', 'L', 'W', 'W', 'L'] },
+  ];
+  const DEMO_THEIRS = [
+    { name: '상대에이스', clan: '언더독', weapon: 'sniper',
+      solo: { tier: '별레전드', rp: 3610, win: 57.1, kd: 61.2, games: 33 },
+      party: { tier: '그랜드마스터 III', rp: 3400, win: 48.3, kd: 55.0, games: 12 },
+      recent: ['W', 'W', 'L', 'W', 'W'] },
+    { name: '상대스나', clan: '언더독', weapon: 'rifle',
+      solo: { tier: '그랜드마스터 II', rp: 3240, win: 44.0, kd: 52.9, games: 25 },
+      party: { tier: '언랭크', rp: 0, win: null, kd: null, games: 0 },
+      recent: ['L', 'W', 'L', 'L', 'W'] },
+    { name: '상대라플', clan: '언더독', weapon: 'rifle',
+      solo: { tier: '그랜드마스터 I', rp: 3010, win: 47.6, kd: 50.4, games: 41 },
+      party: { tier: '그랜드마스터 I', rp: 3155, win: 45.2, kd: 53.8, games: 31 },
+      recent: ['L', 'L', 'W', 'W', 'L'] },
+    { name: '연막장인', clan: '언더독', weapon: 'rifle',
+      solo: { tier: '마스터 III', rp: 2870, win: 51.9, kd: 48.2, games: 38 },
+      party: { tier: '마스터 III', rp: 3005, win: 50.0, kd: 51.7, games: 22 },
+      recent: ['W', 'L', 'L', 'W', 'L'] },
+    { name: '헤드샷장인', clan: '언더독', weapon: 'sniper',
+      solo: { tier: '그랜드마스터 III', rp: 3450, win: 54.4, kd: 59.8, games: 29 },
+      party: { tier: '그랜드마스터 II', rp: 3502, win: 56.1, kd: 61.5, games: 35 },
+      recent: ['W', 'W', 'W', 'L', 'W'] },
+  ];
+  const DEMO_MAPS = {
+    picks: [
+      { map: '제3보급창고', win: 63.6, games: 11, kd: 58.2, mode: '폭파미션(2폭)' },
+      { map: '지하철', win: 55.6, games: 9, kd: 55.2, mode: '폭파미션(2폭)' },
+      { map: '드래곤로드', win: 54.5, games: 11, kd: 51.3, mode: '폭파미션(2폭)' },
+    ],
+    bans: [
+      { map: '프로방스', win: 25.0, games: 12, kd: 51.0, mode: '폭파미션(2폭)' },
+      { map: '이탈리아-폭파', win: 33.3, games: 6, kd: 43.5, mode: '폭파미션(2폭)' },
+      { map: '올드타운', win: 37.5, games: 8, kd: 56.1, mode: '폭파미션(2폭)' },
+    ],
+  };
+  function clone(o) {
+    return JSON.parse(JSON.stringify(o));
+  }
+  function mbSample(mode) {
+    const seed = MB.seed % 4;
+    const rot = (list) => list.slice(seed).concat(list.slice(0, seed));
+    const bump = (p) => {
+      const q = clone(p);
+      const d = seed * 7;
+      if (q.solo && q.solo.rp) q.solo.rp += d;
+      if (q.party && q.party.rp) q.party.rp += d;
+      return q;
+    };
+    const ours = DEMO_OURS.map(bump).map((p) => ({ ...p, recent: rot(p.recent) }));
+    const theirs = DEMO_THEIRS.map(bump).map((p) => ({ ...p, recent: rot(p.recent) }));
+    if (mode === 'lobby') {
+      return { mode, players: ours, maps: clone(DEMO_MAPS), at: mbNow(), source: 'sample' };
+    }
+    return { mode, teams: { ours: { players: ours }, theirs: { players: theirs } }, at: mbNow(), source: 'sample' };
+  }
+
+  /* ---------- 시간 ---------- */
+  function mbNow() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}${p(d.getSeconds())}`;
+  }
+
+  /* ---------- 데이터 넣기 · 렌더 ---------- */
+  MB.setData = function (mode, payload, source) {
+    const m = mode === 'match10' ? 'match10' : 'lobby';
+    MB.data[m] = payload || null;
+    MB.source[m] = source || (payload && payload.source) || 'live';
+    if (m === MB.mode) MB.render();
+  };
+  MB.setMode = function (mode, skipRender) {
+    MB.mode = mode === 'match10' ? 'match10' : 'lobby';
+    const seg = document.getElementById('mb-mode');
+    if (seg) seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === MB.mode));
+    const chip = document.getElementById('mb-mode-chip');
+    if (chip) chip.textContent = '모드 · ' + MODE_LABEL[MB.mode];
+    const box = document.getElementById('mb-lobby');
+    const box2 = document.getElementById('mb-match10');
+    if (box) box.hidden = MB.mode !== 'lobby';
+    if (box2) box2.hidden = MB.mode !== 'match10';
+    if (!skipRender) {
+      /* 실제 앱에서 그 모드의 데이터가 없으면 캐시에서 한 번 불러온다 (실패해도 샘플 유지) */
+      if (!MB.data[MB.mode] && window.AL && AL.real && AL.loadMatchBoard && !MB.busy[MB.mode]) {
+        MB.busy[MB.mode] = true;
+        Promise.resolve(AL.loadMatchBoard(MB.mode)).finally(function () { MB.busy[MB.mode] = false; });
+      }
+      MB.render();
+    }
+  };
+  MB.render = function () {
+    const d = MB.data[MB.mode] || mbSample(MB.mode);
+    const host = document.getElementById(MB.mode === 'lobby' ? 'mb-lobby' : 'mb-match10');
+    if (!host) return;
+    host.innerHTML = MB.mode === 'lobby' ? mbLobbyHtml(d) : mbMatch10Html(d);
+    const live = document.getElementById('mb-live');
+    const src = MB.source[MB.mode];
+    if (live) {
+      live.textContent = src === 'sample' ? '샘플' : src === 'scan' ? 'OCR' : 'LIVE';
+      live.classList.toggle('sample', src === 'sample');
+    }
+    const sub = document.getElementById('mb-sub');
+    if (sub) {
+      sub.textContent =
+        MB.mode === 'lobby'
+          ? '대기실 5인 · 솔로/파티 랭크 · 최근 5판 · 강한/약한 맵 TOP 3'
+          : '게임 시작 10인 · 상단 5명 vs 하단 5명 · 솔로/파티 랭크 · 최근 5판';
+    }
+    const stamp = document.getElementById('mb-stamp');
+    if (stamp) {
+      const at = d && d.at ? String(d.at).replace('T', ' ') : '';
+      stamp.textContent = at ? `${at.slice(0, 16)} 기준` : '데이터 대기 중';
+    }
+  };
+
+  /* ---------- 복사 문구 ---------- */
+  MB.copyText = function () {
+    const d = MB.data[MB.mode] || mbSample(MB.mode);
+    const line = (p) => {
+      const s = p.solo || {};
+      const q = p.party || {};
+      const solo = s.unranked || !s.rp ? '솔로 언랭크' : `솔로 ${mbTierName(s, false)} ${mbN(s.rp)}RP ${mbPct(s.win)} K/D ${mbF(s.kd)}`;
+      const party = q.unranked || !q.rp ? '파티 언랭크' : `파티 ${mbTierName(q, true)} ${mbN(q.rp)}RP ${mbPct(q.win)} K/D ${mbF(q.kd)}`;
+      return `${p.name}${p.me ? '(나)' : ''} · ${solo} / ${party} · 최근 5판 ${mbRecord(p.recent)}`;
+    };
+    if (MB.mode === 'lobby') {
+      const ps = (d.players || []).map(mbPlayer);
+      const maps = d.maps || {};
+      const mline = (m) => `${m.map} ${mbPct(m.win)} (${m.games}판)`;
+      return [
+        '[SA LABS · 대기실 5인]',
+        ...ps.map(line),
+        `강한 맵: ${(maps.picks || []).map(mline).join(' · ') || '—'}`,
+        `약한 맵: ${(maps.bans || []).map(mline).join(' · ') || '—'}`,
+      ].join('\n');
+    }
+    const teams = d.teams || {};
+    const ours = ((teams.ours || {}).players || []).map(mbPlayer);
+    const theirs = ((teams.theirs || {}).players || []).map(mbPlayer);
+    return [
+      '[SA LABS · 10인 매치]',
+      '[상단 5명]',
+      ...ours.map(line),
+      '[하단 5명]',
+      ...theirs.map(line),
+    ].join('\n');
+  };
+  MB.copy = async function () {
+    const text = MB.copyText();
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (e) { /* file:// 에서는 pywebview 로 */ }
+    if (!ok && window.pywebview && pywebview.api && pywebview.api.copy_text) {
+      try {
+        const r = await pywebview.api.copy_text(text);
+        ok = !!(r && r.ok);
+      } catch (e) { ok = false; }
+    }
+    if (window.AL && AL.toast) {
+      AL.toast(ok ? '✅ 매치 보드를 복사했습니다 · 카톡·디코에 붙여넣기' : '복사하지 못했습니다 · 앱(.exe)에서 다시 시도해 주세요', ok);
+    }
+    return ok;
+  };
+
+  /* ---------- 진입점 (F8 스크린샷 감시 → 자동 전환) ---------- */
+  window.AL = window.AL || {};
+  window.AL.showMatchBoard = function (mode, payload, source) {
+    const m = mode === 'match10' ? 'match10' : 'lobby';
+    if (payload) MB.setData(m, payload, source || payload.source || 'live');
+    MB.setMode(m, true);
+    if (typeof showScreen === 'function') showScreen('matchboard');
+    MB.render();
+    return m;
+  };
+  /* v2.1.0 — F8 감시가 만든 보드를 그대로 띄운다 (OS 창은 건드리지 않는다) */
+  window.AL.showF8Board = function (payload) {
+    if (!payload || !payload.mode) return '';
+    const m = AL.showMatchBoard(payload.mode, payload, 'f8');
+    const info = payload.f8 || {};
+    if (window.AL.toast) {
+      AL.toast(`F8 · ${info.label || '매치 보드'} · ${payload.message || ''}`.trim(), true, 4200);
+    }
+    return m;
+  };
+  window.AL.f8Notice = function (info) {
+    const text = [info && info.label, info && info.message].filter(Boolean).join(' · ') || 'F8 스크린샷을 읽지 못했습니다';
+    if (window.AL.toast) AL.toast(`F8 · ${text}`, false, 4200);
+    return text;
+  };
+
+  /* ---------- 버튼 ---------- */
+  document.addEventListener('click', function (e) {
+    const seg = e.target.closest('#mb-mode button');
+    if (seg) { MB.setMode(seg.dataset.mode); return; }
+    if (e.target.closest('#mb-sample')) {
+      MB.seed += 1;
+      MB.data.lobby = mbSample('lobby');
+      MB.data.match10 = mbSample('match10');
+      MB.source.lobby = 'sample';
+      MB.source.match10 = 'sample';
+      MB.render();
+      if (window.AL && AL.toast) AL.toast('샘플 데이터로 채웠습니다 · 확인용입니다', true);
+      return;
+    }
+    if (e.target.closest('#mb-copy')) { MB.copy(); }
+  });
+
+  MB.setMode('lobby', true);
+})();
 </script>
 <script src="bridge.js"></script>
 </body>

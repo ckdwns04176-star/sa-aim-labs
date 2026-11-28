@@ -3,12 +3,12 @@
 설계
 ----
 * **자사 배너가 기본값**이다.  지금은 광고주가 없으므로 앱 소개 + 광고·클랜·
-  제휴 문의 창구로 보낸다 (``https://sa-aim-labs.pages.dev/#partner`` 와
-  ``ckdwns04176@gmail.com``).
+  제휴 문의 창구로 보낸다 (``https://sa-labs.pages.dev/#partner`` 와
+  ``salabs.kr@gmail.com``).
 * 슬롯은 세 개 — ``rail``(우측 세로) · ``bottom_left`` · ``bottom_right``(하단 2칸).
 * 광고주가 생기면 **원격 JSON** 만 바꾸면 된다::
 
-      GET https://sa-aim-labs.pages.dev/banners.json
+      GET https://sa-labs.pages.dev/banners.json
       {"version": 2,
        "rail":   [{"id": "...", "title": "...", "sub": "...", "body": "...",
                    "cta": "...", "url": "https://...", "image": "https://...",
@@ -21,8 +21,10 @@
 
   원격이 없거나 형식이 틀리면 조용히 자사 배너로 돌아간다.  받은 값은 파일로
   캐시해 두어 앱을 다시 열어도 마지막 배너가 그대로 보인다 (6시간마다 갱신).
-* 노출·클릭 카운터는 **로컬 파일**에 항상 쌓고, ``banner_stats="remote"`` 면
-  설정한 주소로도 조용히 POST 한다 (광고주 정산용 · 실패해도 앱은 그대로).
+* 노출·클릭 카운터는 **로컬 파일**에 항상 쌓고, Supabase ``banner_stats``
+  테이블에도 조용히 올린다(`/rest/v1/rpc/banner_stat_add` · 실패해도 앱은 그대로).
+  노출은 앱 창이 **실제로 보일 때만** 센다(최소화·숨김·트레이 제외 — api 쪽에서 막는다).
+  광고주 정산용 외부 주소가 따로 있으면 ``banner_stats="remote"`` + URL 로도 보낸다.
 * PRO 회원은 배너를 숨길 수 있다 (``banner_hide_pro``).
 
 이 모듈은 윈도우·리눅스 어디서든 돌고, 네트워크·파일 실패가 앱을 막지 않는다.
@@ -39,7 +41,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import paths
+from . import paths, supabase_sync
 
 RAIL_SIZE = (160, 600)
 BOTTOM_SIZE = (667, 90)        # 하단은 2칸 — 1440 창에서 우측 배너 아래까지 채운 폭 667×90
@@ -50,9 +52,17 @@ SLOT_ALIASES: dict[str, tuple[str, ...]] = {
     "bottom_left": ("bottom_left",),
     "bottom_right": ("bottom_right",),
 }
-PARTNER_URL = "https://sa-aim-labs.pages.dev/#partner"
-CONTACT_EMAIL = "ckdwns04176@gmail.com"
-DEFAULT_JSON_URL = "https://sa-aim-labs.pages.dev/banners.json"
+PARTNER_URL = "https://sa-labs.pages.dev/#partner"
+CONTACT_EMAIL = "salabs.kr@gmail.com"
+# 버그 제보 · 기능 건의 구글 폼 (2026-11-29 salabs.kr@gmail.com 계정으로 개설, 로그인 없이 작성 가능).
+# 짧은 주소: https://forms.gle/jdzt23cSbTkPZ8Tp7 — 설정 › 문의 화면이나 배너 CTA의
+# "버그 · 기능 건의" 링크로 쓸 수 있게 미리 잡아 둔다(아직 화면에는 연결하지 않음).
+FEEDBACK_FORM_URL = (
+    "https://docs.google.com/forms/d/e/"
+    "1FAIpQLSfGrOkypPqtrxh7QWhkAQ0g9Ip4MCv4Q1f9rFrddnnvDmVUVw/viewform"
+)
+FEEDBACK_FORM_SHORT_URL = "https://forms.gle/jdzt23cSbTkPZ8Tp7"
+DEFAULT_JSON_URL = "https://sa-labs.pages.dev/banners.json"
 REMOTE_TTL_SECONDS = 6 * 3600
 FETCH_TIMEOUT = 4.0
 MAX_BYTES = 256 * 1024
@@ -62,7 +72,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "banner_hide_pro": True,
     "banner_source": "auto",      # auto | remote | local
     "banner_json_url": DEFAULT_JSON_URL,
-    "banner_stats": "local",      # local | remote
+    "banner_stats": "supabase",   # supabase | remote | local
     "banner_stats_url": "",
 }
 
@@ -76,8 +86,8 @@ def house_banners() -> dict[str, list[dict[str, Any]]]:
                 "id": "house-rail-1", "slot": "rail", "house": True,
                 "kicker": "SUDDEN ATTACK TOOL",
                 "title": "서든 대시보드",
-                "sub": "전적 · 상대분석 · 오버레이",
-                "points": ["병영수첩 · 최근 100판", "상대 5명 솔로/파티", "인게임 오버레이"],
+                "sub": "전적 · 상대분석 · F8 스크린샷",
+                "points": ["병영수첩 · 최근 100판", "상대 5명 솔로/파티", "F8 스크린샷 → 매치 보드"],
                 "stats": [{"v": "100", "l": "최근 판 기록"}, {"v": "5", "l": "상대 스카우트"}],
                 "body": "매일 쓰는 서든 도구",
                 "cta": "광고·제휴 문의",
@@ -232,6 +242,7 @@ class BannerService:
         self._last_origin = "local"
         self._stats_cache: dict[str, Any] | None = None
         self._stats_at = 0.0
+        self._supabase_state: dict[str, Any] = {}
 
     # ---------------------------------------------------------- 파일 경로
     @property
@@ -260,8 +271,8 @@ class BannerService:
         out["banner_hide_pro"] = bool(out.get("banner_hide_pro", True))
         source = str(out.get("banner_source") or "auto").lower()
         out["banner_source"] = source if source in ("auto", "remote", "local") else "auto"
-        stats = str(out.get("banner_stats") or "local").lower()
-        out["banner_stats"] = stats if stats in ("local", "remote") else "local"
+        stats = str(out.get("banner_stats") or "supabase").lower()
+        out["banner_stats"] = stats if stats in ("local", "remote", "supabase") else "supabase"
         out["banner_json_url"] = str(out.get("banner_json_url") or DEFAULT_JSON_URL)[:400]
         out["banner_stats_url"] = str(out.get("banner_stats_url") or "")[:400]
         return out
@@ -463,6 +474,8 @@ class BannerService:
         if not clean:
             return {"ok": False, "message": "배너 id 가 없습니다"}
         today = datetime.now().strftime("%Y-%m-%d")
+        counted: list[str] = []
+        slots: dict[str, str] = {}
         with self._lock:
             data = self._read_stats()
             bucket = data.setdefault(kind, {})
@@ -477,10 +490,80 @@ class BannerService:
                     data["seen"][today] = seen[-40:]
                 bucket[bid] = int(bucket.get(bid, 0)) + 1
                 days[kind] = int(days.get(kind, 0)) + 1
+                counted.append(bid)
+                slots[bid] = self._slot_of(bid)
             self._write_stats(data)
-        # 로컬/원격 카운터 선택 — remote 면 노출·클릭 모두 광고주 주소로도 보낸다 (실패는 무시)
-        self._push_remote(clean, kind)
-        return {"ok": True, "kind": kind, "ids": clean, "stats": self.stats_summary()}
+        if counted:
+            # v2.1.0 — Supabase banner_stats (실패는 조용히) + 광고주 정산용 원격
+            self._push_supabase(counted, kind, slots)
+            self._push_remote(counted, kind)
+        return {"ok": True, "kind": kind, "ids": counted, "stats": self.stats_summary()}
+
+    def _slot_of(self, banner_id: str) -> str:
+        """배너 id → 지면 이름 (``rail`` · ``bottom_left`` · ``bottom_right``)."""
+        text = str(banner_id or "").strip().lower()
+        if not text:
+            return ""
+        for slot, aliases in SLOT_ALIASES.items():
+            if text in aliases:
+                return slot
+        packed = text.replace("_", "").replace("-", "")
+        if "bottomleft" in packed:
+            return "bottom_left"
+        if "bottomright" in packed:
+            return "bottom_right"
+        if "rail" in packed or packed == "right" or "siderail" in packed:
+            return "rail"
+        for slot, aliases in SLOT_ALIASES.items():
+            if any(alias in packed for alias in aliases):
+                return slot
+        return ""
+
+    def _push_supabase(self, ids: list[str], kind: str, slots: dict[str, str]) -> dict[str, Any]:
+        """Supabase ``banner_stats`` 에 한 건씩 올린다 (RPC · anon 키 · 실패 무시)."""
+        if self.settings().get("banner_stats") not in ("supabase", "remote"):
+            self._supabase_state = {"ok": False, "skipped": "off"}
+            return {"ok": False, "skipped": "off"}
+        event = "impression" if kind == "impressions" else "click"
+        rows = [{"p_banner_id": bid, "p_slot": slots.get(bid) or "", "p_event": event, "p_count": 1}
+                for bid in ids]
+        try:
+            cfg = supabase_sync.load_config()
+            if not (cfg.get("url") and cfg.get("anon_key")):
+                raise ValueError("Supabase 설정이 없습니다")
+        except Exception as exc:  # noqa: BLE001 - 설정이 없으면 로컬 카운터만
+            self._supabase_state = {"ok": False, "message": str(exc)[:120]}
+            return {"ok": False, "message": str(exc)[:120]}
+
+        def _send() -> None:
+            sent = 0
+            last = ""
+            for row in rows:
+                try:
+                    body = json.dumps(row).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"{cfg['url'].rstrip('/')}/rest/v1/rpc/banner_stat_add", data=body,
+                        method="POST", headers={
+                            "apikey": cfg["anon_key"],
+                            "Authorization": f"Bearer {cfg['anon_key']}",
+                            "Content-Type": "application/json",
+                            "Accept": "application/json",
+                            "User-Agent": f"SA-Aim-Labs/{paths.APP_VERSION}",
+                        })
+                    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+                        resp.read()
+                    sent += 1
+                except Exception as exc:  # noqa: BLE001 - 통계 실패는 앱과 무관
+                    last = str(exc)[:160]
+            self._supabase_state = {"ok": sent == len(rows), "sent": sent,
+                                    "at": _now(), "message": last}
+
+        threading.Thread(target=_send, name="banner-stats-supabase", daemon=True).start()
+        return {"ok": True, "queued": len(rows)}
+
+    def supabase_stats(self) -> dict[str, Any]:
+        """마지막 Supabase 전송 결과 (설정 화면·테스트용)."""
+        return dict(getattr(self, "_supabase_state", {}) or {})
 
     def _push_remote(self, ids: list[str], kind: str) -> None:
         """광고주 정산용 원격 카운터 — 설정이 remote 일 때만, 실패는 조용히."""

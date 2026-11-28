@@ -1,14 +1,14 @@
 /* =====================================================================
-   SA AIM LABS · ui/bridge.js
+   SA LABS · ui/bridge.js
    ---------------------------------------------------------------------
    index.html 의 정적 화면을 pywebview.api (app/api.py) 에 연결합니다.
 
    · 창 제어 (최소화 / 닫기 확인 팝업 / 트레이로 숨기기)
    · 병영수첩 전적 불러오기 · 순위표 일괄 갱신 · 닉네임 등록·삭제
    · 스카우팅(솔로/파티 분리) · 듀오 시너지 · 내전 팀 · 파티 맵 밴픽
-   · 인게임 오버레이 (대기실 맵 밴 · 상대 분석 · 경기 종료 토스트)
+   · F8 스크린샷 감시 (대기실 5인 · 10인 매치 → 매치 보드 자동 전환)
    · 최적화 유틸 (Drs 서든어택 그래픽 · 마우스 가속, 전원/게임 모드, 백업/복원)
-   · 설정 (닉네임 · 오버레이 단축키 · 회원 로그인/클라우드 동기화)
+   · 설정 (닉네임 · F8 스크린샷 폴더 · 회원 로그인/클라우드 동기화)
    · 서버가 돌려준 state 로 홈·병영수첩·맵 분석·순위표 다시 그리기
 
    브라우저로 index.html 을 열면 (pywebview 없음) AL.real = false 로 두고
@@ -27,12 +27,6 @@
   AL.ready = false;
   AL.state = null;
 
-  /* v1.0.1 (#7) — 단축키 선택지: F1~F12 + Insert/Delete/Home/End/PgUp/PgDn + 수식키 조합 */
-  const HOTKEY_OPTIONS = ['F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
-    'Insert', 'Delete', 'Home', 'End', 'PgUp', 'PgDn',
-    'Ctrl+F8', 'Ctrl+F9', 'Alt+F8', 'Alt+F9',
-    'Ctrl+Insert', 'Ctrl+Delete', 'Shift+Insert', 'Shift+Delete',
-    'Alt+Insert', 'Alt+Delete', 'None'];
 
   /* ------------------------------------------------------------------
      v1.0.1 (#10) — 로그인 상태인데 서든 닉네임이 없으면 홈에서 바로 연결 팝업
@@ -361,7 +355,7 @@
       ${img}${tag}
       <span class="ad-in">
         <span class="ad-head">
-          <span class="ad-mark">${esc(item.kicker || (item.house ? 'SA AIM LABS' : 'SPONSORED'))}</span>
+          <span class="ad-mark">${esc(item.kicker || (item.house ? 'SA LABS' : 'SPONSORED'))}</span>
           <span class="ad-title">${esc(item.title)}</span>
           ${item.sub ? `<span class="ad-sub">${esc(item.sub)}</span>` : ''}
         </span>
@@ -760,7 +754,6 @@
     safeRender('barracks', () => (AL.peek ? renderPeek() : renderBarracks(barracks, st)));
     safeRender('settings', () => renderSettings(st));
     safeRender('account', () => renderAccount(st));
-    safeRender('overlay pane', () => { if (AL.syncOverlayPane) AL.syncOverlayPane(st); });
     safeRender('cloud', () => renderCloudState(st));
     safeRender('util recent', () => renderUtilRecent(st));
     safeRender('notes', () => { if (typeof compactGrayNotes === 'function') compactGrayNotes(); });
@@ -1253,12 +1246,9 @@
     const goals = set.goals || {};
     const account = (st && st.account) || {};
     const plan = account.plan || {};
-    /* v2.0.6 — 오버레이 설정은 state.overlay.settings 로도, 평평한 키로도 온다(둘 다 받는다) */
-    const ovAll = (st && st.overlay) || {};
-    const ovSet = ovAll.settings || ovAll;
-    const hot = ((st && st.overlay) || {}).hotkeys || {};
+    /* v2.1.0 — F8 스크린샷 감시 상태 (state.f8) */
+    const f8 = (st && st.f8) || {};
     const presets = (st && st.party_presets) || [];
-    const reg = (hot.registered || []);
 
     /* ---------- 계정 · 화면 ---------- */
     const api = $('#set-api');
@@ -1290,58 +1280,56 @@
     const setAcct = $('#set-accounts');
     if (setAcct) setAcct.innerHTML = acctBarHTML(st, false);
 
-    /* ---------- 오버레이 ---------- */
-    const ov = $('#set-overlay');
-    if (ov) {
-      const failTxt = Object.entries(hot.failed || {}).filter(([, v]) => v && v !== '사용 안 함').map(([k, v]) => `${k}: ${v}`).join(' · ');
-      ov.innerHTML = `
+    /* ---------- F8 스크린샷 ---------- */
+    const f8pane = $('#set-f8');
+    if (f8pane) {
+      const last = f8.last || null;
+      const lastAt = last && last.at ? String(last.at).replace('T', ' ').slice(5, 16) : '';
+      const folder = f8.folder || '';
+      const enabled = f8.running !== false;
+      const supported = f8.supported !== false;
+      f8pane.innerHTML = `
         <div class="card-hd" style="padding:0">
-          <div><div class="card-title"><span class="bar"></span>인게임 오버레이 · 결과 토스트</div>
-            <div class="card-sub">Win32 레이어드 창 · 클릭 통과 · 포커스 비탈취</div></div>
-          <span class="ustate ${reg.length ? 'on' : 'warn'}">${reg.length ? '단축키 작동' : '대기'}</span>
+          <div><div class="card-title"><span class="bar"></span>F8 스크린샷 자동 분석</div>
+            <div class="card-sub">게임에서 F8 을 누르면 대기실 5인 · 10인 화면을 읽어 매치 보드로 넘깁니다</div></div>
+          <span class="ustate ${enabled ? 'on' : 'warn'}">${enabled ? '감시 중' : '꺼짐'}</span>
         </div>
-        ${switchRow('overlay_enabled', '오버레이 사용', `${hot.hotkey_lobby || ovSet.hotkey_lobby || 'Insert'} 대기실·맵 밴 · ${hot.hotkey_scout || ovSet.hotkey_scout || 'Home'} 상대 분석 (게임 화면 위에 표시)`, ovSet.enabled !== false)}
-        <div class="set-row2" style="margin-top:4px">
-          <div class="field"><label>대기실 · 맵 밴 단축키</label>
-            <select id="set-ov-hot1" class="inp">${HOTKEY_OPTIONS.map((k) => `<option value="${k}" ${ovSet.hotkey_lobby === k ? 'selected' : ''}>${k}</option>`).join('')}</select></div>
-          <div class="field"><label>상대 분석 단축키</label>
-            <select id="set-ov-hot2" class="inp">${HOTKEY_OPTIONS.map((k) => `<option value="${k}" ${ovSet.hotkey_scout === k ? 'selected' : ''}>${k}</option>`).join('')}</select></div>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+          ${switchRow('f8_watch_enabled', '자동 분석 켜기', '새 스크린샷이 완성되면 한 번만 읽고 앱 탭만 매치 보드로 바꿉니다 (게임 창은 건드리지 않음)', enabled)}
+          <div class="field"><label>감시 폴더</label>
+            <input id="set-f8-dir" class="key-input" style="width:100%" placeholder="내 문서\\SuddenAttack\\ScreenShot" value="${escAttr(folder)}">
+            <div class="set-note">비워 두면 <b>내 문서\\SuddenAttack\\ScreenShot</b> 을 씁니다 · 서든어택 기본 스크린샷 폴더</div>
+          </div>
+          <div class="set-actions" style="margin:0">
+            <button class="btn btn-primary" data-act="f8-save">폴더 저장</button>
+            <button class="btn btn-ghost" data-act="f8-now">지금 분석</button>
+            <button class="btn btn-ghost" data-act="f8-folder">폴더 열기</button>
+            <button class="btn btn-ghost" data-act="f8-default">기본 폴더</button>
+          </div>
+          <div class="set-note">
+            ${supported ? '' : 'F8 분석은 Windows 에서만 동작합니다 (Windows 내장 한국어 OCR 사용)<br>'}
+            ${last ? `마지막 분석 · <b>${esc(last.label || last.screen || '—')}</b> ${lastAt} · ${esc(last.message || '')}` : '아직 분석한 스크린샷이 없습니다 · 서든에서 F8 을 한 번 눌러 보세요'}
+            ${f8.exists === false ? '<br>폴더가 아직 없습니다 · F8 을 누르면 서든이 폴더를 만듭니다' : ''}
+          </div>
+          <div class="set-sub">고정 5인 파티 프리셋</div>
+          <div class="set-row2">
+            <input id="ov-preset-name" class="key-input" maxlength="20" placeholder="프리셋 이름 (예: 새벽 고정팟)">
+            <button class="btn btn-cyan" data-act="preset-save">현재 5명 저장</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            ${presets.length ? presets.map((p) => `<div class="preset-line"><b>${esc(p.name)}</b><span class="mini">${p.count}명 · ${esc((p.members || []).join(', '))}</span><span class="sp"></span>
+              <button class="btn btn-ghost" data-preset-load="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">불러오기</button>
+              <button class="btn btn-ghost" data-preset-del="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">삭제</button></div>`).join('')
+              : '<div class="preset-line"><span class="mini">저장된 프리셋이 없습니다 · 매치 보드에서 5명을 읽은 뒤 저장하면 그대로 담깁니다</span></div>'}
+          </div>
+          <div class="overlay-note">
+            스크린샷은 <b>파일 한 장</b>만 읽습니다 · 화면 캡처·후킹·키보드 가로채기 없음 · 앱 창을 최상단으로 올리지 않아 게임 전체화면을 방해하지 않습니다.
+          </div>
+          <div class="set-actions" style="margin:0">
+            <button class="btn btn-ghost" data-act="feedback">버그 · 기능 건의</button>
+          </div>
         </div>
-        <div class="set-row2">
-          <div class="field"><label>맵 밴 자동 종료 (초)</label>
-            <input id="set-ov-sec" class="inp" type="number" min="3" max="40" value="${Number(ovSet.mapban_seconds || 12)}"></div>
-          <div class="field"><label>파티 배지 유지 (초)</label>
-            <input id="set-ov-psec" class="inp" type="number" min="3" max="40" value="${Number(ovSet.party_seconds || 15)}"></div>
-        </div>
-        ${switchRow('toast_enabled', '경기 종료 결과 토스트', '한 판이 끝나면 승패·K/D·딜량·연승을 5초 표시 · 필요할 때만 켜기 (기본 꺼짐)', ovSet.toast_enabled === true)}
-        ${switchRow('toast_auto', '새 경기 자동 감지', '위 토스트를 켰을 때만 동작 · 최근 전적을 18초마다 확인해 새 판을 잡습니다 (조회 호출 늘어남)', ovSet.toast_auto !== false)}
-        <div class="field"><label>토스트 위치</label>
-          <select id="set-ov-pos" class="inp">
-            <option value="br" ${ovSet.toast_position !== 'tr' ? 'selected' : ''}>우하단 (기본)</option>
-            <option value="tr" ${ovSet.toast_position === 'tr' ? 'selected' : ''}>우상단</option>
-          </select></div>
-        <div class="set-actions">
-          <button class="btn btn-primary" data-act="ov-save">오버레이 설정 저장</button>
-          <button class="btn btn-ghost" data-act="ov-toast-preview">토스트 미리보기</button>
-          <button class="btn btn-ghost" data-act="ov-party-preview">파티 배지 미리보기</button>
-          <button class="btn btn-ghost" data-act="ov-scout-preview">상대 분석 미리보기</button>
-          <button class="btn btn-ghost" data-act="ov-hide">오버레이 끄기</button>
-        </div>
-        <div class="set-sub">고정 5인 파티 프리셋</div>
-        <div class="set-row2">
-          <input id="ov-preset-name" class="key-input" maxlength="20" placeholder="프리셋 이름 (예: 새벽 고정팟)">
-          <button class="btn btn-cyan" data-act="preset-save">현재 5명 저장</button>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">
-          ${presets.length ? presets.map((p) => `<div class="preset-line"><b>${esc(p.name)}</b><span class="mini">${p.count}명 · ${esc((p.members || []).join(', '))}</span><span class="sp"></span>
-            <button class="btn btn-ghost" data-preset-load="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">불러오기</button>
-            <button class="btn btn-ghost" data-preset-del="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">삭제</button></div>`).join('')
-            : '<div class="preset-line"><span class="mini">저장된 프리셋이 없습니다 · 대기실을 스캔한 뒤 저장하면 5명이 그대로 담깁니다</span></div>'}
-        </div>
-        <div class="overlay-note">
-          ${reg.length ? `등록된 단축키 · <b>${reg.join(', ')}</b>` : '단축키가 아직 등록되지 않았습니다 (Windows · 다른 프로그램이 키를 쓰는 중이면 바꿔 주세요)'}${failTxt ? `<br>${esc(failTxt)}` : ''}<br>
-          오버레이는 <b>DLL 주입·후킹 없이</b> Win32 레이어드 창으로만 그립니다 · 맵 밴은 화면이 바뀌면 1초 안에 스스로 꺼집니다.
-        </div>`;
+`;
     }
 
     /* ---------- 전적 · 알림 ---------- */
@@ -1457,12 +1445,7 @@
     const themeBtn = document.querySelector('#set-theme button.on');
     if (themeBtn) patch.theme = themeBtn.dataset.themeKey;
     /* v2.0.7 — 화면 배율은 100% 고정 (설정 UI 숨김) */
-    const hot1 = $('#set-ov-hot1'), hot2 = $('#set-ov-hot2'), pos = $('#set-ov-pos');
-    if (hot1) patch.overlay_hotkey_lobby = hot1.value;
-    if (hot2) patch.overlay_hotkey_scout = hot2.value;
-    if (pos) patch.toast_position = pos.value;
-    const sec = num('set-ov-sec'); if (sec !== undefined) patch.overlay_mapban_seconds = sec;
-    const psec = num('set-ov-psec'); if (psec !== undefined) patch.overlay_party_seconds = psec;
+    const f8dir = read('set-f8-dir'); if (f8dir !== undefined) patch.f8_watch_dir = f8dir;
     const tiltInt = num('set-tilt-int'); if (tiltInt !== undefined) patch.tilt_interval = tiltInt;
     const goals = {};
     ['win', 'kd', 'dmg', 'rp'].forEach((k) => {
@@ -3047,7 +3030,7 @@
       if (card) { e.preventDefault(); adClick(card); return; }
       if (e.target.closest && e.target.closest('#partner-copy')) {
         const input = $('#partner-email');
-        const email = (input && input.value) || 'ckdwns04176@gmail.com';
+        const email = (input && input.value) || 'salabs.kr@gmail.com';
         if (AL.real) call('copy_text', email);
         else if (navigator.clipboard) navigator.clipboard.writeText(email).catch(() => {});
         toast('📋 문의 이메일을 복사했습니다 · ' + email, true, 4200);
@@ -3260,23 +3243,16 @@
     if (utilDuoPick) utilDuoPick.addEventListener('click', () => openDuo());
     const utilBalanceQuick = $('#util-balance-quick');
     if (utilBalanceQuick) utilBalanceQuick.addEventListener('click', () => openBalance());
-    /* v2.0.1 — 스카우팅 패널의 오버레이 미리보기 (설정 탭과 같은 동작) */
-    [['#pane-ov-scout', 'scout', '상대 분석 미리보기 · 12초'],
-     ['#pane-ov-party', 'party', '파티 배지 미리보기 · 15초'],
-     ['#pane-ov-toast', 'toast', '토스트 미리보기 · 5초']].forEach(([sel, kind, label]) => {
-      const btn = $(sel);
-      if (!btn) return;
-      btn.addEventListener('click', async () => {
-        if (!AL.real) return toast('앱(.exe)에서 실제 오버레이로 보여 줍니다', false);
-        const r = await call('overlay_preview', kind, ($('#set-ov-pos') || {}).value || '');
-        toast(r && r.ok ? label : ((r && r.message) || '미리보기를 띄우지 못했습니다'), !!(r && r.ok), 4200);
-      });
+    /* v2.1.0 — 스카우팅 패널의 F8 스크린샷 버튼 */
+    const paneF8Now = $('#pane-f8-now');
+    if (paneF8Now) paneF8Now.addEventListener('click', () => runF8Scan());
+    const paneF8Board = $('#pane-f8-board');
+    if (paneF8Board) paneF8Board.addEventListener('click', () => {
+      if (typeof showScreen === 'function') showScreen('matchboard');
+      if (window.AL && AL.onScreen) AL.onScreen('matchboard');
     });
-    const paneOvHide = $('#pane-ov-hide');
-    if (paneOvHide) paneOvHide.addEventListener('click', async () => {
-      if (AL.real) await call('overlay_hide', '');
-      toast('오버레이를 모두 껐습니다', true);
-    });
+    const paneF8Folder = $('#pane-f8-folder');
+    if (paneF8Folder) paneF8Folder.addEventListener('click', () => openF8Folder());
 
     /* ---------- v1.5.0 · 파티랭크 5인 맵 밴·픽 ---------- */
     const partyRun = $('#party-run');
@@ -3409,7 +3385,7 @@
     if (res.b) lines.push(block(res.b, 'B팀'));
     else if (teams.b) lines.push(block({ rows: teams.b }, 'B팀'));
     if (res.verdict || res.note) lines.push(`→ ${[res.verdict, res.note].filter(Boolean).join(' · ')}`);
-    lines.push('SA Aim Labs');
+    lines.push('SA Labs');
     return lines.join('\n\n');
   }
 
@@ -3430,7 +3406,7 @@
     if (tiers.length) lines.push(tiers.join(' · '));
     const weak = ((AL.state || {}).weak_maps || []).slice(0, 3).map((m) => m.map || m.name).filter(Boolean);
     if (weak.length) lines.push(`약점 맵: ${weak.join(', ')}`);
-    lines.push('SA Aim Labs');
+    lines.push('SA Labs');
     return lines.join('\n');
   }
 
@@ -3672,23 +3648,23 @@
             if (result && result.state) applyState(result.state);
             return toast('🎯 목표를 저장했습니다', true);
           }
-          if (key === 'ov-save') {
+          if (key === 'f8-save') {
             if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
-            const saved = await call('save_settings', collectSettings());
-            if (!saved || !saved.ok) return fail(saved, '오버레이 설정을 저장하지 못했습니다');
-            if (saved.state) applyState(saved.state);
-            const hot = ((saved.state || {}).overlay || {}).hotkeys || {};
-            return toast(hot.registered && hot.registered.length
-              ? `✅ 오버레이 저장 · 단축키 ${hot.registered.join(', ')}`
-              : '✅ 저장했지만 단축키 등록이 안 됐습니다 (Windows · 키 선점 확인)', true, 4600);
+            const dir = ($('#set-f8-dir') || {}).value || '';
+            const r = await call('f8_set_dir', String(dir).trim());
+            if (!r || !r.ok) return fail(r, '감시 폴더를 저장하지 못했습니다');
+            if (r.state) applyState(r.state);
+            return toast(r.message || '감시 폴더를 저장했습니다', true, 4200);
           }
-          if (key === 'ov-toast-preview' || key === 'ov-party-preview' || key === 'ov-scout-preview') {
-            if (!AL.real) return toast('앱(.exe)에서 실제 오버레이로 보여 줍니다', false);
-            const kind = key === 'ov-toast-preview' ? 'toast' : key === 'ov-party-preview' ? 'party' : 'scout';
-            const r = await call('overlay_preview', kind, ($('#set-ov-pos') || {}).value || '');
-            return toast(r && r.ok ? '미리보기를 띄웠습니다 · 잠시 뒤 사라집니다' : (r && r.message) || '미리보기를 띄우지 못했습니다', !!(r && r.ok), 4200);
+          if (key === 'f8-now') return runF8Scan();
+          if (key === 'f8-folder') return openF8Folder();
+          if (key === 'f8-default') {
+            if (!AL.real) return toast('앱(.exe)에서 바꿀 수 있습니다', false);
+            const r = await call('f8_set_dir', '');
+            if (r && r.state) applyState(r.state);
+            return toast((r && r.message) || '기본 폴더로 되돌렸습니다', !!(r && r.ok), 4200);
           }
-          if (key === 'ov-hide') { if (AL.real) await call('overlay_hide', ''); return toast('오버레이를 모두 껐습니다', true); }
+          if (key === 'feedback') { openFeedback(); return; }
           if (key === 'preset-save') {
             if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
             const name = ($('#ov-preset-name') || {}).value || '';
@@ -3726,7 +3702,7 @@
           if (result && result.state) applyState(result.state);
           const labels = {
             auto_launch: '자동 실행', autosave: '점수 자동 저장', auto_sync: '자동 동기화', notify: '알림',
-            hotkey_enabled: 'Ctrl+Shift+A 단축키', tilt_watch: '연패 브레이크', auto_cloud: '자동 백업', overlay_enabled: '오버레이', toast_enabled: '결과 토스트', toast_auto: '새 경기 자동 감지'
+            hotkey_enabled: 'Ctrl+Shift+A 단축키', tilt_watch: '연패 브레이크', auto_cloud: '자동 백업', f8_watch_enabled: 'F8 스크린샷 자동 분석'
           };
           toast(`${labels[key] || key} ${!on ? '켜짐' : '꺼짐'}`, true);
           return;
@@ -3747,36 +3723,6 @@
           const result = await call('save_settings', collectSettings());
           if (result && result.state) applyState(result.state);
           return toast('✅ 실행 설정을 저장했습니다', true);
-        }
-        if (e.target.closest('#ov-save')) {
-          if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
-          const saved = await call('save_settings', collectSettings());
-          if (!saved || !saved.ok) return fail(saved, '오버레이 설정을 저장하지 못했습니다');
-          if (saved.state) applyState(saved.state);
-          const hot = ((saved.state || {}).overlay || {}).hotkeys || {};
-          return toast(hot.registered && hot.registered.length
-            ? `✅ 오버레이 저장 · 단축키 ${hot.registered.join(', ')}`
-            : '✅ 저장했지만 단축키 등록이 안 됐습니다 (Windows · 키 선점 확인)', true, 4600);
-        }
-        if (e.target.closest('#ov-toast-preview')) {
-          if (!AL.real) return toast('앱(.exe)에서 실제 오버레이로 보여 줍니다', false);
-          const r = await call('overlay_toast_preview', ($('#set-ov-pos') || {}).value || '');
-          return toast(r && r.ok ? '토스트 미리보기 · 5초 뒤 사라집니다' : (r && r.message) || '미리보기를 띄우지 못했습니다', !!(r && r.ok));
-        }
-        if (e.target.closest('#ov-party-preview')) {
-          if (!AL.real) return toast('앱(.exe)에서 실제 오버레이로 보여 줍니다', false);
-          const r = await call('overlay_preview', 'party');
-          return toast(r && r.ok ? '파티 배지 미리보기 · 10초' : (r && r.message) || '미리보기를 띄우지 못했습니다', !!(r && r.ok));
-        }
-        if (e.target.closest('#ov-scout-preview')) {
-          if (!AL.real) return toast('앱(.exe)에서 실제 오버레이로 보여 줍니다', false);
-          const r = await call('overlay_preview', 'scout');
-          return toast(r && r.ok ? '상대 분석 미리보기 · 12초' : (r && r.message) || '미리보기를 띄우지 못했습니다', !!(r && r.ok));
-        }
-        if (e.target.closest('#ov-hide')) {
-          if (!AL.real) return;
-          await call('overlay_hide', '');
-          return toast('오버레이를 모두 껐습니다', true);
         }
         if (e.target.closest('#ov-preset-save')) {
           if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
@@ -3859,6 +3805,14 @@
         else if (b) renderMaps(b);
       }
       if (name === 'maps') { renderMaps(AL.peek || AL.state.barracks); }
+      if (name === 'matchboard') {
+        /* v2.1.0 — 처음 열 때만 캐시에서 채운다 (샘플이 아니라 실제 저장된 전적) */
+        const mb = window.MatchBoard;
+        if (mb) {
+          if (AL.real && !mb.data[mb.mode]) AL.loadMatchBoard(mb.mode);
+          mb.render();
+        }
+      }
       if (name === 'leaderboard') { refreshLeaderboardNames(); }
       if (name === 'utils') {
         perfRefresh(false);
@@ -3900,15 +3854,67 @@
       }
     }
     AL.refreshLeaderboardNames = refreshLeaderboardNames;
-    /* v2.0.1 — 스카우팅 패널의 오버레이 단축키 안내 (설정값을 따른다) */
-  AL.syncOverlayPane = function (st) {
-    const el = $('#pane-ov-sub');
-    if (!el) return;
-    const ov = ((st || AL.state || {}).overlay) || {};
-    const ovs = ov.settings || ov;
-    const toastOn = ovs.toast_enabled === true;
-    el.textContent = `${ovs.hotkey_lobby || 'Insert'} 대기실 · 맵 밴 / ${ovs.hotkey_scout || 'Home'} 상대 분석 · 결과 토스트 ${toastOn ? '켜짐' : '꺼짐(설정에서 켜기)'}`;
-  };
+
+    /* v2.1.0 — 매치 보드 데이터 (병영 캐시 → 직전 판 → 대기실 OCR 순서).
+       호출 0 으로 캐시만 쓰고, live=true 일 때만 없는 이름을 NEXON API 로 채운다. */
+    AL.loadMatchBoard = async function (mode, names, live) {
+      const m = mode === 'match10' ? 'match10' : 'lobby';
+      if (!AL.real) return null;
+      try {
+        const res = await call('match_board', m, names || null, !!live);
+        if (res && res.ok && typeof AL.showMatchBoard === 'function') {
+          AL.showMatchBoard(m, res, res.source || 'live');
+          if (names && res.message) toast(res.message, true, 3200);
+          return res;
+        }
+        if (names && res && res.message) fail(res, '매치 보드를 불러오지 못했습니다');
+      } catch (err) {
+        if (names) toast('매치 보드를 불러오지 못했습니다 · 잠시 후 다시 시도해 주세요', false);
+      }
+      return null;
+    };
+
+    /* ==================================================================
+       v2.1.0 — F8 스크린샷 분석 (오버레이 대체)
+       ================================================================== */
+    function f8FeedbackUrl() {
+      const f8 = (AL.state && AL.state.f8) || {};
+      return f8.feedback_form || 'https://forms.gle/jdzt23cSbTkPZ8Tp7';
+    }
+    async function runF8Scan() {
+      if (!AL.real) return toast('앱(.exe)에서 F8 스크린샷을 분석합니다', false);
+      toast('F8 스크린샷을 읽는 중…', true, 2200);
+      try {
+        const r = await call('f8_scan', '');
+        if (r && r.board) {
+          if (typeof AL.showF8Board === 'function') AL.showF8Board(r.board);
+          return r;
+        }
+        toast((r && r.message) || '닉네임을 읽지 못했습니다 · 스크린샷이 있는지 확인해 주세요', false, 4600);
+        return r;
+      } catch (err) {
+        toast('스크린샷을 분석하지 못했습니다', false, 4200);
+        return null;
+      }
+    }
+    AL.runF8Scan = runF8Scan;
+
+    async function openF8Folder() {
+      try {
+        const r = await call('f8_open_dir');
+        if (r && r.ok) return toast('📂 스크린샷 폴더를 열었습니다', true, 3600);
+        toast((r && r.message) || '폴더를 열지 못했습니다', false, 4200);
+      } catch (err) { toast('폴더를 열지 못했습니다', false); }
+    }
+    AL.openF8Folder = openF8Folder;
+
+    function openFeedback() {
+      const url = f8FeedbackUrl();
+      try { call('open_external', url); } catch (err) { /* 아래 폴백 */ }
+      toast('버그 · 기능 건의 폼을 엽니다', true, 3200);
+      return url;
+    }
+    AL.openFeedback = openFeedback;
   AL.openSettings = function () {
       renderSettings(AL.state || { settings: {}, nexon: {}, cloud: {}, meta: {} });
       renderSettingsTray(AL.tray);
@@ -4156,7 +4162,7 @@
       el.id = 'al-bridge-error';
       el.innerHTML = [
         '<div class="abx-card">',
-        '  <div class="abx-tag">SA AIM LABS · 시작 오류</div>',
+        '  <div class="abx-tag">SA LABS · 시작 오류</div>',
         '  <h1 class="abx-title">앱 데이터에 연결하지 못했습니다</h1>',
         '  <p class="abx-msg"></p>',
         '  <ul class="abx-hints"></ul>',

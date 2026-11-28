@@ -235,6 +235,13 @@ def build_row(name: str, *, basic: dict[str, Any] | None = None,
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     row["badge"] = badge_text(row)
+    # v2.1.0 — 매치 보드 '최근 5판' W/L 칩 (솔로+파티 경기 목록을 최신순으로 합침)
+    merged = [m for m in list(solo_rows or []) + list(party_rows or []) if isinstance(m, dict)]
+    try:
+        merged.sort(key=nexon.match_time, reverse=True)
+    except Exception:  # noqa: BLE001 - 시간 값이 이상해도 화면은 그린다
+        pass
+    row["recent5"] = ["W" if str(m.get("match_result")) == "1" else "L" for m in merged[:5]]
     return row
 
 

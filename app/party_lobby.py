@@ -1,9 +1,13 @@
-"""파티랭 대기실 5인 OCR · 10인 팀 판별 · 닉네임 보정 · 고정 파티 프리셋.
+"""대기실·10인 스크린샷의 닉네임 판별 · 보정 · 고정 파티 프리셋 (v2.1.0).
+
+v2.1.0 — 화면을 직접 캡처(CopyFromScreen)하지 않고, `F8` 로 저장된 **스크린샷
+파일**을 `capture.ocr_image` 로 읽는다(자세한 감시·판별은 ``f8watch``).
+이 파일에는 Windows 없이도 테스트되는 순수 함수가 모여 있다.
 
 읽는 위치
 --------
-파티 대기실: 각 카드의 **윗줄 남색 닉네임 칸**만 잘라 읽는다(클랜명 칸 제외).
-게임 시작 화면: Red/Blue 두 줄의 닉네임 칸을 읽어 10명을 팀별로 나눈다.
+파티 대기실: 카드의 **윗줄 닉네임 칸**만 쓴다(아래 줄은 클랜명).
+게임 시작 화면: OCR 줄 좌표를 Y 로 묶어 위 5명 / 아래 5명을 가른다.
 
 보정 순서
 --------
@@ -17,13 +21,11 @@
 from __future__ import annotations
 
 import difflib
-import json
 import re
-import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Iterable, Sequence
 
-from . import capture, nexon, paths
+from . import nexon
 
 NICK_MAX = 12
 PARTY_SLOTS = 5
@@ -191,21 +193,6 @@ def pick_line_variants(variants: dict[str, Sequence[str]],
     return display[ordered[0]], [display[key] for key in ordered], cleaned_by_method
 
 
-def _write_party_debug(debug_dir, debug_path, report: dict[str, Any]) -> str:
-    """마지막 파티 OCR의 슬롯 캡처와 진단 JSON을 하나의 ZIP으로 묶는다."""
-    try:
-        debug_dir.mkdir(parents=True, exist_ok=True)
-        json_path = debug_dir / "diagnostic.json"
-        json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        with zipfile.ZipFile(debug_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for file_path in sorted(debug_dir.iterdir()):
-                if file_path.is_file():
-                    archive.write(file_path, arcname=file_path.name)
-        return str(debug_path)
-    except Exception as exc:  # noqa: BLE001 - 진단 저장 실패가 OCR을 막지 않는다
-        return f"debug save failed: {exc}"
-
-
 def team_of(rows: Sequence[dict[str, Any]], me: str) -> dict[str, Any]:
     """Red/Blue 10명 중 내 닉네임이 있는 팀과 상대 5명을 가른다."""
     mine_key = nick_key(me)
@@ -323,143 +310,6 @@ def validate_names(client: nexon.NexonClient, names: Sequence[str], known: Itera
     return rows
 
 
-def scan_party(client: nexon.NexonClient, game: tuple[int, int, int, int],
-               known: Iterable[str], *, calib: dict[str, Any] | None = None) -> dict[str, Any]:
-    r"""대기실 5칸 캡처 → 4경로 OCR → 후보 투표 → NEXON API 확인.
-
-    실제 캡처 PNG와 방법별 OCR 문자열을 %APPDATA%\SA_Aim_Labs\logs에
-    party_ocr_debug.zip으로 보관한다. 캡처 실패와 OCR 실패, API 검증 실패를 구분한다.
-    """
-    from . import overlay
-
-    known_list = [str(n).strip() for n in known if str(n or "").strip()]
-    rects = overlay.party_card_rects(game, calib)
-    debug_dir = paths.log_dir() / "party_ocr_debug"
-    debug_dir.mkdir(parents=True, exist_ok=True)
-    # 직전 진단 이미지가 현재 결과와 섞이지 않게 슬롯 파일만 초기화한다.
-    for old_file in debug_dir.glob("slot_*.png"):
-        try:
-            old_file.unlink()
-        except OSError:
-            pass
-
-    shot = capture.ocr_regions(
-        [(r["x"], r["y"], r["w"], r["h"]) for r in rects],
-        timeout=35.0,
-        debug_dir=str(debug_dir),
-    )
-
-    if not shot.get("ok"):
-        rows = [{"slot": i, "raw": "", "name": "", "ouid": None,
-                 "status": "empty", "score": 0.0, "lines": ""}
-                for i in range(PARTY_SLOTS)]
-        report = {"game": list(game[:4]), "rects": rects, "capture": shot,
-                  "rows": rows, "stage": "capture_or_ocr_engine_failed"}
-        debug_file = _write_party_debug(debug_dir, paths.log_dir() / "party_ocr_debug.zip", report)
-        return {"ok": False, "supported": bool(shot.get("supported")), "rows": rows,
-                "recognized": 0, "confirmed": 0, "debug_file": debug_file,
-                "message": shot.get("message") or "화면 캡처/OCR 실행에 실패했습니다"}
-
-    variant_items = shot.get("variant_lines") or []
-    flat_items = shot.get("lines") or []
-    names: list[str] = []
-    raws: list[str] = []
-    slot_debug: list[dict[str, Any]] = []
-    for slot in range(PARTY_SLOTS):
-        variants = variant_items[slot] if slot < len(variant_items) else {}
-        if not variants:
-            fallback_lines = flat_items[slot] if slot < len(flat_items) else []
-            variants = {"original": fallback_lines}
-        name, candidates, by_method = pick_line_variants(variants, known_list)
-        names.append(name)
-        raws.append(" / ".join(candidates[:5]))
-        slot_debug.append({
-            "slot": slot + 1,
-            "rect": rects[slot] if slot < len(rects) else {},
-            "capture_ok": (shot.get("capture_ok") or [True] * PARTY_SLOTS)[slot]
-                          if slot < len(shot.get("capture_ok") or []) else False,
-            "cyan_pixels": (shot.get("cyan_pixels") or [0] * PARTY_SLOTS)[slot]
-                           if slot < len(shot.get("cyan_pixels") or []) else 0,
-            "name_rect": (shot.get("name_rects") or [{}] * PARTY_SLOTS)[slot]
-                         if slot < len(shot.get("name_rects") or []) else {},
-            "ocr_candidates": candidates[:5],
-            "ocr_by_method": by_method,
-            "selected": name,
-        })
-
-    api_validation_error = ""
-    try:
-        rows = validate_names(client, names, known_list)
-    except Exception as exc:  # noqa: BLE001 - API 실패가 OCR 원문/진단을 지우지 않게 한다
-        api_validation_error = f"{type(exc).__name__}: {exc}"
-        rows = [{"slot": i, "raw": name, "name": name, "ouid": None,
-                 "status": "needs_check" if name else "empty", "score": 0.0,
-                 "skip_reason": "NEXON API 검증 중 오류"}
-                for i, name in enumerate(names)]
-    for index, (row, raw) in enumerate(zip(rows, raws)):
-        row["lines"] = raw
-        row["ocr_by_method"] = slot_debug[index]["ocr_by_method"]
-        row["capture_ok"] = slot_debug[index]["capture_ok"]
-        row["cyan_pixels"] = slot_debug[index]["cyan_pixels"]
-
-    recognized = sum(1 for name in names if name)
-    found = sum(1 for row in rows if row.get("ouid"))
-    needs = sum(1 for row in rows if row.get("status") == "needs_check")
-    captures = shot.get("capture_ok") or []
-    capture_count = sum(1 for ok in captures if ok)
-    if capture_count == 0:
-        message = "게임 화면 캡처 실패 · 진단 ZIP에서 CopyFromScreen 오류를 확인하세요"
-        stage = "screen_capture_failed"
-    elif recognized == 0:
-        message = "화면 캡처 성공 · 닉네임 OCR 결과 0/5 · 진단 이미지 확인 필요"
-        stage = "ocr_returned_no_nicknames"
-    elif found == 0:
-        message = f"닉네임 OCR {recognized}/5 · NEXON API 확인 0명 · 철자/API 검증 단계 확인 필요"
-        stage = "ocr_succeeded_api_validation_failed"
-    else:
-        message = f"닉네임 OCR {recognized}/5 · NEXON API {found}/5명 확인"
-        stage = "success" if found == PARTY_SLOTS else "partial_success"
-    if needs:
-        message += f" · 확인 필요 {needs}명"
-
-    if api_validation_error:
-        message += " · API 오류: " + api_validation_error[:120]
-        stage = "api_validation_error"
-
-    report = {
-        "game": list(game[:4]),
-        "capture": {
-            "ok": True,
-            "message": shot.get("message"),
-            "capture_ok": captures,
-            "rects": shot.get("rects") or rects,
-            "name_rects": shot.get("name_rects") or [],
-            "cyan_pixels": shot.get("cyan_pixels") or [],
-            "errors": shot.get("errors") or [],
-            "debug_dir": str(debug_dir),
-        },
-        "stage": stage,
-        "api_validation_error": api_validation_error,
-        "slots": slot_debug,
-        "rows": [{k: row.get(k) for k in ("slot", "raw", "name", "status", "score", "skip_reason")}
-                 for row in rows],
-    }
-    debug_file = _write_party_debug(debug_dir, paths.log_dir() / "party_ocr_debug.zip", report)
-    return {
-        "ok": found > 0,
-        "supported": True,
-        "rows": rows,
-        "names": [row.get("name") for row in rows if row.get("ouid")],
-        "recognized_names": names,
-        "recognized": recognized,
-        "confirmed": found,
-        "needs_check": needs,
-        "stage": stage,
-        "debug_file": debug_file,
-        "message": message,
-    }
-
-
 # ---------------------------------------------------------------- 10인 팀 스캔
 # 10인 카운트다운 화면(Red Team 윗줄 / Blue Team 아랫줄)은 해상도가 높을수록
 # 화면 대비 창이 작아진다.  고정 비율 슬롯 10개를 찍으면 QHD 이상에서 빗나가므로,
@@ -524,6 +374,11 @@ def _dedupe_x(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def dedupe_x(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """같은 자리에서 두 번 읽힌 줄(전처리 경로)을 하나로 합친 공개 이름."""
+    return _dedupe_x(items)
+
+
 def _team_row(cluster: dict[str, Any], limit: int = PARTY_SLOTS) -> list[dict[str, Any]]:
     items = _dedupe_x(cluster.get("items") or [])[:limit]
     rows: list[dict[str, Any]] = []
@@ -563,76 +418,6 @@ def split_top_bottom(lines: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return {"top": top_rows, "bottom": bottom_rows,
             "count": len(top_rows) + len(bottom_rows),
             "clusters": len(clusters)}
-
-
-def scan_teams(game: tuple[int, int, int, int], known: Iterable[str],
-               client: nexon.NexonClient, *, debug: bool = False) -> dict[str, Any]:
-    """게임 시작 10인 카운트다운 — 중앙 1회 캡처 → 줄 좌표로 상/하단 분리 → API 확인.
-
-    고정 비율 슬롯 대신 넓은 중앙 캡처를 쓰므로 1920×1080·2560×1440 등
-    해상도가 달라져 창이 작아져도 상단 5명 / 하단 5명을 위치로 나눌 수 있다.
-    """
-    from . import overlay
-
-    known_list = [str(n).strip() for n in known if str(n or "").strip()]
-    rect = overlay.countdown_capture_rect(game)
-    debug_dir = None
-    if debug:
-        debug_dir = paths.log_dir() / "team_ocr_debug"
-        try:
-            debug_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            debug_dir = None
-    shot = capture.ocr_region((rect["x"], rect["y"], rect["w"], rect["h"]),
-                             scale=2, timeout=8.0, debug_dir=debug_dir)
-    split = split_top_bottom(shot.get("lines") or [])
-
-    names = [row["name"] for row in (split["top"] + split["bottom"])]
-    validated: list[dict[str, Any]] = []
-    api_error = ""
-    if names:
-        try:
-            validated = validate_names(client, names, known_list, workers=5)
-        except Exception as exc:  # noqa: BLE001 - API 실패가 OCR 원문을 지우지 않게
-            api_error = f"{type(exc).__name__}: {exc}"
-            validated = [{"slot": i, "raw": name, "name": name, "ouid": None,
-                          "status": "needs_check"} for i, name in enumerate(names)]
-    by_index = {i: row for i, row in enumerate(validated)}
-
-    def _team(rows: Sequence[dict[str, Any]], offset: int) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for local, row in enumerate(rows):
-            found = by_index.get(offset + local) or {}
-            out.append({**row, "slot": local,
-                        "name": found.get("name") or row.get("name") or "",
-                        "ouid": found.get("ouid"),
-                        "status": found.get("status") or "needs_check"})
-        return out
-
-    top_rows = _team(split["top"], 0)
-    bottom_rows = _team(split["bottom"], len(split["top"]))
-    confirmed = [r for r in top_rows + bottom_rows if r.get("ouid")]
-    count = len(top_rows) + len(bottom_rows)
-    if count == 0:
-        message = "10인 화면에서 닉네임 줄을 찾지 못했습니다"
-    else:
-        message = f"상단 {len(top_rows)}명 · 하단 {len(bottom_rows)}명 인식"
-        if confirmed:
-            message += f" · API {len(confirmed)}명 확인"
-        if api_error:
-            message += " · API 오류: " + api_error[:100]
-    return {
-        "ok": count > 0,
-        "top": top_rows,
-        "bottom": bottom_rows,
-        "rows": top_rows + bottom_rows,
-        "count": count,
-        "confirmed": len(confirmed),
-        "capture_rect": rect,
-        "ocr_count": int(shot.get("count") or 0),
-        "debug_dir": str(debug_dir or ""),
-        "message": message,
-    }
 
 
 def last_match_teams(client: nexon.NexonClient, my_nick: str) -> dict[str, Any]:

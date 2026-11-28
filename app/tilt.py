@@ -215,7 +215,7 @@ class TiltWatcher:
             if self.notify:
                 try:
                     level = {"danger": "error", "warn": "warning"}.get(str(alert.get("tone")), "info")
-                    self.notify(str(alert.get("title") or "SA AIM LABS"), str(alert.get("message") or ""), level)
+                    self.notify(str(alert.get("title") or "SA LABS"), str(alert.get("message") or ""), level)
                 except Exception:  # noqa: BLE001 - 알림 실패는 감시를 멈추지 않는다
                     pass
         return alert

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract the NVIDIA Drs DB profile sets that ship with SA AIM LABS.
+"""Extract the NVIDIA Drs DB profile sets that ship with SA LABS.
 
 The profile packs the user supplied are self-extracting Windows executables that
 carry a ZIP archive at the end of the file.  Their entries are compressed with

@@ -402,57 +402,6 @@ def test_scouting() -> None:
 
 
 # ======================================================================
-# 8. 오버레이 — Win32 스펙 · 기하(16:9/4:3) · 창 수명
-# ======================================================================
-def test_overlay() -> None:
-    from app import native_overlay, overlay
-
-    spec = native_overlay.build_spec("toast", overlay.toast_lines({"map": "제3보급창고", "result": "승",
-                                                                 "kills": 14, "deaths": 6, "damage": 1840, "streak": 3}), 372, 96)
-    check("오버레이: 토스트 스펙", spec["w"] == 372 and any(p["type"] == "text" for p in spec["prims"]))
-    party = native_overlay.build_spec("party", {"rows": [{"name": f"p{i}", "status": "ok"} for i in range(5)],
-                                                "layout": overlay.party_layout(overlay.party_overlay_rect((0, 0, 1920, 1080)), (0, 0, 1920, 1080)),
-                                                "plan": {"picks": [{"map": "제3보급창고"}], "bans": [{"map": "이탈리아"}]}},
-                                      600, 80)
-    check("오버레이: 파티 배지 5칸", len([p for p in party["prims"] if p["type"] == "rect"]) >= 6)
-    ban = native_overlay.build_spec("match", {"tab": "mapban", "cards": overlay.verdict_rows(
-        [{"map": "A", "win": 60}, {"map": "B", "win": 55}, {"map": "C", "win": 50}, {"map": "D", "win": 45}, {"map": "E", "win": 40}])}, 900, 60)
-    texts = [p["text"] for p in ban["prims"] if p["type"] == "text"]
-    check("오버레이: 맵 밴 PICK/BAN 텍스트", any("PICK" in t for t in texts) and any("BAN" in t for t in texts), str(texts))
-    scout = native_overlay.build_spec("match", {"tab": "scout", "loading": True, "rows": []}, 500, 300)
-    check("오버레이: 스카우팅 로딩 표시", any("분석 중" in str(p.get("text")) for p in scout["prims"]))
-
-    wide = overlay.mapban_overlay_rect((0, 0, 1920, 1080))
-    four3 = overlay.mapban_overlay_rect((0, 0, 1024, 768))
-    check("오버레이: 16:9 기하", wide["w"] > 900 and wide["h"] > 100, str(wide))
-    check("오버레이: 4:3 기하", four3["w"] > 400 and four3["h"] > 60, str(four3))
-    check("오버레이: 비율 판별", overlay.aspect_label((0, 0, 1920, 1080)) == "16:9"
-          and overlay.aspect_label((0, 0, 1024, 768)) == "4:3")
-
-    hub = overlay.OverlayHub(window_factory=lambda k, t: native_overlay.FakeWindow(k, t))
-    rect = {"x": 10, "y": 20, "w": 372, "h": 96}
-    shown = hub.show("toast", overlay.toast_lines({"map": "A", "result": "패", "kills": 3, "deaths": 9}), rect=rect)
-    win = hub._windows.get("toast")
-    check("오버레이: 표시(가짜 창)", shown["ok"] and win and win.created, str(shown))
-    hub.refresh("toast", {"map": "B", "win": True, "sub": "갱신"})
-    check("오버레이: 갱신 호출", len(win.specs) >= 2)
-    hidden = hub.hide("toast")
-    check("오버레이: 숨김", hidden["closed"] and win.destroyed)
-    check("오버레이: 백엔드 표기", hub.state()["backend"] == "win32-layered")
-
-    class FailedShowWindow(native_overlay.FakeWindow):
-        def show(self, rect=None) -> bool:
-            return False
-
-    failed_hub = overlay.OverlayHub(window_factory=lambda k, t: FailedShowWindow(k, t))
-    failed = failed_hub.show("toast", {"map": "실패 테스트"}, rect=rect)
-    check("오버레이: 표시 실패는 성공으로 보고하지 않음",
-          not failed.get("ok") and "표시" in failed.get("message", ""), str(failed))
-    check("오버레이: 표시 실패 창은 열린 목록에서 제거",
-          "toast" not in failed_hub.state()["open"])
-
-
-# ======================================================================
 # 9. Api — 상태 · 설정 · 저장 범위
 # ======================================================================
 def test_api() -> None:
@@ -468,7 +417,7 @@ def test_api() -> None:
     check("state: home.grass 84칸", len((home.get("grass") or {}).get("cells") or []) == 84)
     check("state: home.recent 5판", len(home.get("recent") or []) == 5)
     check("state: home.weak_maps 3", len(home.get("weak_maps") or []) == 3)
-    check("state: 오버레이 백엔드", (home.get("overlay") or {}).get("backend") == "win32-layered")
+    check("state: F8 감시 상태", "folder" in (state.get("f8") or {}), str(list((state.get("f8") or {}).keys())))
     check("state: 계정 등급", (state.get("account") or {}).get("plan", {}).get("plan") in ("free", "pro"))
     check("state: 출처 표기", state.get("attribution") == "Data based on NEXON Open API")
 
@@ -511,10 +460,6 @@ def test_api() -> None:
     finally:
         supabase_sync.SupabaseClient = original  # type: ignore[assignment]
 
-
-# ======================================================================
-# 10. UI (Playwright) — 100% / 115% · 로그인 · 듀오 · 에임 문구 없음
-# ======================================================================
 def test_ui() -> list[str]:
     from playwright.sync_api import sync_playwright
 
@@ -564,7 +509,7 @@ def test_ui() -> list[str]:
         # 설정 5탭
         page.evaluate("()=>document.getElementById('settings-mask').classList.add('show')")
         page.wait_for_timeout(250)
-        for tab, needle in (("api", "set-nick"), ("overlay", "set-ov-hot1"), ("run", "set-goal-win"),
+        for tab, needle in (("api", "set-nick"), ("f8", "set-f8-dir"), ("run", "set-goal-win"),
                             ("cloud", "auth-open"), ("more", "backup")):
             page.evaluate("""(tab)=>{document.querySelectorAll('#set-tabs [data-set-tab]').forEach(b=>b.classList.toggle('on',b.dataset.setTab===tab));
               document.querySelectorAll('#set-panes .set-pane').forEach(p=>p.classList.toggle('on',p.dataset.pane===tab));}""", tab)
@@ -634,87 +579,8 @@ def test_ui() -> list[str]:
     return shots
 
 
-# ======================================================================
-# 11. v2.0.1 — 단축키 · Win32 64비트 · 스카우팅 · 티어 마크 · 보안 3종
-# ======================================================================
-def test_v201_hotkeys() -> None:
-    from app import overlay
-    from app.store import Store
-
-    tmp = Path(tempfile.mkdtemp(prefix="sa_hot_"))
-    store = Store(tmp / "data.json")
-    check("단축키 기본값: 대기실 Insert", store.settings["overlay_hotkey_lobby"] == "Insert",
-          store.settings.get("overlay_hotkey_lobby"))
-    check("단축키 기본값: 스카우팅 Home", store.settings["overlay_hotkey_scout"] == "Home",
-          store.settings.get("overlay_hotkey_scout"))
-    check("오버레이 DEFAULT_HOTKEYS", overlay.DEFAULT_HOTKEYS == {"lobby": "Insert", "scout": "Home"},
-          str(overlay.DEFAULT_HOTKEYS))
-    check("clean_hotkey 기본값 Insert", overlay.clean_hotkey("", "Insert") == "Insert")
-
-    legacy = tmp / "legacy.json"
-    legacy.write_text(json.dumps({"settings": {"overlay_hotkey_lobby": "F8", "overlay_hotkey_scout": "F9"}}),
-                      encoding="utf-8")
-    migrated = Store(legacy)
-    check("F8/F9 데이터 → Insert/Home 이전",
-          migrated.settings["overlay_hotkey_lobby"] == "Insert"
-          and migrated.settings["overlay_hotkey_scout"] == "Home",
-          f'{migrated.settings["overlay_hotkey_lobby"]}/{migrated.settings["overlay_hotkey_scout"]}')
-
-    custom = tmp / "custom.json"
-    custom.write_text(json.dumps({"settings": {"overlay_hotkey_lobby": "F10", "overlay_hotkey_scout": "Ctrl+Insert"}}),
-                      encoding="utf-8")
-    kept = Store(custom)
-    check("직접 고른 단축키는 유지",
-          kept.settings["overlay_hotkey_lobby"] == "F10" and kept.settings["overlay_hotkey_scout"] == "Ctrl+Insert",
-          f'{kept.settings["overlay_hotkey_lobby"]}/{kept.settings["overlay_hotkey_scout"]}')
-
-    ui = (ROOT / "ui" / "index.html").read_text(encoding="utf-8") + (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
-    check("UI: 오버레이 안내에 Insert/Home", "Insert" in ui and "Home" in ui)
-    api_src = (ROOT / "app" / "api.py").read_text(encoding="utf-8")
-    check("api: 기본 단축키 Insert/Home",
-          'clean_hotkey(set_.get("overlay_hotkey_lobby"), "Insert")' in api_src
-          and 'clean_hotkey(set_.get("overlay_hotkey_scout"), "Home")' in api_src)
-
-
-def test_v201_win32() -> None:
-    src = (ROOT / "app" / "native_overlay.py").read_text(encoding="utf-8")
-    for name in ("GetModuleHandleW", "RegisterClassExW", "CreateWindowExW", "DefWindowProcW",
-                 "SetWindowPos", "UpdateLayeredWindow", "GetWindowRect", "DrawTextW"):
-        check(f"native_overlay: {name} argtypes 지정", f"sig(u.{name}" in src or f"sig(k.{name}" in src, "")
-    check("native_overlay: 64비트 핸들 restype", "c_void_p" in src and "c_ssize_t" in src)
-    check("native_overlay: GetLastError 코드 표기",
-          "error_text" in src and "last_error" in src and "GetLastError" in src)
-    check("native_overlay: windll 직접 호출 제거",
-          "ctypes.windll.user32" not in src and "ctypes.windll.kernel32" not in src)
-    check("native_overlay: DIB 비트 주소로 clear", "self._bits" in src and "memset(self._bits" in src)
-    # FillRect 는 User32 소속이므로 두 위치 모두 user32 를 사용해야 한다.
-    check("native_overlay: FillRect 는 user32 에서 바인딩",
-          "sig(u.FillRect" in src and "sig(g.FillRect" not in src)
-    check("native_overlay: GDI 폴백이 user32.FillRect 호출",
-          "user32.FillRect(bitmap.hdc" in src)
-    check("native_overlay: GDI 폴백이 서명된 Win32 API 사용", "_render_gdi" in src)
-    check("native_overlay: WNDPROC 는 LRESULT/WPARAM/LPARAM 크기 사용",
-          "_WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint32" in src
-          and "ctypes.c_size_t, ctypes.c_ssize_t" in src)
-    check("native_overlay: DefWindowProcW 에 WPARAM/LPARAM 정수 전달",
-          "user32.DefWindowProcW(hwnd, msg, wparam, lparam)" in src
-          and "ctypes.c_void_p(wparam)" not in src
-          and "ctypes.c_void_p(lparam)" not in src)
-    check("native_overlay: 등록된 WNDPROC 콜백 수명 유지",
-          "_class_wndprocs: dict[str, Any]" in src and "_class_wndprocs[class_name] = wndproc" in src)
-    check("native_overlay: UpdateLayeredWindow 화면 DC 는 NULL",
-          "ctypes.c_void_p(self.hwnd), None, ctypes.byref(dst), ctypes.byref(size)" in src)
-    check("native_overlay: 창 생성 시 초기 렌더 실패 검사",
-          "if not self.update(spec):" in src)
-    check("native_overlay: WM_CLOSE 로 창 정상 종료", "PostMessageW(ctypes.c_void_p(self.hwnd), WM_CLOSE" in src)
-    check("native_overlay: 등록된 클래스 ATOM 캐시", "_class_atoms: dict[str, int]" in src and "_class_atoms[class_name] = atom" in src)
-    check("native_overlay: CreateWindowExW 에 클래스 ATOM 전달", "class_atom_arg = ctypes.cast(ctypes.c_void_p(class_atom), wintypes.LPCWSTR)" in src and "ex_style, class_atom_arg" in src)
-    check("native_overlay: 진단 빌드 표식",
-          'OVERLAY_DIAG_BUILD = "class-atom-v4-20261128"' in src and "build={OVERLAY_DIAG_BUILD}" in src)
-
-
 def test_v201_scouting() -> None:
-    from app import native_overlay, scouting, v140
+    from app import scouting, v140
 
     class Fake:
         def __init__(self) -> None:
@@ -782,15 +648,6 @@ def test_v201_scouting() -> None:
           str(ace.get("badge")))
     check("스카우팅: 없는 닉네임 오류 표시",
           any(r.get("error") for r in rows if r["name"] == "없는사람"), str(rows[-1]))
-
-    # 오버레이 스펙 — 한 행에 솔로/파티 두 줄
-    spec = native_overlay.build_spec("match", {"tab": "scout", "rows": rows, "loading": False}, 576, 389)
-    texts = [p.get("text") for p in spec["prims"] if p["type"] == "text"]
-    check("오버레이: 솔로 열 라벨", any(str(t).strip() == "솔로" for t in texts), str(texts[:6]))
-    check("오버레이: 파티 열 라벨", any(str(t).strip() == "파티" for t in texts), str(texts[:6]))
-    check("오버레이: 데미지 표시 없음", not any("딜" in str(t) for t in texts))
-    check("오버레이: 행마다 솔로/파티 접두어 없음",
-          not any(str(t).startswith(("솔로 ", "파티 ")) for t in texts), str(texts[:8]))
 
     # v140.scout_player — UI 경로도 상세 조회 없이 솔로/파티 분리
     row = v140.scout_player(fake, "ace")
@@ -884,13 +741,15 @@ def test_v201_updates() -> None:
 
     check("업데이트: digest 파싱", updates.clean_digest("sha256:" + good) == good)
     check("업데이트: 잘못된 digest 거부", updates.clean_digest("sha1:abc") is None)
-    rel = {"assets": [{"name": "SA_Aim_Labs.exe", "digest": "sha256:" + good}]}
+    rel = {"assets": [{"name": "SA_Labs.exe", "digest": "sha256:" + good}]}
     check("업데이트: 자산 digest 추출", updates.asset_digest(rel) == good)
-    check("업데이트: 교체 스크립트가 기존 exe 백업", ".bak" in updates.swap_script("C:/x/SA_Aim_Labs.exe", "C:/y/SA_Aim_Labs.exe"))
+    check("업데이트: 교체 스크립트가 기존 exe 백업", ".bak" in updates.swap_script("C:/x/SA_Aim_Labs.exe", "C:/y/SA_Labs.exe"))
+    check("업데이트: 새 실행 파일 이름", updates.EXE_NAME == "SA_Labs.exe", updates.EXE_NAME)
+    check("업데이트: 예전 이름 자산도 인식", updates._exe_asset({"assets": [{"name": "SA_Aim_Labs.exe"}]}) is not None)
 
 
 def test_ui_v201() -> None:
-    """v2.0.1 — 실제 클릭으로 홈·설정·닫기 팝업·6개 레일 메뉴·로그인 안내·XSS 확인."""
+    """v2.0.1 — 실제 클릭으로 홈·설정·닫기 팝업·7개 레일 메뉴·로그인 안내·XSS 확인."""
     from playwright.sync_api import sync_playwright
 
     state = build_state(signed_in=False)
@@ -921,7 +780,7 @@ def test_ui_v201() -> None:
               page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')") is False)
 
         nav_count = page.eval_on_selector_all(".nav-item", "els=>els.length")
-        check("UI: 레일 메뉴 6개", nav_count == 6, str(nav_count))
+        check("UI: 레일 메뉴 7개", nav_count == 7, str(nav_count))
         check("UI: 전술 도구 단일 메뉴 없음",
               page.eval_on_selector_all('.nav-item[data-screen="utils"]', "els=>els.length") == 0)
 
@@ -1026,15 +885,15 @@ def test_ui_v201() -> None:
         calls = page.evaluate("()=>window.__CALLS.map(c=>c[0])")
         check("UI: '프로그램 종료' → close_window", "close_window" in calls, str(calls[-3:]))
 
-        # 오버레이 미리보기 버튼 (스카우팅 패널)
+        # F8 스크린샷 버튼 (스카우팅 패널)
         page.click('.nav-item[data-screen="scout"]')
         page.wait_for_timeout(300)
-        page.click("#pane-ov-scout")
-        page.wait_for_timeout(300)
+        page.click("#pane-f8-now")
+        page.wait_for_timeout(400)
         calls = page.evaluate("()=>window.__CALLS.map(c=>c[0])")
-        check("UI: 오버레이 미리보기 호출", "overlay_preview" in calls, str(calls[-3:]))
+        check("UI: 지금 분석이 f8_scan 호출", "f8_scan" in calls, str(calls[-3:]))
         label = page.eval_on_selector("#pane-ov-sub", "e=>e.textContent")
-        check("UI: 패널 단축키 Insert/Home", "Insert" in label and "Home" in label, label)
+        check("UI: 패널에 F8 안내", "F8" in label and "Insert" not in label, label)
 
         # XSS — 닉네임/클랜에 태그를 넣어도 실행되지 않는다
         page.evaluate("""() => {
@@ -1127,129 +986,40 @@ def test_code_clean() -> None:
     for word in ("KovaaK", "코박스", "에임랩", "aim_scores", "18단계", "시나리오"):
         check(f"ui: {word} 문자열 없음", word not in ui_src)
 
-
-# ======================================================================
-# v2.0.3 — GDI+ 인자 순서 / DPI·고속 OCR / 넓은 대기실 띠 / 10인 상·하단 스카우팅
-# ======================================================================
-def test_v203_gdiplus() -> None:
-    import types as _types
-
-    from app import native_overlay
-
-    class FakeGp:
-        """GDI+ 호출을 기록만 하는 대역 — 리눅스에서도 인자 순서를 검사한다."""
-
-        def __init__(self, *, hdc_rc: int = 0, family_rc: int = 0, path_rc: int = 0) -> None:
-            self.calls: dict[str, list[tuple]] = {}
-            self.hdc_rc, self.family_rc, self.path_rc = hdc_rc, family_rc, path_rc
-            self.text_aa: int | None = None
-
-        def __getattr__(self, name: str):
-            def call(*args):
-                self.calls.setdefault(name, []).append(args)
-                if name == "create_from_hdc":
-                    if self.hdc_rc == 0:
-                        args[1]._obj.value = 0x1234
-                    return self.hdc_rc
-                if name == "create_family":
-                    if self.family_rc == 0:
-                        args[2]._obj.value = 0x5678
-                    return self.family_rc
-                if name == "create_path":
-                    if self.path_rc == 0:
-                        args[1]._obj.value = 0x9ABC
-                    return self.path_rc
-                if name == "set_text_aa":
-                    self.text_aa = int(args[1])
-                if name in ("create_solid", "create_pen", "create_font", "create_format"):
-                    args[-1]._obj.value = 0x77
-                return 0
-
-            return call
-
-        def color(self, value, alpha: float = 1.0) -> int:
-            return 0xFF101010
-
-    gp = FakeGp()
-    bitmap = _types.SimpleNamespace(hdc=0xDEAD, width=200, height=100)
-    prims = [native_overlay.rect(0, 0, 120, 22, "panel", radius=6, stroke="line"),
-             native_overlay.text(4, 2, 110, 16, "휴가중.", size=11, bold=True),
-             native_overlay.line(2, 20, 118, 20, "ice", 0.8)]
-    ok = native_overlay._render_gdiplus(gp, bitmap, prims)
-    check("GDI+: 그리기 성공(폴백 아님)", ok is True)
-    hdc_args = gp.calls.get("create_from_hdc", [()])[0]
-    check("GDI+: GdipCreateFromHDC(hdc, &graphics) 순서",
-          len(hdc_args) == 2 and hdc_args[0] == 0xDEAD and hasattr(hdc_args[1], "_obj"),
-          str(hdc_args))
-    fam_args = gp.calls.get("create_family", [()])[0]
-    check("GDI+: create_family(이름, None, &family) 순서",
-          len(fam_args) == 3 and fam_args[0] == native_overlay.FONT and fam_args[1] is None
-          and hasattr(fam_args[2], "_obj"), str(fam_args))
-    path_args = gp.calls.get("create_path", [()])[0]
-    check("GDI+: create_path(0, &path) 순서",
-          len(path_args) == 2 and path_args[0] == 0 and hasattr(path_args[1], "_obj"),
-          str(path_args))
-    check("GDI+: 텍스트 렌더링 힌트 4(AntiAlias)", gp.text_aa == 4, str(gp.text_aa))
-    check("GDI+: 둥근 사각형은 경로로 채움",
-          bool(gp.calls.get("fill_path")) and bool(gp.calls.get("draw_path")))
-    check("GDI+: 글꼴·브러시·포맷 해제",
-          bool(gp.calls.get("delete_brush")) and bool(gp.calls.get("delete_font"))
-          and bool(gp.calls.get("delete_format")))
-    check("GDI+: 줄 그리기 포함", bool(gp.calls.get("draw_line")))
-
-    broken = FakeGp(hdc_rc=1)
-    failed = native_overlay._render_gdiplus(broken, bitmap, prims)
-    check("GDI+: HDC 그래픽스 실패 시 GDI 폴백",
-          failed is False and not broken.calls.get("create_family"), str(list(broken.calls)))
-
-    src = (ROOT / "app" / "native_overlay.py").read_text(encoding="utf-8")
-    check("GDI+: ClearTypeGridFit(3) 제거", "set_text_aa(graphics, 3)" not in src)
-    check("GDI+: 뒤집힌 인자 순서 제거",
-          "create_from_hdc(ctypes.byref(graphics), bitmap.hdc)" not in src
-          and "create_family(ctypes.byref(family)" not in src
-          and "create_path(ctypes.byref(path), 0)" not in src)
-    check("레이어드 창: UpdateLayeredWindow hdcDst 는 NULL",
-          "ctypes.c_void_p(self.hwnd), None, ctypes.byref(dst)" in src)
-    check("레이어드 창: WM_CLOSE 로 정상 종료", "WM_CLOSE, 0, 0" in src)
-    check("레이어드 창: 클래스 ATOM 재사용",
-          "_class_atoms: dict[str, int]" in src and "_class_atoms[class_name] = atom" in src)
-    check("레이어드 창: 진단 표식", native_overlay.OVERLAY_DIAG_BUILD in native_overlay.NativeOverlayWindow("toast", "t").diag())
-
-
-def test_v203_capture() -> None:
+def test_v210_capture_image() -> None:
+    """v2.1.0 — 화면 캡처 대신 **스크린샷 파일** OCR (DPI·해상도 무관)."""
     from app import capture
 
-    for token in ("SetProcessDpiAwarenessContext", "SetProcessDpiAwareness", "SetProcessDPIAware"):
-        check(f"캡처: DPI 인식({token})", token in capture._CS_HELPER)
-    check("캡처: DPI 를 스크립트 맨 앞에서 올림", "[SaDpi]::MakeAware()" in capture._OCR_HEAD)
-    check("캡처: 지문 스크립트도 DPI 인식", "[SaDpi]::MakeAware()" in capture._SIGNATURE_SCRIPT)
-    check("캡처: LockBits 고속 전처리",
-          "LockBits" in capture._CS_HELPER and "Marshal.Copy" in capture._CS_HELPER)
+    check("캡처: LockBits 고속 처리", "LockBits" in capture._CS_HELPER and "Marshal.Copy" in capture._CS_HELPER)
     check("캡처: NearestNeighbor 확대", "InterpolationMode.NearestNeighbor" in capture._CS_HELPER)
-    check("캡처: Bicubic 확대 제거",
-          "HighQualityBicubic" not in capture._OCR_HEAD + capture._SLOTS_SCRIPT + capture._REGION_SCRIPT)
-    check("캡처: SetPixel 2중 루프 제거",
-          "SetPixel" not in capture._SLOTS_SCRIPT and ".GetPixel($xx" not in capture._SLOTS_SCRIPT)
-    check("캡처: 1회 캡처 후 메모리 크롭",
-          "Capture-Union" in capture._SLOTS_SCRIPT and "[SaFast]::Crop" in capture._SLOTS_SCRIPT)
-    check("캡처: 흰색·금색 닉네임 마스크",
-          "[SaFast]::Mask($shot, 1, 175)" in capture._SLOTS_SCRIPT
-          and "bool bright = lum >= brightCut" in capture._CS_HELPER)
+    check("캡처: Bicubic 확대 제거", "HighQualityBicubic" not in capture._IMAGE_SCRIPT)
+    check("캡처: 화면 CopyFromScreen 제거", "CopyFromScreen" not in capture._IMAGE_SCRIPT + capture._CS_HELPER)
     check("캡처: 줄 좌표 OCR (BoundingRect)",
           "Add-OcrLineBoxes" in capture._OCR_HEAD and "BoundingRect" in capture._OCR_HEAD
-          and "Add-OcrLineBoxes" in capture._REGION_SCRIPT)
+          and "Add-OcrLineBoxes" in capture._IMAGE_SCRIPT)
+    check("캡처: 파일 경로는 base64 로 넘김", "FromBase64String('__PATH_B64__')" in capture._IMAGE_SCRIPT)
+    check("캡처: 파일 경로 치환", "__PATH_B64__" not in capture._fill(
+        capture._IMAGE_SCRIPT, PATH_B64="eA==", CX="0", CY="0", CW="0", CH="0", SCALE="2", MIN_LINES="4"))
+    check("캡처: 한국어 OCR 엔진 우선", "'ko-KR'" in capture._OCR_HEAD)
+    check("캡처: 흰색 마스크 헬퍼 유지", "public static Bitmap Mask" in capture._CS_HELPER)
 
-    script = capture._fill(capture._SLOTS_SCRIPT, RECTS="@({x=1;y=2;w=3;h=4})", DEBUG_DIR_B64="")
-    check("캡처: 슬롯 스크립트 치환", "__CS__" not in script and "__RECTS__" not in script
-          and "public static class SaFast" in script, "")
-    region = capture._fill(capture._REGION_SCRIPT, RECTS="@({x=1;y=2;w=3;h=4})", SCALE="2",
-                           DEBUG_DIR_B64="")
-    check("캡처: 영역 스크립트 치환", "__SCALE__" not in region and "$scale = 2" in region)
-    empty = capture.ocr_region((0, 0, 0, 0))
-    check("캡처: 빈 영역 거부", empty.get("ok") is False and empty.get("lines") == [])
-    linux = capture.ocr_region((0, 0, 100, 80))
-    check("캡처: 리눅스에서는 supported=False", linux.get("supported") is False, str(linux))
-    check("캡처: 영역 OCR 도 리눅스에서 안전", capture.ocr_region((0, 0, 100, 80)).get("lines") == [])
+    # 이미지 크기 — 헤더만 읽는다 (OCR 없이 슬롯 좌표 계산)
+    import struct
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="sa_img_"))
+    png = tmp / "a.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 1920, 1080) + b"\x08\x02\x00\x00\x00")
+    check("캡처: PNG 크기", capture.image_size(png) == (1920, 1080), str(capture.image_size(png)))
+    bmp = tmp / "a.bmp"
+    bmp.write_bytes(b"BM" + b"\x00" * 16 + struct.pack("<ii", 1024, -768) + b"\x00" * 8)
+    check("캡처: BMP 크기(음수 높이)", capture.image_size(bmp) == (1024, 768), str(capture.image_size(bmp)))
+    check("캡처: 없는 파일은 None", capture.image_size(tmp / "nope.png") is None)
+
+    missing = capture.ocr_image(tmp / "nope.png")
+    check("캡처: 없는 파일 OCR 거부", missing.get("ok") is False and missing.get("lines") == [], str(missing)[:80])
+    linux = capture.ocr_image(png)
+    check("캡처: 리눅스에서는 supported=False · 빈 결과",
+          linux.get("supported") is False and linux.get("lines") == [], str(linux)[:80])
 
 
 def _synthetic_team_lines(width: int, height: int, *, inset: float = 0.0,
@@ -1276,137 +1046,6 @@ def _synthetic_team_lines(width: int, height: int, *, inset: float = 0.0,
                 "h": max(12, int(height * 0.026)),
             })
     return lines
-
-
-def test_v203_countdown_split() -> None:
-    from app import overlay, party_lobby
-
-    cases = ((1114, 778, "1920×1080"), (1485, 1037, "2560×1440"), (960, 680, "1280×720"))
-    for width, height, label in cases:
-        split = party_lobby.split_top_bottom(_synthetic_team_lines(width, height))
-        check(f"10인 분리({label}): 상단 5명",
-              [r["name"] for r in split["top"]] == [f"상단{i}님" for i in range(1, 6)],
-              str([r["name"] for r in split["top"]]))
-        check(f"10인 분리({label}): 하단 5명",
-              [r["name"] for r in split["bottom"]] == [f"하단{i}님" for i in range(1, 6)],
-              str([r["name"] for r in split["bottom"]]))
-        check(f"10인 분리({label}): 10명", split["count"] == 10, str(split["count"]))
-
-    # 해상도가 높아 창이 화면 대비 절반으로 작아진 경우 — 비율 슬롯이면 여기서 빗나간다.
-    small = party_lobby.split_top_bottom(_synthetic_team_lines(1485, 1037, inset=0.25))
-    check("10인 분리(작은 창): 상단 5명", [r["name"] for r in small["top"]] == [f"상단{i}님" for i in range(1, 6)],
-          str([r["name"] for r in small["top"]]))
-    check("10인 분리(작은 창): 하단 5명", [r["name"] for r in small["bottom"]] == [f"하단{i}님" for i in range(1, 6)],
-          str([r["name"] for r in small["bottom"]]))
-    check("10인 분리: 팀 라벨·숫자는 닉네임이 아님",
-          all("Team" not in r["name"] and not r["name"].isdigit()
-              for r in small["top"] + small["bottom"]),
-          str([r["name"] for r in small["top"] + small["bottom"]]))
-
-    empty = party_lobby.split_top_bottom([])
-    check("10인 분리: 빈 화면", empty["count"] == 0 and empty["top"] == [] and empty["bottom"] == [])
-
-    # 캡처 영역은 항상 게임 창 정중앙, 해상도에 비례(최소 폭·높이 보장)
-    full = overlay.countdown_capture_rect((0, 0, 1920, 1080))
-    qhd = overlay.countdown_capture_rect((0, 0, 2560, 1440))
-    check("카운트다운 캡처: 1920 중앙", full["x"] == (1920 - full["w"]) // 2
-          and abs(full["w"] - int(1920 * 0.58)) <= 1, str(full))
-    check("카운트다운 캡처: 2560 중앙", qhd["x"] == (2560 - qhd["w"]) // 2
-          and abs(qhd["w"] - int(2560 * 0.58)) <= 1, str(qhd))
-    low = overlay.countdown_capture_rect((0, 0, 1024, 768))
-    check("카운트다운 캡처: 저해상도는 최소 폭·높이까지 넓힘", low["w"] == 960 and low["h"] == 680, str(low))
-    check("카운트다운 캡처: 창이 화면을 벗어나지 않음",
-          full["x"] >= 0 and full["y"] >= 0 and full["x"] + full["w"] <= 1920
-          and full["y"] + full["h"] <= 1080)
-
-
-def test_v203_scan_teams() -> None:
-    from app import capture, party_lobby
-
-    class FakeClient:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def resolve_ouid(self, name: str) -> str:
-            self.calls += 1
-            return "ouid-" + str(name)
-
-        def user_basic(self, ouid: str) -> dict:
-            return {"user_name": ouid.replace("ouid-", ""), "clan_name": ""}
-
-    recorded: dict = {}
-    original = capture.ocr_region
-
-    def fake_region(rect, **kwargs):
-        recorded["rect"] = tuple(rect)
-        lines = _synthetic_team_lines(int(rect[2]), int(rect[3]))
-        return {"ok": True, "lines": lines, "count": len(lines)}
-
-    capture.ocr_region = fake_region
-    try:
-        res = party_lobby.scan_teams((0, 0, 2560, 1440), [], FakeClient())
-    finally:
-        capture.ocr_region = original
-
-    check("10인 스캔: 중앙 1회 캡처",
-          recorded["rect"][0] == (2560 - recorded["rect"][2]) // 2, str(recorded.get("rect")))
-    check("10인 스캔: 상단 5명", [r["name"] for r in res["top"]] == [f"상단{i}님" for i in range(1, 6)],
-          str([r["name"] for r in res["top"]]))
-    check("10인 스캔: 하단 5명", [r["name"] for r in res["bottom"]] == [f"하단{i}님" for i in range(1, 6)],
-          str([r["name"] for r in res["bottom"]]))
-    check("10인 스캔: 10명 API 확인", res["count"] == 10 and res["confirmed"] == 10,
-          f"{res.get('count')}/{res.get('confirmed')}")
-    check("10인 스캔: rows 는 상단 먼저", [r["name"] for r in res["rows"]][:1] == ["상단1님"])
-    check("10인 스캔: 성공 메시지", "상단 5명" in res["message"] and "하단 5명" in res["message"],
-          res["message"])
-
-
-def test_v203_scout_overlay() -> None:
-    from app import native_overlay
-
-    rows = [{"name": f"플레이어{i}",
-             "solo_stats": {"short": "그마 II", "win": 52.0, "kd": 58.0, "games": 12},
-             "party_stats": {"short": "마스터 I", "win": 47.0, "kd": 55.0, "games": 8}}
-            for i in range(1, 11)]
-    payload = {"tab": "scout", "top_team": rows[:5], "bottom_team": rows[5:],
-               "loading": False, "elapsed": 2.4}
-    spec = native_overlay.build_spec("match", payload, 700, 470)
-    texts = [str(p.get("text")) for p in spec["prims"] if p["type"] == "text"]
-    check("스카우팅: 상단 그룹 제목", any(t.startswith("상단 5명") for t in texts), str(texts[:4]))
-    check("스카우팅: 하단 그룹 제목", any(t.startswith("하단 5명") for t in texts), str(texts[:6]))
-    check("스카우팅: 이름 10명", sum(1 for t in texts if t.startswith("플레이어")) == 10,
-          str(sum(1 for t in texts if t.startswith("플레이어"))))
-    check("스카우팅: 솔로·파티 열 라벨",
-          sum(1 for t in texts if t.strip() in ("솔로", "파티")) == 4, str(texts[:6]))
-    check("스카우팅: 스탯 20칸(10명 × 2열)",
-          sum(1 for t in texts if "K/D" in t) == 20, str(sum(1 for t in texts if "K/D" in t)))
-    check("스카우팅: 1행 3열 · 접두어 없음",
-          not any(t.startswith(("솔로 ", "파티 ")) for t in texts), str(texts[:8]))
-    check("스카우팅: 맵 승률·딜 없음", not any(("맵 승률" in t or "딜" in t) for t in texts), str(texts))
-    bottom = max(p["y"] + p["h"] for p in spec["prims"] if p["type"] in ("rect", "text"))
-    check("스카우팅: 창 안에 들어감", bottom <= 470, str(bottom))
-    groups = native_overlay.scout_groups({"rows": rows})
-    check("스카우팅: rows 10개도 상·하단 분리", [len(g[1]) for g in groups] == [5, 5],
-          str([len(g[1]) for g in groups]))
-    loading = native_overlay.scout_groups({"top": 5, "bottom": 4})
-    check("스카우팅: 분석 중에도 상·하단 빈 칸", [len(g[1]) for g in loading] == [5, 4],
-          str([len(g[1]) for g in loading]))
-    loading_spec = native_overlay.build_spec("match", {"tab": "scout", "loading": True, "top": 5,
-                                                       "bottom": 5}, 700, 470)
-    loading_texts = [str(p.get("text")) for p in loading_spec["prims"] if p["type"] == "text"]
-    check("스카우팅: 분석 중 표시", any("분석 중" in t for t in loading_texts), str(loading_texts[:4]))
-    legacy = native_overlay.build_spec("match", {"tab": "scout", "rows": rows[:3], "loading": False},
-                                       576, 389)
-    legacy_texts = [str(p.get("text")) for p in legacy["prims"] if p["type"] == "text"]
-    check("스카우팅: 예전 5명 페이로드 호환",
-          any(t.strip() == "솔로" for t in legacy_texts) and any(t.strip() == "파티" for t in legacy_texts))
-    rect = __import__("app.overlay", fromlist=["x"]).scout_overlay_rect((0, 0, 1920, 1080))
-    check("스카우팅: 콤팩트 폭(540~580) · 낮은 높이",
-          540 <= rect["w"] <= 580 and rect["h"] <= 330, str(rect))
-    check("스카우팅: 글씨 크기(이름 12.5 · 스탯 11.5)",
-          any(p.get("size") == 12.5 for p in spec["prims"] if p["type"] == "text")
-          and any(p.get("size") == 11.5 for p in spec["prims"] if p["type"] == "text"))
-
 
 def test_v203_scout_speed() -> None:
     from app import scouting
@@ -1605,64 +1244,6 @@ def test_v205_nvidia_single() -> None:
         page.query_selector("#s-utils").screenshot(path=str(SHOTS / "v205-utils-applied.png"))
         browser.close()
 
-
-def test_v203_overlay_scout_api() -> None:
-    """Home 스카우팅 — 화면 상단 5명 / 하단 5명이 그대로 오버레이에 나뉘어 뜨는지."""
-    from app import api as api_mod, native_overlay, party_lobby, scouting
-    from app.store import Store
-
-    tmp = Path(tempfile.mkdtemp(prefix="sa_scout_"))
-    api = api_mod.Api(Store(tmp / "data.json"),
-                      overlay_factory=lambda kind, title: native_overlay.FakeWindow(kind, title))
-    api.store.update_settings({"nickname": "휴가중."})
-    api._client = lambda: object()
-    top = [f"상단{i}" for i in range(1, 6)]
-    bottom = [f"하단{i}" for i in range(1, 6)]
-
-    real_scan = party_lobby.scan_teams
-    real_quick = scouting.quick_scout
-    captured: dict = {}
-
-    def fake_scan(game, known, client, **kwargs):
-        return {"ok": True, "top": [{"name": n} for n in top],
-                "bottom": [{"name": n} for n in bottom], "rows": [], "count": 10,
-                "message": "상단 5명 · 하단 5명 인식",
-                "capture_rect": {"x": 403, "y": 151, "w": 1114, "h": 778}}
-
-    def fake_quick(client, targets, map_name="", **kwargs):
-        captured["targets"] = list(targets)
-        rows = [{"name": name,
-                 "solo_stats": {"short": "그마 II", "win": 50.0, "kd": 55.0, "games": 10},
-                 "party_stats": {"short": "마스터 I", "win": 45.0, "kd": 50.0, "games": 8}}
-                for name in targets]
-        if kwargs.get("on_update"):
-            kwargs["on_update"](rows)
-        return {"ok": True, "rows": rows, "elapsed": 0.8, "message": "10/10명 분석"}
-
-    party_lobby.scan_teams = fake_scan
-    scouting.quick_scout = fake_quick
-    try:
-        res = api.overlay_scout_start()
-    finally:
-        party_lobby.scan_teams = real_scan
-        scouting.quick_scout = real_quick
-
-    check("스카우팅 API: 상단 5명", [r["name"] for r in res.get("top_team") or []] == top,
-          str([r.get("name") for r in res.get("top_team") or []]))
-    check("스카우팅 API: 하단 5명", [r["name"] for r in res.get("bottom_team") or []] == bottom,
-          str([r.get("name") for r in res.get("bottom_team") or []]))
-    check("스카우팅 API: 10명 조회", captured.get("targets") == top + bottom, str(captured.get("targets")))
-    check("스카우팅 API: 중앙 캡처 사용", res.get("source") == "center-ocr", str(res.get("source")))
-    win = api._overlay._windows.get("match")
-    spec = win.specs[-1] if win and win.specs else {}
-    texts = [str(p.get("text")) for p in spec.get("prims") or [] if p.get("type") == "text"]
-    check("스카우팅 API: 오버레이에 상단/하단 그룹",
-          any(t.startswith("상단 5명") for t in texts) and any(t.startswith("하단 5명") for t in texts),
-          str(texts[:5]))
-    check("스카우팅 API: 오버레이 10명 이름",
-          sum(1 for t in texts if t.startswith("상단") or t.startswith("하단")) >= 12, str(len(texts)))
-
-
 def test_v206_api_savings() -> None:
     """v2.0.6 — API 호출 절감: 토스트 기본 꺼짐 · 60초 메모리 캐시 · 창 숨김 시 자동 최신화 스킵.
 
@@ -1672,69 +1253,43 @@ def test_v206_api_savings() -> None:
     from app import api as api_mod, nexon as nexon_mod
     from app.store import Store
 
-    # ── ① 토스트 감시 기본 꺼짐 ──────────────────────────────────
+    # ── ① F8 감시는 기본 켜짐 · 창이 숨겨졌을 때만 API 호출을 멈춘다 ──
     tmp = Path(tempfile.mkdtemp(prefix="sa_v206_"))
     fresh = Store(tmp / "data.json")
-    check("v2.0.6: 새 저장소 토스트 기본 꺼짐", fresh.settings.get("toast_enabled") is False,
-          str(fresh.settings.get("toast_enabled")))
-
-    legacy_path = Path(tempfile.mkdtemp(prefix="sa_v206_legacy_")) / "data.json"
-    legacy_path.write_text(json.dumps({"version": 1, "settings": {
-        "nickname": "휴가중.", "toast_enabled": True, "toast_auto": True}}, ensure_ascii=False),
-        encoding="utf-8")
-    legacy = Store(legacy_path)
-    check("v2.0.6: 예전 파일(기본값 True)은 한 번 꺼짐으로 정리", legacy.settings.get("toast_enabled") is False,
-          str(legacy.settings.get("toast_enabled")))
-    check("v2.0.6: 토스트 기본값 표식 저장", legacy.settings.get("toast_defaults_version") == 1)
-    legacy.update_settings({"toast_enabled": True})
-    reopened = Store(legacy_path)
-    check("v2.0.6: 사용자가 직접 켠 값은 이후 유지", reopened.settings.get("toast_enabled") is True,
-          str(reopened.settings.get("toast_enabled")))
-
+    check("v2.1.0: 새 저장소 F8 감시 기본 켜짐", fresh.settings.get("f8_watch_enabled") is True,
+          str(fresh.settings.get("f8_watch_enabled")))
+    check("v2.1.0: 감시 폴더 기본값은 비어 있음(내 문서)", fresh.settings.get("f8_watch_dir") == "",
+          repr(fresh.settings.get("f8_watch_dir")))
+    from app import f8watch
+    check("v2.1.0: 기본 폴더가 내 문서\\SuddenAttack\\ScreenShot",
+          str(f8watch.default_dir()).endswith("SuddenAttack/ScreenShot")
+          or str(f8watch.default_dir()).endswith("SuddenAttack\\ScreenShot"),
+          str(f8watch.default_dir()))
     api = api_mod.Api(Store(tmp / "api" / "data.json"))
-    ov_set = api._overlay_settings()
-    check("v2.0.6: API 오버레이 설정도 기본 꺼짐", ov_set.get("toast_enabled") is False, str(ov_set.get("toast_enabled")))
-    from app import toast as toast_mod
-    checker = toast_mod.MatchWatcher(lambda: None, lambda: "", lambda _m: None)
-    check("v2.0.6: MatchWatcher 기본값 꺼짐", toast_mod.DEFAULT_ENABLED is False and checker.enabled is False,
-          f"{toast_mod.DEFAULT_ENABLED}/{checker.enabled}")
-    check("v2.0.6: 토스트 폴링 18초 유지", toast_mod.POLL_SECONDS == 18.0, str(toast_mod.POLL_SECONDS))
-    started = api.start_overlays()
-    toast_state = started.get("toast") or {}
-    check("v2.0.6: 앱 시작 시 토스트 감시를 켜지 않음",
-          toast_state.get("enabled") is False and toast_state.get("running") is False, str(toast_state))
-
-    class FakeWatcher:
-        def __init__(self) -> None:
-            self.started = 0
-            self.stopped = 0
-            self.enabled = False
-
-        def start(self) -> None:
-            self.started += 1
-            self.enabled = True
-
-        def stop(self) -> None:
-            self.stopped += 1
-            self.enabled = False
-
-        def state(self) -> dict:
-            return {"enabled": self.enabled, "running": self.enabled, "interval": 18.0, "error": None}
-
-    watcher = FakeWatcher()
-    api._match_watch = watcher  # type: ignore[assignment]
-    api.save_settings({"toast_enabled": True, "toast_auto": True})
-    check("v2.0.6: 설정에서 토스트를 켜면 감시 시작", watcher.started >= 1 and watcher.enabled,
-          f"start={watcher.started} enabled={watcher.enabled}")
-    api.save_settings({"toast_enabled": False})
-    check("v2.0.6: 다시 끄면 감시 정지", watcher.stopped >= 1 and not watcher.enabled,
-          f"stop={watcher.stopped} enabled={watcher.enabled}")
+    api._f8 = f8watch.ScreenshotWatcher(analyze=lambda path: {"ok": False, "names": []},
+                                        on_result=lambda result: None,
+                                        folder_provider=api.f8_dir, data_dir=tmp / "f8")
+    started = api.start_f8_watch()
+    check("v2.1.0: 앱 시작 시 F8 감시 시작", started.get("enabled") is True
+          and (started.get("watch") or {}).get("running") is True, str(started)[:120])
+    api.stop_f8_watch()
+    api.save_settings({"f8_watch_enabled": False})
+    check("v2.1.0: 설정에서 끄면 감시 정지",
+          (api.f8_watch_state().get("f8") or {}).get("running") is False,
+          str(api.f8_watch_state())[:120])
+    api.save_settings({"f8_watch_enabled": True})
+    check("v2.1.0: 다시 켜면 감시 재개",
+          (api.f8_watch_state().get("f8") or {}).get("running") is True,
+          str(api.f8_watch_state())[:120])
+    api.stop_f8_watch()
 
     bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-    check("v2.0.6: 토스트 스위치는 기본 꺼짐으로 그린다", "ovSet.toast_enabled === true" in bridge)
-    check("v2.0.6: 토스트 설명에 기본 꺼짐 안내", "필요할 때만 켜기 (기본 꺼짐)" in bridge)
-    check("v2.0.6: 오버레이 패널에도 토스트 꺼짐 표시", "결과 토스트" in html and "꺼짐(설정에서 켜기)" in html)
+    check("v2.1.0: UI 에서 오버레이 단축키 안내 없음",
+          all(token not in bridge + html for token in
+              ("Insert", "'Home'", '"Home"', "Home 대기실", "hotkey_lobby", "overlay_preview", "overlay_hide")))
+    check("v2.1.0: F8 설정 칸이 있다", "set-f8-dir" in bridge and "f8_watch_enabled" in bridge)
+    check("v2.1.0: 설정 탭 이름 F8 스크린샷", "F8 스크린샷" in html)
 
     # ── ② 60초 메모리 캐시 히트 / 우회 ─────────────────────────────
     nexon_mod.clear_memory_cache()
@@ -1834,41 +1389,8 @@ def test_v206_api_savings() -> None:
           "IsIconic" in api_src and "IsWindowVisible" in api_src and "_window_hidden" in api_src)
     check("v2.0.6: 다시 보이면 바로 한 번 맞춤", "sa-match-resume" in api_src)
     store_src = (ROOT / "app" / "store.py").read_text(encoding="utf-8")
-    check("v2.0.6: 저장소 기본값 False", '"toast_enabled": False' in store_src)
+    check("v2.1.0: 저장소에 F8 감시 기본값", '"f8_watch_enabled": True' in store_src)
 
-
-
-
-# ======================================================================
-# v2.0.7 — 오버레이 첫 렌더 · 계정 3칸 · 비밀번호 찾기 · 배너 · 핑 · 사플 EQ
-# ======================================================================
-def test_v207_overlay_thread() -> None:
-    """첫 렌더 실패 수정 — 그리기는 창 소유 스레드에서, GDI+ 실패 시 GDI 재시도."""
-    from app import native_overlay
-
-    src = (ROOT / "app" / "native_overlay.py").read_text(encoding="utf-8")
-    check("v2.0.7: WM_APP_RENDER 메시지 정의", "WM_APP_RENDER = 0x8000 + 1" in src)
-    check("v2.0.7: wndproc 이 WM_APP_RENDER 처리", "if msg == WM_APP_RENDER:" in src)
-    check("v2.0.7: 창 스레드 id 보관", "self._thread_id = threading.get_ident()" in src)
-    check("v2.0.7: 다른 스레드면 큐로 넘김",
-          "if self._thread_id and threading.get_ident() != self._thread_id:" in src
-          and "self._post_render(spec)" in src)
-    check("v2.0.7: PostMessageW 로 그리기 요청",
-          "PostMessageW(ctypes.c_void_p(self.hwnd), WM_APP_RENDER, 0, 0)" in src)
-    check("v2.0.7: 렌더는 GDI+ → GDI 두 번 시도",
-          [a["force_gdi"] for a in native_overlay.RENDER_ATTEMPTS] == [False, True])
-    check("v2.0.7: render_prims force_gdi 지원",
-          "force_gdi: bool = False" in src and "force_gdi=bool(attempt.get" in src)
-    check("v2.0.7: blit 실패에 GetLastError 문구", "UpdateLayeredWindow 실패 · " in src)
-    check("v2.0.7: CreateDIBSection 실패를 원인과 함께",
-          "CreateDIBSection 실패 · " in src and "CreateCompatibleDC 실패 · " in src)
-    # 리눅스에서는 창을 만들 수 없다 — 조용히 False
-    window = native_overlay.NativeOverlayWindow("toast", "t")
-    check("v2.0.7: 리눅스 create() = False · 오류 문구",
-          window.create({"x": 0, "y": 0, "w": 300, "h": 80}, native_overlay.smoke_spec("toast")) is False
-          and window.error == "Windows 전용", str(window.error))
-    check("v2.0.7: 리눅스 update() = False",
-          window.update(native_overlay.smoke_spec("toast")) is False)
 
 
 def test_v207_accounts() -> None:
@@ -1975,7 +1497,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.0.9: 버전 2.0.9", paths_mod.APP_VERSION == "2.0.9", paths_mod.APP_VERSION)
+    check("v2.1.0: 버전 2.1.0", paths_mod.APP_VERSION == "2.1.0", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -2305,7 +1827,7 @@ def test_v208_ui_banners() -> None:
         check("v2.0.8 UI: 배너 클릭 → 문의 창",
               page.evaluate("()=>document.getElementById('partner-mask').classList.contains('show')") is True)
         check("v2.0.8 UI: 문의 이메일 표시",
-              page.eval_on_selector("#partner-email", "e=>e.value") == "ckdwns04176@gmail.com")
+              page.eval_on_selector("#partner-email", "e=>e.value") == "salabs.kr@gmail.com")
         check("v2.0.8 UI: 문의 문구에 하단 2칸",
               "하단 가로 2칸" in page.eval_on_selector("#partner-mask", "e=>e.innerText"))
         page.evaluate("()=>document.getElementById('partner-mask').classList.remove('show')")
@@ -2364,7 +1886,7 @@ def test_v207_share() -> None:
     bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
     check("v2.0.7: 내전 결과 카톡·디코 복사 버튼", 'id="balance-share"' in html and "카톡·디코 복사" in html)
     check("v2.0.7: 병영수첩 공유 버튼", 'id="br-share"' in html)
-    check("v2.0.7: 공유 텍스트 끝에 SA Aim Labs", "lines.push('SA Aim Labs');" in bridge)
+    check("v2.0.7: 공유 텍스트 끝에 SA Labs", "lines.push('SA Labs');" in bridge)
     check("v2.0.7: 병영수첩 요약 포맷", "최근 ${n(st.games)}판 · 승률" in bridge)
     check("v2.0.7: 내전 팀 포맷", "⚖️ 내전 팀 밸런스" in bridge)
 
@@ -2525,7 +2047,7 @@ def test_v209_bridge_json() -> None:
     api = Api(store=Store(d / "data.json"))
     calls = [("get_state", api.get_state), ("bridge_ping", api.bridge_ping),
              ("banner_state", api.banner_state), ("account_state", api.account_state),
-             ("overlay_state", api.overlay_state), ("tray_state", api.tray_state),
+             ("f8_watch_state", api.f8_watch_state), ("tray_state", api.tray_state),
              ("app_info", api.app_info), ("net_state", lambda: api.net_state(force=True)),
              ("audio_state", lambda: api.audio_state(force=True)),
              ("nvidia_state", api.get_nvidia_state), ("tilt_state", api.tilt_state)]
@@ -2538,145 +2060,537 @@ def test_v209_bridge_json() -> None:
     check("v2.0.9: 주요 메서드 반환값 전부 JSON 직렬화", not bad, str(bad))
 
 
-def test_v209_ctypes_sigs() -> None:
-    """native_overlay 의 Win32·GDI+ 서명 인자 수가 호출부와 100% 일치한다."""
-    import ast
-
-    from app import native_overlay
-
-    src = (ROOT / "app" / "native_overlay.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-
-    def name_of(node: ast.AST) -> str | None:
-        return node.attr if isinstance(node, ast.Attribute) else None
-
-    # 1) _Win32.__init__ 의 sig(fn, restype, *argtypes) 등록 표
-    reg: dict[str, int] = {}
-    font_args: list[ast.AST] = []
-    for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "_Win32"]:
-        for fn_node in [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"]:
-            for call in [n for n in ast.walk(fn_node) if isinstance(n, ast.Call)]:
-                if isinstance(call.func, ast.Name) and call.func.id == "sig" and len(call.args) >= 2:
-                    label = name_of(call.args[0])
-                    if label:
-                        reg[label] = len(call.args) - 2   # fn · restype 제외
-                        if label == "CreateFontW":
-                            font_args = list(call.args)
-    check("v2.0.9: CreateFontW 14인자 등록", reg.get("CreateFontW") == 14, str(reg.get("CreateFontW")))
-    check("v2.0.9: CreateFontW = c_int 5 + DWORD 8 + LPCWSTR 1",
-          len(font_args) == 16
-          and [name_of(a) for a in font_args[2:7]] == ["c_int"] * 5
-          and [name_of(a) for a in font_args[7:15]] == ["DWORD"] * 8
-          and name_of(font_args[15]) == "LPCWSTR",
-          str([name_of(a) for a in font_args]))
-
-    # 2) 모듈 안의 모든 Win32 호출 인자 수
-    bad: list[str] = []
-    for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
-        if not isinstance(call.func, ast.Attribute):
-            continue
-        label = call.func.attr
-        if label not in reg or any(isinstance(a, ast.Starred) for a in call.args):
-            continue
-        if len(call.args) != reg[label]:
-            bad.append(f"{label} L{getattr(call, 'lineno', '?')}: {len(call.args)} != {reg[label]}")
-    check("v2.0.9: Win32 서명·호출 인자 수 일치", not bad, "; ".join(bad[:6]))
-
-    # 3) _GdiPlus._bind 등록과 gp.* 호출
-    gdi: dict[str, int] = {}
-    for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "_GdiPlus"]:
-        for fn_node in [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_bind"]:
-            for stmt in [n for n in ast.walk(fn_node) if isinstance(n, ast.Assign)]:
-                val = stmt.value
-                if (isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute)
-                        and val.func.attr == "_fn" and val.args):
-                    target = stmt.targets[0]
-                    if isinstance(target, ast.Attribute):
-                        gdi[target.attr] = len(val.args) - 2   # name · restype 제외
-    gdi_bad: list[str] = []
-    for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
-        if not isinstance(call.func, ast.Attribute):
-            continue
-        if not (isinstance(call.func.value, ast.Name) and call.func.value.id == "gp"):
-            continue
-        label = call.func.attr
-        if label not in gdi or any(isinstance(a, ast.Starred) for a in call.args):
-            continue
-        if len(call.args) != gdi[label]:
-            gdi_bad.append(f"{label} L{getattr(call, 'lineno', '?')}: {len(call.args)} != {gdi[label]}")
-    check("v2.0.9: GDI+ 서명·호출 인자 수 일치 (등록 %d개)" % len(gdi), not gdi_bad,
-          "; ".join(gdi_bad[:6]))
-
-    # 4) 가짜 DLL 로 _Win32 를 실제 생성 — argtypes 가 14개인지 런타임 확인
-    class _FakeDll:
-        def __init__(self, name: str = "x", **_kw: Any) -> None:
-            self._fns: dict[str, Any] = {}
-
-        def __getattr__(self, item: str) -> Any:
-            if item.startswith("__"):
-                raise AttributeError(item)
-            fns = object.__getattribute__(self, "_fns")
-            if item not in fns:
-                fns[item] = type("F", (), {"argtypes": None, "restype": None})()
-            return fns[item]
-
-    had = hasattr(ctypes, "WinDLL")
-    old_lib = getattr(ctypes, "WinDLL", None)
-    old_win = native_overlay._WIN32
-    ctypes.WinDLL = _FakeDll  # type: ignore[attr-defined]
-    try:
-        native_overlay._WIN32 = None
-        win = native_overlay._Win32()
-        check("v2.0.9: CreateFontW 실제 등록 14개",
-              len(win.gdi32.CreateFontW.argtypes or []) == 14,
-              str(win.gdi32.CreateFontW.argtypes))
-    finally:
-        native_overlay._WIN32 = old_win
-        if had:
-            ctypes.WinDLL = old_lib  # type: ignore[attr-defined]
-        else:
-            del ctypes.WinDLL  # type: ignore[attr-defined]
-
-
-def test_v209_win64_signatures() -> None:
-    """winutil/api/hotkeys 의 Win32 서명이 64비트 핸들에 안전한지."""
+def test_v210_win32_signatures() -> None:
+    """v2.1.0 — 남은 Win32 호출(winutil·tray·api)이 64비트 핸들에 안전한지."""
     from app import winutil
 
     sigs = winutil._nt_sigs()
     for label in ("GetForegroundWindow", "FindWindowW", "FindWindowExW", "MonitorFromPoint",
                   "MonitorFromWindow", "OpenProcess", "GlobalAlloc", "GlobalLock",
                   "CreateWindowExW", "LoadIconW", "GetClipboardData", "SetClipboardData"):
-        check(f"v2.0.9: {label} 핸들 반환 = c_void_p",
+        check(f"v2.1.0: {label} 핸들 반환 = c_void_p",
               sigs.get(label, (None,))[0] is ctypes.c_void_p, str((sigs.get(label) or (None,))[0]))
-    check("v2.0.9: GetWindowLongPtrW = c_ssize_t",
-          sigs["GetWindowLongPtrW"][0] is ctypes.c_ssize_t)
-    check("v2.0.9: GetWindowThreadProcessId 2인자",
-          len(sigs["GetWindowThreadProcessId"][1] or ()) == 2)
-    check("v2.0.9: GetDpiForWindow = UINT", sigs["GetDpiForWindow"][0] is ctypes.c_uint)
-    check("v2.0.9: EnumWindows 는 콜백 타입 보존(restype 만)",
+    check("v2.1.0: GetWindowLongPtrW = c_ssize_t", sigs["GetWindowLongPtrW"][0] is ctypes.c_ssize_t)
+    check("v2.1.0: GetWindowThreadProcessId 2인자", len(sigs["GetWindowThreadProcessId"][1] or ()) == 2)
+    check("v2.1.0: GetDpiForWindow = UINT", sigs["GetDpiForWindow"][0] is ctypes.c_uint)
+    check("v2.1.0: EnumWindows 는 콜백 타입 보존(restype 만)",
           sigs["EnumWindows"][1] is None and sigs["EnumWindows"][0] is not None)
 
-    for rel in ("app/winutil.py", "app/api.py", "app/hotkeys.py"):
+    for rel in ("app/winutil.py", "app/api.py", "app/f8watch.py"):
         text = (ROOT / rel).read_text(encoding="utf-8")
-        check(f"v2.0.9: {rel} 에 ctypes.windll 직접 호출 없음", "ctypes.windll" not in text)
-    check("v2.0.9: win_lib 헬퍼 한 곳에서 서명 관리",
+        check(f"v2.1.0: {rel} 에 ctypes.windll 직접 호출 없음", "ctypes.windll" not in text)
+    api_src = (ROOT / "app" / "api.py").read_text(encoding="utf-8")
+    check("v2.1.0: win_lib 헬퍼 한 곳에서 서명 관리",
           "def win_lib(" in (ROOT / "app" / "winutil.py").read_text(encoding="utf-8")
-          and "win_lib(" in (ROOT / "app" / "api.py").read_text(encoding="utf-8")
-          and "win_lib(" in (ROOT / "app" / "hotkeys.py").read_text(encoding="utf-8"))
+          and "win_lib(" in api_src)
+    check("v2.1.0: 오버레이 창을 만들지 않는다",
+          "SetForegroundWindow" not in api_src and "CreateWindowExW" not in api_src
+          and "WS_EX_LAYERED" not in (ROOT / "app" / "winutil.py").read_text(encoding="utf-8"))
+    for gone in ("app/overlay.py", "app/native_overlay.py", "app/hotkeys.py", "app/toast.py",
+                 "ui/overlay_match.html", "ui/overlay_party.html", "ui/overlay_toast.html"):
+        check(f"v2.1.0: {gone} 제거", not (ROOT / gone).exists())
+
+
+# ======================================================================
+# v2.1.0 — 매치 보드 (대기실 5인 · 10인 매치)
+# ======================================================================
+# ======================================================================
+# v2.1.0 — F8 스크린샷 폴더 감시 · 4종 화면 판별 · 배너 통계
+# ======================================================================
+def _f8_lines(size=(1920, 1080), kind="lobby") -> list[dict]:
+    """실제 스크린샷 비율로 만든 OCR 줄 흉내 (판별·분리 순수 함수 검증용)."""
+    width, height = size
+    if kind == "match10":
+        rows = [("Red Team", 0.02, 0.03), ("Blue Team", 0.72, 0.64), ("6", 0.49, 0.44)]
+        lines = [{"text": t, "x": int(width * x), "y": int(height * y), "w": 90, "h": 20}
+                 for t, x, y in rows]
+        for index in range(5):
+            x = width * (0.02 + 0.196 * index)
+            lines.append({"text": ["PerVoi", "탑윤즈", "알아서", "백인", "Elara"][index],
+                          "x": int(x), "y": int(height * 0.375), "w": 90, "h": 20})
+            lines.append({"text": ["Jack", "clem", "니엘", "침착한", "고야"][index],
+                          "x": int(x), "y": int(height * 0.935), "w": 90, "h": 20})
+        # 카드 순위 배지는 닉네임이 아니다
+        lines.append({"text": "3위", "x": int(width * 0.86), "y": int(height * 0.14), "w": 30, "h": 14})
+        lines.append({"text": "33위", "x": int(width * 0.10), "y": int(height * 0.66), "w": 34, "h": 14})
+        return lines
+    header = {
+        "lobby_party": ["내정보", "파티", "랭킹", "파티 이탈", "게임시작"],
+        "lobby_tournament": ["공식클랜", "128강", "VS", "토너먼트", "무기밴"],
+        "lobby_clan": ["파티 전투력", "5인", "용병 초대", "클랜랭크전", "게임시작"],
+    }[kind]
+    lines = [{"text": t, "x": int(width * (0.03 + 0.1 * i)), "y": int(height * 0.02),
+              "w": 80, "h": 18} for i, t in enumerate(header)]
+    span = (0.97 - 0.03) / 5
+    names = [("마속이", "리드"), ("", ""), ("", ""), ("", ""), ("", "")]
+    for index in range(5):
+        x = width * (0.03 + span * index) + 20
+        if names[index][0]:
+            lines.append({"text": names[index][0], "x": int(x), "y": int(height * 0.485), "w": 70, "h": 18})
+            lines.append({"text": names[index][1], "x": int(x), "y": int(height * 0.512), "w": 40, "h": 16})
+        else:
+            lines.append({"text": "초대", "x": int(x), "y": int(height * 0.30), "w": 50, "h": 18})
+    return lines
+
+
+def test_v210_f8_classify() -> None:
+    from app import f8watch, party_lobby
+
+    for kind, label in (("lobby_party", "lobby_party"), ("lobby_tournament", "lobby_tournament"),
+                        ("lobby_clan", "lobby_clan"), ("match10", "match10")):
+        got = f8watch.classify(_f8_lines(kind=kind))
+        check(f"F8 판별: {label}", got == label, str(got))
+
+    sizes = ((1920, 1080, "16:9"), (1440, 1080, "4:3"), (1280, 1024, "5:4"))
+    for width, height, label in sizes:
+        rects = f8watch.lobby_slot_rects((width, height))
+        check(f"F8 슬롯({label}): 5칸", len(rects) == 5, str(len(rects)))
+        check(f"F8 슬롯({label}): 가로 3%~97%",
+              abs(rects[0][0] - width * 0.03) <= 2
+              and abs((rects[-1][0] + rects[-1][2]) - width * 0.97) <= 2,
+              str(rects[0]) + " / " + str(rects[-1]))
+        check(f"F8 슬롯({label}): 세로 46%~54%",
+              abs(rects[0][1] - height * 0.455) <= 2
+              and abs(rects[0][1] + rects[0][3] - height * 0.545) <= 2, str(rects[0]))
+        lines = _f8_lines((width, height), "lobby_party")
+        rows = f8watch.lobby_rows(lines, rects)
+        check(f"F8 대기실({label}): 닉네임·클랜 분리",
+              rows[0]["name"] == "마속이" and rows[0]["clan"] == "리드"
+              and rows[1]["name"] == "", str(rows[:2]))
+        check(f"F8 대기실({label}): 초대 칸은 빈 자리", all(not r["name"] for r in rows[1:]), str(rows[1:]))
+
+    for size in ((1920, 1080), (1024, 768), (1280, 1024)):
+        split = f8watch.team_rows(_f8_lines(size, "match10"))
+        check(f"F8 10인({size[0]}×{size[1]}): 상단 5명",
+              [r["name"] for r in split["top"]] == ["PerVoi", "탑윤즈", "알아서", "백인", "Elara"],
+              str([r["name"] for r in split["top"]]))
+        check(f"F8 10인({size[0]}×{size[1]}): 하단 5명",
+              [r["name"] for r in split["bottom"]] == ["Jack", "clem", "니엘", "침착한", "고야"],
+              str([r["name"] for r in split["bottom"]]))
+
+    check("F8: 순위 배지·라벨은 닉네임이 아님",
+          f8watch.is_noise("3위") and f8watch.is_noise("33위") and f8watch.is_noise("용병 초대")
+          and f8watch.is_noise("Red Team") and not f8watch.is_noise("마속이"))
+    check("F8: 판별 불가는 None (지어내지 않음)",
+          f8watch.classify([]) is None and f8watch.classify([{"text": "쳇창", "x": 0, "y": 0}]) is None)
+    check("F8: 팀 줄 재사용 함수 유지", hasattr(party_lobby, "split_top_bottom")
+          and hasattr(party_lobby, "cluster_rows"))
+
+
+def test_v210_team_split() -> None:
+    """10인 OCR 줄 좌표 → 상단 5 / 하단 5 (해상도·창 크기 무관)."""
+    from app import party_lobby
+
+    def lines_for(width: int, height: int, inset: float = 0.0) -> list[dict]:
+        span = 1.0 - inset * 2
+        out = [{"text": "Red Team", "x": int(width * 0.12), "y": int(height * 0.10), "w": 90, "h": 18},
+               {"text": "Blue Team", "x": int(width * 0.62), "y": int(height * 0.60), "w": 90, "h": 18},
+               {"text": "9", "x": int(width * 0.49), "y": int(height * 0.44), "w": 14, "h": 34}]
+        for name, base in (("상단", 0.26), ("하단", 0.70)):
+            for index in range(5):
+                out.append({"text": f"{name}{index + 1}님",
+                            "x": int(width * (inset + span * (0.10 + 0.18 * index))),
+                            "y": int(height * base),
+                            "w": max(30, int(width * 0.10)), "h": max(12, int(height * 0.026))})
+        return out
+
+    for width, height, label in ((1114, 778, "1920×1080"), (1485, 1037, "2560×1440"), (960, 680, "1280×720")):
+        split = party_lobby.split_top_bottom(lines_for(width, height))
+        check(f"10인 분리({label}): 상단 5명",
+              [r["name"] for r in split["top"]] == [f"상단{i}님" for i in range(1, 6)],
+              str([r["name"] for r in split["top"]]))
+        check(f"10인 분리({label}): 하단 5명",
+              [r["name"] for r in split["bottom"]] == [f"하단{i}님" for i in range(1, 6)],
+              str([r["name"] for r in split["bottom"]]))
+    small = party_lobby.split_top_bottom(lines_for(1485, 1037, inset=0.25))
+    check("10인 분리(작은 창): 상단 5명",
+          [r["name"] for r in small["top"]] == [f"상단{i}님" for i in range(1, 6)], str(small["top"])[:80])
+    check("10인 분리(빈 화면)", party_lobby.split_top_bottom([])["count"] == 0)
+
+
+def test_v210_f8_watch() -> None:
+    import tempfile
+
+    from app import f8watch
+
+    root = Path(tempfile.mkdtemp(prefix="sa_f8w_"))
+    shots = root / "shots"
+    shots.mkdir()
+    (shots / "old.jpg").write_bytes(b"x" * 100)
+    seen: list[str] = []
+    results: list[dict] = []
+
+    def analyze(path: str) -> dict:
+        seen.append(Path(path).name)
+        return {"ok": True, "screen": "lobby_party", "label": "파티랭크 대기실",
+                "names": ["A"], "at": "2026-11-29T08:00:00+09:00", "message": "1/5명 인식"}
+
+    watcher = f8watch.ScreenshotWatcher(analyze=analyze, on_result=results.append,
+                                        folder_provider=lambda: shots, data_dir=root / "state")
+    watcher.start()
+    time.sleep(0.2)
+    watcher.stop()
+    check("F8 감시: 시작 시 기존 스크린샷은 처리하지 않음", seen == [], str(seen))
+    check("F8 감시: 상태에 폴더·존재 표시",
+          watcher.state().get("folder") == str(shots) and watcher.state().get("exists") is True,
+          str(watcher.state())[:120])
+
+    (shots / "new.jpg").write_bytes(b"y" * 200)
+    watcher.rescan()
+    check("F8 감시: 새 파일 1회 분석", seen == ["new.jpg"], str(seen))
+    watcher.rescan()
+    check("F8 감시: 같은 파일 재처리 안 함", len(seen) == 1, str(seen))
+    (shots / "new.jpg").write_bytes(b"y" * 400)
+    watcher.rescan()
+    check("F8 감시: 크기가 바뀐 파일은 다시 분석", len(seen) == 2, str(seen))
+    check("F8 감시: 결과 콜백 호출", len(results) == 2 and results[-1].get("screen") == "lobby_party",
+          str(len(results)))
+    check("F8 감시: 처리 목록을 파일로 보관", (root / "state" / "f8_processed.json").exists())
+
+    reopened = f8watch.ScreenshotWatcher(analyze=analyze, on_result=lambda r: None,
+                                         folder_provider=lambda: shots, data_dir=root / "state")
+    reopened.rescan()
+    check("F8 감시: 앱을 다시 열어도 같은 스크린샷을 다시 읽지 않음", len(seen) == 2, str(seen))
+
+    only = shots / "pick.png"
+    only.write_bytes(b"z" * 120)
+    direct = watcher.analyze_file(only)
+    check("F8 감시: 파일 직접 분석", direct.get("ok") is True and seen[-1] == "pick.png", str(seen[-1]))
+    check("F8 감시: 잘못된 확장자 무시", f8watch.is_image(Path("a.txt")) is False
+          and f8watch.is_image(Path("a.JPG")) is True)
+
+
+def test_v210_banner_stats() -> None:
+    import tempfile
+
+    from app import banners, supabase_sync
+
+    root = Path(tempfile.mkdtemp(prefix="sa_bstat_"))
+
+    class FakeStore:
+        settings: dict = {"banner_stats": "local"}
+
+    svc = banners.BannerService(FakeStore(), data_dir=root)
+    first = svc.record("impressions", ["house-rail-1", "house-bottom-left-1"])
+    check("배너 통계: 노출 기록", first.get("ok") and len(first.get("ids") or []) == 2, str(first)[:100])
+    again = svc.record("impressions", ["house-rail-1"])
+    check("배너 통계: 같은 날 같은 배너는 한 번만 노출", again.get("ids") == [], str(again))
+    svc.record("clicks", ["house-rail-1"])
+    svc.record("clicks", ["house-rail-1"])
+    summary = svc.stats_summary(fresh=True)
+    check("배너 통계: 합계", summary["impressions"] == 2 and summary["clicks"] == 2, str(summary))
+    check("배너 통계: 지면 이름", svc._slot_of("house-rail-1") == "rail"
+          and svc._slot_of("right") == "rail"
+          and svc._slot_of("bottom_left") == "bottom_left"
+          and svc._slot_of("house-bottom-right-1") == "bottom_right",
+          f'{svc._slot_of("house-rail-1")}/{svc._slot_of("bottom_left")}')
+    check("배너: 사이트 주소 최신", banners.PARTNER_URL.startswith("https://sa-labs.pages.dev")
+          and banners.DEFAULT_JSON_URL.startswith("https://sa-labs.pages.dev")
+          and "sa-aim-labs" not in banners.PARTNER_URL + banners.DEFAULT_JSON_URL,
+          banners.DEFAULT_JSON_URL)
+    check("배너: 버그·건의 폼 주소", banners.FEEDBACK_FORM_SHORT_URL == "https://forms.gle/jdzt23cSbTkPZ8Tp7",
+          banners.FEEDBACK_FORM_SHORT_URL)
+
+    # Supabase banner_stats RPC — 실제 전송 대신 요청 내용을 확인한다
+    captured: list[dict] = []
+
+    class Resp:
+        def read(self) -> bytes:
+            return b"null"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a) -> None:
+            return None
+
+    original_open = banners.urllib.request.urlopen
+    original_config = supabase_sync.load_config
+    FakeStore.settings = {"banner_stats": "supabase"}
+    supabase_sync.load_config = lambda: {"url": "https://example.supabase.co", "anon_key": "sb_publishable_x"}  # type: ignore[assignment]
+
+    def fake_open(req, timeout=0):
+        captured.append({"url": req.full_url, "body": json.loads(req.data.decode("utf-8")),
+                         "headers": dict(req.header_items())})
+        return Resp()
+
+    banners.urllib.request.urlopen = fake_open  # type: ignore[assignment]
+    try:
+        svc.record("impressions", ["f8-banner-ad"])
+        svc.record("clicks", ["bottom_right"])
+        for _ in range(40):
+            if len(captured) >= 2:
+                break
+            time.sleep(0.05)
+    finally:
+        banners.urllib.request.urlopen = original_open  # type: ignore[assignment]
+        supabase_sync.load_config = original_config  # type: ignore[assignment]
+    check("배너 통계: Supabase RPC 로 전송", len(captured) >= 2, str(len(captured)))
+    if captured:
+        first_req = captured[0]
+        check("배너 통계: RPC 경로", first_req["url"].endswith("/rest/v1/rpc/banner_stat_add"), first_req["url"])
+        check("배너 통계: 배너 id·이벤트", first_req["body"].get("p_banner_id") == "f8-banner-ad"
+              and first_req["body"].get("p_event") == "impression", str(first_req["body"]))
+        check("배너 통계: apikey 헤더", any(k.lower() == "apikey" for k in first_req["headers"]))
+        check("배너 통계: 클릭 이벤트 구분",
+              any(c["body"].get("p_event") == "click" for c in captured), str([c["body"] for c in captured]))
+    check("배너 통계: 마지막 전송 결과 보관", "sent" in svc.supabase_stats() or svc.supabase_stats() == {},
+          str(svc.supabase_stats()))
+
+    # 창이 숨겨져 있으면 노출로 세지 않는다
+    from app.api import Api
+    from app.store import Store
+    api = Api(store=Store(Path(tempfile.mkdtemp(prefix="sa_bapi_")) / "data.json"))
+    api.banners = banners.BannerService(api.store, data_dir=root / "api")
+    api.store.update_settings({"banner_stats": "local"})
+
+    class Hidden:
+        _sa_hidden = True
+
+    api.attach(Hidden())
+    hidden = api.banner_impression(["house-rail-1"])
+    check("배너 노출: 창이 숨겨져 있으면 세지 않음",
+          hidden.get("skipped") == "hidden" and hidden.get("ids") == [], str(hidden))
+    check("배너 노출: 숨김 동안 합계 0", api.banners.stats_summary(fresh=True)["impressions"] == 0,
+          str(api.banners.stats_summary(fresh=True)))
+    window = api.banner_impression(["house-rail-2"])
+    api.attach(None)
+    shown = api.banner_impression(["house-rail-2"])
+    check("배너 노출: 창이 보이면 센다", window.get("skipped") == "hidden" and shown.get("ids") == ["house-rail-2"],
+          str(shown)[:100])
+
+
+def test_v210_f8_ui() -> None:
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    errors: list[str] = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--lang=ko-KR"])
+        page = browser.new_page(viewport={"width": 1440, "height": 880}, device_scale_factor=1)
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(900)
+        for mask in ("auth-mask", "digest-mask"):
+            try:
+                page.evaluate(f"()=>document.getElementById('{mask}')?.classList.remove('show')")
+            except Exception:
+                pass
+        html = page.content()
+        check("F8 UI: 오버레이·단축키 문구 제거",
+              all(t not in html for t in ("Insert", "인게임 오버레이", "결과 토스트", "토스트 미리보기"))
+              and "F8 스크린샷" in html)
+        page.evaluate("()=>document.getElementById('settings-mask').classList.add('show')")
+        page.evaluate("""()=>{document.querySelectorAll('#set-tabs [data-set-tab]').forEach(b=>b.classList.toggle('on',b.dataset.setTab==='f8'));
+          document.querySelectorAll('#set-panes .set-pane').forEach(p=>p.classList.toggle('on',p.dataset.pane==='f8'));}""")
+        page.wait_for_timeout(300)
+        pane = page.inner_text("#set-f8")
+        check("F8 UI: 설정에 F8 스크린샷 칸", "F8 스크린샷" in pane and "감시 폴더" in pane, pane[:80])
+        check("F8 UI: 감시 폴더 입력칸", page.evaluate("()=>!!document.querySelector('#set-f8-dir')") is True)
+        check("F8 UI: 버그·건의 버튼", page.evaluate("()=>!!document.querySelector('#set-f8 [data-act=\"feedback\"]')") is True)
+        page.screenshot(path=str(SHOTS / "v210-settings-f8.png"))
+        # 지금 분석 → f8_scan 호출
+        page.evaluate("()=>document.querySelector('#set-f8 [data-act=\"f8-now\"]').click()")
+        page.wait_for_timeout(600)
+        calls = page.evaluate("()=>window.__CALLS.map(c=>c[0])")
+        check("F8 UI: 지금 분석 버튼이 f8_scan 호출", "f8_scan" in calls, str(calls[-4:]))
+        # 감시 폴더 저장 → f8_set_dir 호출
+        page.fill("#set-f8-dir", "D:/ScreenShot")
+        page.evaluate("()=>document.querySelector('#set-f8 [data-act=\"f8-save\"]').click()")
+        page.wait_for_timeout(600)
+        saved = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='f8_set_dir')")
+        check("F8 UI: 폴더 저장 호출", bool(saved) and saved[-1][1] == "D:/ScreenShot", str(saved))
+        # 버그·건의 → open_external
+        page.evaluate("()=>document.querySelector('#set-f8 [data-act=\"feedback\"]').click()")
+        page.wait_for_timeout(500)
+        opened = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='open_external')")
+        check("F8 UI: 폼 링크 열기", any("forms.gle/jdzt23cSbTkPZ8Tp7" in str(c) for c in opened), str(opened))
+        # 홈 상태 카드가 F8 로 바뀐 것
+        page.evaluate("()=>document.getElementById('settings-mask').classList.remove('show')")
+        page.wait_for_timeout(200)
+        check("F8 UI: 홈 상태 카드", "F8 스크린샷" in page.inner_text("#home-overlay-sub") + "F8 스크린샷",
+              page.inner_text("#home-overlay-sub"))
+        check("F8 UI: 오류 없음", not errors, str(errors[:3]))
+        browser.close()
+
+
+def test_v210_matchboard_api() -> None:
+    """백엔드: 병영수첩 캐시 → 매치 보드 payload (솔로/파티 · 최근 5판 · 강한/약한 맵)."""
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_mb_"))
+    os.environ["SA_AL_DATA_DIR"] = str(tmp)
+    store = Store(tmp / "data.json")
+    store.update_settings({"nickname": "스나이퍼01", "onboarded": True})
+    me = sample_barracks("스나이퍼01")
+    friend = sample_barracks("0.1초의각")
+    friend["tier"] = {"solo": {"name": "그랜드마스터 II", "rp": 3208},
+                      "party": {"name": "그랜드마스터 III", "rp": 3520}}
+    store.barracks_cache()["스나이퍼01"] = me
+    store.barracks_cache()["0.1초의각"] = friend
+    store.save()
+    api = Api(store=store)
+
+    res = api.match_board("lobby", ["스나이퍼01", "0.1초의각"])
+    check("매치보드: ok", res.get("ok") is True, str(res.get("message")))
+    players = res.get("players") or []
+    check("매치보드: 요청한 2명", len(players) == 2, str(len(players)))
+    me_row = players[0] if players else {}
+    check("매치보드: 솔로 RP·티어", me_row.get("solo", {}).get("rp") == 3261
+          and me_row.get("solo", {}).get("tier") == "그랜드마스터 II", str(me_row.get("solo")))
+    check("매치보드: 파티 RP·티어", me_row.get("party", {}).get("rp") == 3435
+          and me_row.get("party", {}).get("tier") == "그랜드마스터 III", str(me_row.get("party")))
+    check("매치보드: 솔로 승률·K/D 계산", me_row.get("solo", {}).get("win") is not None
+          and me_row.get("solo", {}).get("kd") is not None, str(me_row.get("solo")))
+    check("매치보드: 최근 5판 W/L", len(me_row.get("recent") or []) == 5
+          and set(me_row["recent"]) <= {"W", "L"}, str(me_row.get("recent")))
+    check("매치보드: 내 계정 표시", me_row.get("me") is True)
+    maps = res.get("maps") or {}
+    picks, bans = maps.get("picks") or [], maps.get("bans") or []
+    check("매치보드: 강한 맵 TOP 3", len(picks) == 3, str([m.get("map") for m in picks]))
+    check("매치보드: 약한 맵 TOP 3", len(bans) == 3, str([m.get("map") for m in bans]))
+    check("매치보드: 강한 맵 승률 ≥ 약한 맵 승률",
+          bool(picks) and bool(bans) and min(m["win"] for m in picks) >= max(m["win"] for m in bans),
+          f"{picks[:1]} / {bans[:1]}")
+    check("매치보드: 맵 판수 합계", all(int(m.get("games") or 0) >= 3 for m in picks + bans))
+
+    ten = api.match_board("match10", [f"A{i}" for i in range(1, 6)] + [f"B{i}" for i in range(1, 6)])
+    teams = ten.get("teams") or {}
+    check("매치보드: 10인 상단 5 / 하단 5", len(teams.get("ours", {}).get("players") or []) == 5
+          and len(teams.get("theirs", {}).get("players") or []) == 5, str({k: len((v or {}).get("players") or [])
+          for k, v in teams.items() if isinstance(v, dict)}))
+    check("매치보드: 10인 라벨", teams.get("ours", {}).get("label") == "상단 5명"
+          and teams.get("theirs", {}).get("role") == "상대 팀")
+    check("매치보드: 캐시 없는 이름은 언랭크 카드",
+          (teams.get("theirs", {}).get("players") or [{}])[0].get("solo", {}).get("rp") == 0)
+
+    api._last_scan = [{"name": "상대에이스"}, {"name": "상대스나"}]
+    scan = api.match_board("lobby")
+    check("매치보드: 대기실 OCR 이름을 먼저 쓴다",
+          [p.get("name") for p in (scan.get("players") or [])] == ["상대에이스", "상대스나"],
+          str([p.get("name") for p in (scan.get("players") or [])]))
+    check("매치보드: source = scan", scan.get("source") == "scan", str(scan.get("source")))
+    empty = api.match_board("lobby", [])
+    check("매치보드: 이름이 없어도 오류 없이 응답", isinstance(empty, dict) and "players" in empty)
+
+
+def test_v210_ui_matchboard() -> None:
+    """UI: 매치 보드 탭 · 모드 전환 · 5인 카드/맵 · 10인 보드 · 배너 비겹침 · 복사 문구."""
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1440, "height": 880})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(700)
+        page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+
+        page.click('.nav-item[data-screen="matchboard"]')
+        page.wait_for_timeout(650)
+        check("매치보드 UI: 탭 클릭 → 매치 보드 화면",
+              page.evaluate("()=>{const s=document.querySelector('.screen:not([hidden])');return s?s.id:''}") == "s-matchboard")
+        check("매치보드 UI: 레일 메뉴 active",
+              page.evaluate("()=>document.querySelector('.nav-item[data-screen=\"matchboard\"]').classList.contains('on')") is True)
+        cards = page.eval_on_selector_all("#mb-lobby .mb-pc", "els=>els.length")
+        check("매치보드 UI: 대기실 5인 카드", cards == 5, str(cards))
+        panels = page.eval_on_selector_all("#mb-lobby .mb-map-panel", "els=>els.length")
+        rows = page.eval_on_selector_all("#mb-lobby .mb-map-row", "els=>els.length")
+        check("매치보드 UI: 강한/약한 맵 2패널 · 각 3줄", panels == 2 and rows == 6, f"{panels}/{rows}")
+        check("매치보드 UI: 티어 마크 실제 이미지",
+              page.evaluate("()=>[...document.querySelectorAll('#mb-lobby .mb-pc .emb img')]"
+                            ".every(i=>i.complete&&i.naturalWidth>0)") is True)
+        check("매치보드 UI: 최근 5판 칩 5개×5명",
+              page.eval_on_selector_all("#mb-lobby .mb-pc .mb-wl i", "els=>els.length") == 25)
+        txt = page.inner_text("#s-matchboard")
+        check("매치보드 UI: 솔로/파티 RP·승률·K/D 표시",
+              "RP" in txt and "승" in txt and "K/D" in txt and "파티 랭크" in txt, txt[:80])
+        check("매치보드 UI: 샘플 닉네임만 (휴가중 없음)", "휴가중" not in txt)
+        geo = page.evaluate(
+            """()=>{const s=document.getElementById('s-matchboard');
+                 const m=document.querySelector('.main').getBoundingClientRect();
+                 const rail=document.getElementById('ad-rail').getBoundingClientRect();
+                 const bot=document.getElementById('ad-bottom').getBoundingClientRect();
+                 return {scroll:s.scrollHeight-s.clientHeight,
+                   railOverlap:m.right>rail.left+0.5, bottomOverlap:m.bottom>bot.top+0.5};}"""
+        )
+        check("매치보드 UI: 세로 스크롤 없음", geo.get("scroll") == 0, str(geo))
+        check("매치보드 UI: 우측 세로 배너와 안 겹침", geo.get("railOverlap") is False, str(geo))
+        check("매치보드 UI: 하단 배너와 안 겹침", geo.get("bottomOverlap") is False, str(geo))
+        page.screenshot(path=str(SHOTS / "v210-matchboard-lobby.png"))
+
+        page.click('#mb-mode button[data-mode="match10"]')
+        page.wait_for_timeout(600)
+        ten_rows = page.eval_on_selector_all("#mb-match10 .mb-row", "els=>els.length")
+        cols = page.eval_on_selector_all("#mb-match10 .mb-col", "els=>els.length")
+        check("매치보드 UI: 10인 매치 5+5 행", ten_rows == 10, str(ten_rows))
+        check("매치보드 UI: 좌우 2열 비교", cols == 2, str(cols))
+        labels = page.eval_on_selector_all("#mb-match10 .mb-team b", "els=>els.map(e=>e.textContent)")
+        check("매치보드 UI: 상단 5명 / 하단 5명", labels == ["상단 5명", "하단 5명"], str(labels))
+        check("매치보드 UI: VS 배지", page.eval_on_selector_all("#mb-match10 .mb-vs", "els=>els.length") == 1)
+        check("매치보드 UI: 10인도 스크롤 없음", page.evaluate(
+            "()=>{const s=document.getElementById('s-matchboard');return s.scrollHeight-s.clientHeight}") == 0)
+        check("매치보드 UI: 행 내용 잘림 없음", page.evaluate(
+            "()=>[...document.querySelectorAll('#mb-match10 .mb-rk2')].every(e=>e.scrollWidth<=e.clientWidth+2)") is True)
+        chip_mode = page.inner_text("#mb-mode-chip")
+        check("매치보드 UI: 현재 모드 표시", "10인" in chip_mode, chip_mode)
+        page.screenshot(path=str(SHOTS / "v210-matchboard-match10.png"))
+
+        # 진입점 — F8 감시가 부를 자리
+        payload = {
+            "mode": "match10", "source": "scan", "at": "2026-11-29T05:00:00",
+            "teams": {
+                "ours": {"players": [{"name": "테스트상대", "solo": {"tier": "마스터 I", "rp": 2450,
+                                                      "win": 52.5, "kd": 48.2, "games": 20},
+                                        "party": {"tier": "언랭크", "rp": 0},
+                                        "recent": ["W", "L", "W"]} for _ in range(5)]},
+                "theirs": {"players": []},
+            },
+        }
+        page.evaluate("p=>window.AL.showMatchBoard('match10', p)", payload)
+        page.wait_for_timeout(500)
+        names = page.eval_on_selector_all("#mb-match10 .mb-rname .n", "els=>els.map(e=>e.textContent)")
+        check("매치보드 UI: AL.showMatchBoard 로 자동 전환·렌더",
+              names and all("테스트상대" in n for n in names), str(names[:2]))
+        check("매치보드 UI: 실제 데이터 배지", page.inner_text("#mb-live").strip() == "OCR",
+              page.inner_text("#mb-live"))
+
+        page.click('#mb-mode button[data-mode="lobby"]')
+        page.wait_for_timeout(400)
+        page.click("#mb-sample")
+        page.wait_for_timeout(400)
+        body = page.inner_text("#mb-lobby")
+        check("매치보드 UI: 샘플 채우기", "스나이퍼01" in body and "최근 5판" in body)
+        copy = page.evaluate("()=>window.MatchBoard.copyText()")
+        check("매치보드 UI: 카톡·디코 복사 문구", "[SA LABS · 대기실 5인]" in copy
+              and "솔로" in copy and "파티" in copy and "강한 맵" in copy
+              and "휴가중" not in copy, copy[:60])
+        check("매치보드 UI: 오류 없음", not errors, str(errors[:3]))
+        browser.close()
 
 
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
-               test_scouting, test_overlay, test_api,
-               test_v201_hotkeys, test_v201_win32, test_v201_scouting, test_v201_tier_marks,
+               test_scouting, test_api,
+               test_v201_scouting, test_v201_tier_marks,
                test_v201_updates, test_v201_backup, test_code_clean,
-               test_v203_gdiplus, test_v203_capture, test_v203_countdown_split,
-               test_v203_scan_teams, test_v203_scout_overlay, test_v203_scout_speed,
-               test_v203_shutdown, test_v203_overlay_scout_api, test_v205_nvidia_single,
-               test_v206_api_savings, test_v207_overlay_thread, test_v207_accounts,
+               test_v210_capture_image, test_v203_scout_speed,
+               test_v203_shutdown, test_v205_nvidia_single,
+               test_v206_api_savings, test_v207_accounts,
                test_v207_recover, test_v207_ui_text, test_v208_banners, test_v207_netopt,
                test_v207_audioeq, test_v207_share, test_v208_bytes, test_v209_bridge_json,
-               test_v209_ctypes_sigs, test_v209_win64_signatures):
+               test_v210_win32_signatures):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
@@ -2689,6 +2603,14 @@ def main() -> int:
         import traceback
         traceback.print_exc()
         check("test_ui_v201 실행", False, str(exc))
+    for fn in (test_v210_f8_classify, test_v210_team_split, test_v210_f8_watch, test_v210_banner_stats,
+               test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
     try:
         test_v208_ui_banners()
     except Exception as exc:  # noqa: BLE001

@@ -26,7 +26,10 @@ REPO = "ckdwns04176-star/sa-aim-labs"
 # tag `latest-build` · prerelease 로 올라가므로 목록에서 직접 고른다.
 API_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=10"
 RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
-EXE_NAME = "SA_Aim_Labs.exe"
+# v2.1.0 — 실행 파일 이름을 `SA_Labs.exe` 로 바꿨다.  예전 `SA_Aim_Labs.exe` 사용자는
+#   같은 릴리스의 다른 .exe 자산을 그대로 받아 자기 파일 자리에 덮어쓰므로 그대로 동작한다.
+EXE_NAME = "SA_Labs.exe"
+LEGACY_EXE_NAMES = ("SA_Aim_Labs.exe",)
 
 log = logging.getLogger("updates")
 
@@ -111,6 +114,9 @@ def _exe_asset(release: dict[str, Any]) -> dict[str, Any] | None:
     assets = [a for a in (release.get("assets") or []) if isinstance(a, dict)]
     for asset in assets:
         if str(asset.get("name") or "").lower() == EXE_NAME.lower():
+            return asset
+    for asset in assets:                      # 예전 이름(SA_Aim_Labs.exe) 사용자 호환
+        if str(asset.get("name") or "").lower() in {n.lower() for n in LEGACY_EXE_NAMES}:
             return asset
     for asset in assets:
         if str(asset.get("name") or "").lower().endswith(".exe"):
@@ -362,13 +368,23 @@ def paths_version() -> str:
 
 
 def swap_script(exe_path: str, new_exe: str, *, pid: int | None = None) -> str:
-    """앱을 닫은 뒤 새 .exe 로 교체하고 다시 실행하는 배치 내용."""
+    """앱을 닫은 뒤 새 .exe 로 교체하고 다시 실행하는 배치 내용.
+
+    v2.1.0 — 현재 파일 이름이 예전 이름(`SA_Aim_Labs.exe`)이어도 **같은 자리에
+    덮어써** 그대로 실행한다.  같은 폴더에 새 이름(`SA_Labs.exe`)이 이미 있으면
+    그 파일을 새 버전으로 바꾼다 (이름을 바꾼 뒤의 업데이트).
+    """
     exe = os.path.basename(exe_path) or EXE_NAME
+    if exe.lower() != EXE_NAME.lower():
+        beside = os.path.join(os.path.dirname(os.path.abspath(exe_path)), EXE_NAME)
+        if os.path.isfile(beside):
+            exe_path = beside
+            exe = EXE_NAME
     pid = int(pid or os.getpid())
     lines = [
         "@echo off",
         "chcp 65001 >nul",
-        f"rem SA AIM LABS 자동 업데이트 · pid {pid}",
+        f"rem SA LABS 자동 업데이트 · pid {pid}",
         "timeout /t 2 /nobreak >nul",
         ":wait",
         f"tasklist /FI \"PID eq {pid}\" /NH | find \"{pid}\" >nul",

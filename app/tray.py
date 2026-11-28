@@ -186,13 +186,13 @@ def parse_hotkey(spec: str) -> tuple[int, int] | None:
 class TrayIcon:
     """트레이 아이콘 + 단축키.  `start()` 실패는 조용히 무시된다."""
 
-    def __init__(self, title: str = "SA AIM LABS", icon_path: str | None = None,
+    def __init__(self, title: str = "SA LABS", icon_path: str | None = None,
                  on_toggle: Callable[[], None] | None = None,
                  on_quit: Callable[[], None] | None = None,
                  on_settings: Callable[[], None] | None = None,
                  on_open: Callable[[], None] | None = None,
                  hotkey: str = "Ctrl+Shift+A",
-                 tooltip: str = "SA AIM LABS · 클릭하면 창이 나타납니다") -> None:
+                 tooltip: str = "SA LABS · 클릭하면 창이 나타납니다") -> None:
         self.title = title
         self.icon_path = icon_path
         self.on_toggle = on_toggle

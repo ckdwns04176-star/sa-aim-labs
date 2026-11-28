@@ -27,12 +27,6 @@ from .supabase_sync import DEFAULT_ANON_KEY, DEFAULT_URL
 
 SCHEMA_VERSION = 2
 
-# v2.0.1 — 오버레이 기본 단축키를 F8/F9 → Insert/Home 으로 바꿨다.
-#   설정에 남아 있는 '예전 기본값(F8·F9)' 만 한 번 새 기본값으로 옮긴다.
-#   사용자가 직접 고른 다른 키는 건드리지 않는다.
-HOTKEY_DEFAULTS = {"overlay_hotkey_lobby": "Insert", "overlay_hotkey_scout": "Home"}
-LEGACY_HOTKEY_DEFAULTS = {"overlay_hotkey_lobby": "F8", "overlay_hotkey_scout": "F9"}
-
 # 백업 가져오기 상한 — 손상·악성 파일이 앱 데이터를 망가뜨리지 않게
 BACKUP_MAX_BYTES = 20 * 1024 * 1024
 BACKUP_MAX_DEPTH = 12
@@ -63,20 +57,9 @@ DEFAULTS: dict[str, Any] = {
         "theme": "coral",
         "ui_scale": 100,
         "ui_scale_auto": False,
-        # ── 인게임 오버레이 (v2.0.0 · Win32 순정 창) ──
-        "overlay_enabled": True,
-        "overlay_hotkey_lobby": "Insert",
-        "overlay_hotkey_scout": "Home",
-        "hotkey_defaults_version": 2,
-        "overlay_mapban_seconds": 12,
-        "overlay_party_seconds": 15,
-        "overlay_scan_x": 0,
-        "overlay_scan_y": 0,
-        "overlay_scan_scale": 1.0,
-        "toast_enabled": False,
-        "toast_defaults_version": 1,
-        "toast_position": "br",
-        "toast_auto": True,
+        # ── F8 스크린샷 감시 (v2.1.0 · 인게임 오버레이 대체) ──
+        "f8_watch_enabled": True,
+        "f8_watch_dir": "",        # 빈 값 = 내 문서\SuddenAttack\ScreenShot
         "auto_cloud": True,
     },
     "leaderboard": [],
@@ -101,7 +84,7 @@ DEFAULTS: dict[str, Any] = {
     "account": {"plan": "free", "pro_until": None, "checked_at": None, "email": None},
     "usage": {"date": None, "count": 0},
     "party_presets": [],
-    "overlay": {"last_scan_at": None, "last_scan": [], "last_team": []},
+    "f8_scan": {"last_scan_at": None, "last_scan": []},
     "cache_cleanup_at": None,
 }
 
@@ -172,7 +155,7 @@ def _validate_backup(data: dict[str, Any], raw: dict[str, Any] | None = None) ->
     if not isinstance(data, dict):
         raise ValueError("백업 데이터 형식이 올바르지 않습니다")
     if not ("settings" in data or "leaderboard" in data):
-        raise ValueError("SA AIM LABS 백업 파일이 아닙니다 (settings/leaderboard 없음)")
+        raise ValueError("SA LABS 백업 파일이 아닙니다 (settings/leaderboard 없음)")
     stamp = (raw or {}).get("version", data.get("version"))
     if stamp not in (None, ""):
         try:
@@ -189,10 +172,10 @@ def _validate_backup(data: dict[str, Any], raw: dict[str, Any] | None = None) ->
     if "settings" in data and not isinstance(data["settings"], dict):
         raise ValueError("백업의 settings 가 객체가 아닙니다")
     settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
-    for key in ("nickname", "theme", "toast_position", "overlay_hotkey_lobby", "overlay_hotkey_scout"):
+    for key in ("nickname", "theme", "f8_watch_dir"):
         if key in settings and not isinstance(settings[key], str):
             raise ValueError(f"백업 settings.{key} 값이 문자형이 아닙니다")
-    for key in ("ui_scale", "tilt_interval", "overlay_mapban_seconds", "overlay_party_seconds"):
+    for key in ("ui_scale", "tilt_interval"):
         if key not in settings:
             continue
         value = settings[key]
@@ -203,7 +186,7 @@ def _validate_backup(data: dict[str, Any], raw: dict[str, Any] | None = None) ->
     for row in (data.get("leaderboard") or [])[:50]:
         if not isinstance(row, dict) or not isinstance(row.get("name", ""), str):
             raise ValueError("백업의 순위표 행 형식이 올바르지 않습니다")
-    for key in ("memos", "barracks", "barracks_ids", "play_days", "utils", "overlay", "cloud"):
+    for key in ("memos", "barracks", "barracks_ids", "play_days", "utils", "f8_scan", "cloud"):
         if key in data and not isinstance(data[key], dict):
             raise ValueError(f"백업의 {key} 가 객체가 아닙니다")
     for key in ("barracks_history", "condition_history", "party_presets"):
@@ -241,8 +224,7 @@ class Store:
                     except OSError:
                         pass
                     data = {}
-            self._migrate_hotkeys(data)
-            self._migrate_toast(data)
+            self._migrate_scan_cache(data)
             self.data = _deep_merge(DEFAULTS, data)
             # v1 백업/데이터에 남아 있던 에임 연습 구역은 더 이상 쓰지 않는다.
             for legacy in ("records", "rotation", "more", "attendance", "custom_scenarios"):
@@ -252,43 +234,14 @@ class Store:
             return self.data
 
     @staticmethod
-    def _migrate_hotkeys(raw: dict[str, Any]) -> None:
-        """v2.0.1 — 예전 기본값(F8/F9)만 새 기본값(Insert/Home)으로 한 번 옮긴다.
-
-        사용자가 직접 고른 단축키(F10, Ctrl+F8 등)는 그대로 둔다.
-        """
+    def _migrate_scan_cache(raw: dict[str, Any]) -> None:
+        """v2.1.0 — 예전 오버레이 스캔 캐시(``overlay``)를 ``f8_scan`` 으로 옮긴다."""
         if not isinstance(raw, dict):
             return
-        settings = raw.get("settings")
-        if not isinstance(settings, dict):
-            return
-        if settings.get("hotkey_defaults_version") == 2:
-            return
-        for key, legacy in LEGACY_HOTKEY_DEFAULTS.items():
-            current = str(settings.get(key) or "").strip()
-            if not current or current.upper() == legacy.upper():
-                settings[key] = HOTKEY_DEFAULTS[key]
-        settings["hotkey_defaults_version"] = 2
-
-    @staticmethod
-    def _migrate_toast(raw: dict[str, Any]) -> None:
-        """v2.0.6 — 경기 종료 토스트 감시를 기본 껴짐으로 내린다 (데이터당 한 번).
-
-        예전에는 ``toast_enabled`` 기본값이 True 여서, 저장 파일에는 사용자가 켜지
-        않아도 True 가 적혔다.  그래서 이 버전으로 처음 올라올 때 한 번만 껴 두고
-        (``toast_defaults_version`` 표식을 남긴다) 원하는 사람은 설정 화면의
-        토글로 바로 켤 수 있게 한다.  표식이 있는 뒤에는 사용자가 고른 값이 그대로
-        유지된다.
-        """
-        if not isinstance(raw, dict):
-            return
-        settings = raw.get("settings")
-        if not isinstance(settings, dict):
-            return
-        if settings.get("toast_defaults_version"):
-            return
-        settings["toast_enabled"] = False
-        settings["toast_defaults_version"] = 1
+        old = raw.pop("overlay", None)
+        if isinstance(old, dict) and not raw.get("f8_scan"):
+            raw["f8_scan"] = {"last_scan_at": old.get("last_scan_at"),
+                              "last_scan": old.get("last_scan") or []}
 
     def save(self) -> None:
         with self._lock:
@@ -561,9 +514,10 @@ class Store:
                 self.save()
             return changed
 
-    def overlay_cache(self) -> dict[str, Any]:
+    def scan_cache(self) -> dict[str, Any]:
+        """마지막 스크린샷 스캔 결과 — 매치 보드가 새로 뜰 때 쓴다 (v2.1.0)."""
         with self._lock:
-            return self.data.setdefault("overlay", {"last_scan_at": None, "last_scan": [], "last_team": []})
+            return self.data.setdefault("f8_scan", {"last_scan_at": None, "last_scan": []})
 
     # ------------------------------------------------------------ barracks snapshots
     def barracks_history(self) -> list[dict[str, Any]]:
@@ -686,10 +640,10 @@ class Store:
         except json.JSONDecodeError as exc:
             raise ValueError(f"백업 파일의 JSON 이 손상되었습니다 (줄 {exc.lineno}) ") from exc
         if not isinstance(raw, dict):
-            raise ValueError("SA AIM LABS 백업 파일이 아닙니다 (JSON 최상위가 객체가 아님)")
+            raise ValueError("SA LABS 백업 파일이 아닙니다 (JSON 최상위가 객체가 아님)")
         data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
         if not isinstance(data, dict) or not data:
-            raise ValueError("SA AIM LABS 백업 파일이 아닙니다 (data 없음)")
+            raise ValueError("SA LABS 백업 파일이 아닙니다 (data 없음)")
         _validate_backup(data, raw)
         with self._lock:
             if snapshot and self.path.exists():

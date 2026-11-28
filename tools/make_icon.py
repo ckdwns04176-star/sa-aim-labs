@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the SA AIM LABS app icon (assets/app.ico + ui/assets/app-256.png).
+"""Render the SA LABS app icon (assets/app.ico + ui/assets/app-256.png).
 
 The mark is the app's own logo from the title bar (amber hexagon + cyan reticle),
 not game artwork.  Drawn with Pillow only so no native Cairo is required.

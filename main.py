@@ -1,4 +1,4 @@
-"""SA AIM LABS — desktop entry point (PyWebView, frameless 1440x880).
+"""SA LABS — desktop entry point (PyWebView, frameless 1440x880).
 
 Run from source:
     python main.py                # normal app
@@ -70,7 +70,7 @@ def _serve(port: int) -> int:
     directory = str(paths.ui_dir())
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
     with socketserver.TCPServer(("127.0.0.1", port), handler) as httpd:
-        print(f"SA AIM LABS UI · http://127.0.0.1:{port}/index.html")
+        print(f"SA LABS UI · http://127.0.0.1:{port}/index.html")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
@@ -379,12 +379,14 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001 - 감시 실패가 앱 시작을 막지 않는다
         log.debug("match auto refresh could not start", exc_info=True)
 
-    # ── 인게임 오버레이 단축키(기본 Insert/Home) · 경기 종료 토스트 감시 ──
+    # ── v2.1.0 · F8 스크린샷 폴더 감시 (인게임 오버레이·단축키 대체) ──
+    #   새 스크린샷이 완성되면 조용히 분석해 '매치 보드' 탭만 바꾼다.
+    #   OS 창을 최상단으로 끌어올리지 않는다 (게임 전체화면 방해 금지).
     try:
-        overlay_state = api.start_overlays()
-        log.info("overlays · %s", overlay_state)
-    except Exception:  # noqa: BLE001 - 오버레이 실패가 앱 시작을 막지 않는다
-        log.debug("overlays could not start", exc_info=True)
+        f8_state = api.start_f8_watch()
+        log.info("f8 watch · %s", f8_state)
+    except Exception:  # noqa: BLE001 - 감시 실패가 앱 시작을 막지 않는다
+        log.debug("f8 watch could not start", exc_info=True)
 
     # ── 새 버전 확인 (백그라운드 · 실패해도 조용히) ──
     api.start_update_check()
@@ -534,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
 def _fatal(message: str) -> None:
     """Show a native error box when the webview runtime is missing."""
     text = (
-        "SA AIM LABS를 시작하지 못했습니다.\n\n"
+        "SA LABS를 시작하지 못했습니다.\n\n"
         f"{message}\n\n"
         "Windows 10/11 에서는 'Microsoft Edge WebView2 Runtime' 이 필요합니다.\n"
         "https://developer.microsoft.com/microsoft-edge/webview2/ 에서 설치할 수 있습니다."
@@ -542,7 +544,7 @@ def _fatal(message: str) -> None:
     try:
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(None, text, "SA AIM LABS", 0x10)  # type: ignore[attr-defined]
+        ctypes.windll.user32.MessageBoxW(None, text, "SA LABS", 0x10)  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001
         print(text, file=sys.stderr)
 
