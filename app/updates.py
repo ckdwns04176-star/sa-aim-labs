@@ -151,11 +151,15 @@ def verify_file(path: str | os.PathLike[str], expect: str | None) -> dict[str, A
 
 
 def _download_url(release: dict[str, Any]) -> str:
-    for asset in release.get("assets") or []:
-        name = str(asset.get("name") or "")
-        if name.lower() == EXE_NAME.lower() or name.lower().endswith(".exe"):
-            return str(asset.get("browser_download_url") or "")
-    return str(release.get("html_url") or RELEASES_URL)
+    """자동 업데이트가 받을 주소 — `_exe_asset` 과 **같은 자산**을 가리키게 한다.
+
+    v2.1.1 — latest-build 에 예전 이름(`SA_Aim_Labs.exe`)이 남아 있을 때 첫 .exe 를
+    그대로 주면 새 빌드를 받아 놓고도 digest 가 달라 설치가 막혔다.
+    """
+    asset = _exe_asset(release or {})
+    if asset:
+        return str(asset.get("browser_download_url") or "")
+    return str((release or {}).get("html_url") or RELEASES_URL)
 
 
 def _pick_release(items: list[dict[str, Any]]) -> dict[str, Any] | None:

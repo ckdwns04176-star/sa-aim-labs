@@ -746,6 +746,16 @@ def test_v201_updates() -> None:
     check("업데이트: 교체 스크립트가 기존 exe 백업", ".bak" in updates.swap_script("C:/x/SA_Aim_Labs.exe", "C:/y/SA_Labs.exe"))
     check("업데이트: 새 실행 파일 이름", updates.EXE_NAME == "SA_Labs.exe", updates.EXE_NAME)
     check("업데이트: 예전 이름 자산도 인식", updates._exe_asset({"assets": [{"name": "SA_Aim_Labs.exe"}]}) is not None)
+    # v2.1.1 — latest-build 에 옛 이름 자산이 남이 있을 때 다운로드 주소가 그쪽을 가리키면
+    # 새 빌드를 받아 놓고 digest 불일치로 설치가 막힌다. 이름이 정확한 자산을 우선한다.
+    both = {"html_url": "https://example.com/rel", "assets": [
+        {"name": "SA_Aim_Labs.exe", "digest": "sha256:" + "1" * 64,
+         "browser_download_url": "https://example.com/SA_Aim_Labs.exe"},
+        {"name": "SA_Labs.exe", "digest": "sha256:" + good,
+         "browser_download_url": "https://example.com/SA_Labs.exe"}]}
+    check("v2.1.1 업데이트: 다운로드 주소도 새 이름 자산",
+          updates._download_url(both) == "https://example.com/SA_Labs.exe"
+          and updates.asset_digest(both) == good, updates._download_url(both))
 
 
 def test_ui_v201() -> None:
