@@ -224,20 +224,37 @@ def pick_line(lines: Sequence[str], known: Iterable[str] = ()) -> tuple[str, lis
     return display[winner], [display[key] for key in ordered]
 
 
+def _best_spelling(spellings: Sequence[str], totals: dict[str, float]) -> str:
+    """같은 `nick_key` 로 묶인 철자 중 하나를 고른다 (v2.1.2 1-3).
+
+    **철자별 가중치 합**이 가장 큰 쪽을 쓰고, 같으면 숫자가 포함된 철자를 쓴다
+    (`flsh` 보다 `f1sh`).  그것도 같으면 먼저 나온 철자를 유지한다.
+    """
+    order = {text: -index for index, text in enumerate(spellings)}
+
+    def rank(text: str) -> tuple[float, int, int]:
+        return (totals.get(text, 0.0), int(bool(re.search(r"\d", text))), order.get(text, 0))
+
+    return max(spellings, key=rank)
+
+
 def rank_variants(variants: dict[str, Sequence[str]],
                   known: Iterable[str] = (),
                   *, weights: dict[str, int] | None = None) -> tuple[list[tuple[str, float]], dict[str, list[str]]]:
-    """전처리별 OCR 후보 → 점수 순 ``[(이름, 점수)]`` (v2.1.1).
+    """전처리별 OCR 후보 → 점수 순 ``[(이름, 점수)]`` (v2.1.2).
 
     * raw(원본) · contrast(고대비) · mask(청록·밝은 글자) 세 경로의 글자를 모아
       경로 가중치로 합산한다.  mask 가 닉네임 글자색을 직접 쓰므로 가장 높다.
     * 점수는 **가중 합**만 쓴다(API 확인·유사도는 호출하는 쪽이 결정한다).
+    * 같은 `nick_key` 로 묶인 철자(`flsh`/`f1sh`)는 **철자별 가중치 합**이 큰 쪽을
+      쓴다(v2.1.2 1-3) — v2.1.1 은 가중치가 가장 높은 경로의 철자를 무조건 썼다.
     """
     table = dict(WEIGHTS_VARIANT if weights is None else weights)
     known_list = [str(n).strip() for n in known if str(n or "").strip()]
     totals: dict[str, float] = {}
     frequencies: dict[str, int] = {}
-    display: dict[str, str] = {}
+    spell_totals: dict[str, dict[str, float]] = {}
+    spell_order: dict[str, list[str]] = {}
     method_hits: dict[str, set[str]] = {}
     cleaned_by_method: dict[str, list[str]] = {}
 
@@ -258,14 +275,21 @@ def rank_variants(variants: dict[str, Sequence[str]],
             key = nick_key(cleaned)
             if not key:
                 continue
-            totals[key] = totals.get(key, 0.0) + float(table.get(method, 1))
+            weight = float(table.get(method, 1))
+            totals[key] = totals.get(key, 0.0) + weight
             frequencies[key] = frequencies.get(key, 0) + 1
-            display.setdefault(key, cleaned)
+            by_spell = spell_totals.setdefault(key, {})
+            by_spell[cleaned] = by_spell.get(cleaned, 0.0) + weight
+            spellings = spell_order.setdefault(key, [])
+            if cleaned not in spellings:
+                spellings.append(cleaned)
             method_hits.setdefault(key, set()).add(method)
         cleaned_by_method[method] = cleaned_rows
 
     if not totals:
         return [], cleaned_by_method
+    display = {key: _best_spelling(spell_order.get(key) or [], spell_totals.get(key) or {})
+               for key in totals}
 
     def rank(key: str) -> tuple[float, int, float, int, int, int]:
         text = display[key]

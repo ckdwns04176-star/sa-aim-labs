@@ -2483,6 +2483,24 @@ def test_v212_noise_exact() -> None:
     check("v2.1.2 1-2 잡음 5개는 잡음", missed == [], str(missed))
 
 
+def test_v212_vote_spelling() -> None:
+    """v2.1.2 1-3 — 같은 `nick_key` 안에서는 철자별 가중치 합이 큰 철자를 채택한다."""
+    from app import party_lobby
+
+    first, _ = party_lobby.rank_variants({"mask": ["flsh"], "raw": ["f1sh"],
+                                          "contrast": ["f1sh"]})
+    check("v2.1.2 1-3 철자: mask 한 표보다 raw·contrast 두 표", first[0][0] == "f1sh", str(first))
+    second, _ = party_lobby.rank_variants({"mask": ["상대s등곰둥이"], "raw": ["상대5등곰둥이"],
+                                           "contrast": ["상대5등곰둥이"]})
+    check("v2.1.2 1-3 철자: 숫자로 읽힌 쪽(두 표) 채택",
+          second[0][0] == "상대5등곰둥이", str(second))
+    tie, _ = party_lobby.rank_variants({"raw": ["flsh"], "enlarged": ["f1sh"]})
+    check("v2.1.2 1-3 철자 동점이면 숫자가 포함된 쪽", tie[0][0] == "f1sh", str(tie))
+    check("v2.1.2 1-3 같은 이름의 표는 그대로 합산",
+          first[0][1] == 9.0 and party_lobby.nick_key("flsh") == party_lobby.nick_key("f1sh"),
+          str(first))
+
+
 def test_v210_banner_stats() -> None:
     import tempfile
 
@@ -2827,7 +2845,7 @@ def main() -> int:
         traceback.print_exc()
         check("test_ui_v201 실행", False, str(exc))
     for fn in (test_v210_f8_classify, test_v210_team_split, test_v210_f8_watch, test_v211_ocr_fix,
-               test_v212_known_names, test_v212_noise_exact,
+               test_v212_known_names, test_v212_noise_exact, test_v212_vote_spelling,
                test_v210_banner_stats,
                test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
         try:
