@@ -2471,6 +2471,18 @@ def test_v212_known_names() -> None:
           "known=self._known_names()" in (ROOT / "app" / "api.py").read_text(encoding="utf-8"))
 
 
+def test_v212_noise_exact() -> None:
+    """v2.1.2 1-2 — 잡음 필터가 진짜 닉네임을 버리지 않는다(부분 문자열 → 정확 일치)."""
+    from app import f8watch
+
+    kept = ["스나이퍼킹", "준비완료", "teamkill", "rankerA", "진짜초대장", "솔"]
+    dropped = ["초대", "Red Team", "파티 이탈", "12.5", "s"]
+    wrong = [name for name in kept if f8watch.is_noise(name)]
+    missed = [name for name in dropped if not f8watch.is_noise(name)]
+    check("v2.1.2 1-2 진짜 닉네임 6개는 잡음 아님", wrong == [], str(wrong))
+    check("v2.1.2 1-2 잡음 5개는 잡음", missed == [], str(missed))
+
+
 def test_v210_banner_stats() -> None:
     import tempfile
 
@@ -2815,7 +2827,7 @@ def main() -> int:
         traceback.print_exc()
         check("test_ui_v201 실행", False, str(exc))
     for fn in (test_v210_f8_classify, test_v210_team_split, test_v210_f8_watch, test_v211_ocr_fix,
-               test_v212_known_names,
+               test_v212_known_names, test_v212_noise_exact,
                test_v210_banner_stats,
                test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
         try:
