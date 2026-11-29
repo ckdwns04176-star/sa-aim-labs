@@ -1,6 +1,7 @@
 """스크린샷 파일 OCR (Windows 전용 · 표준 라이브러리만).
 
-v2.1.0 — 인게임 오버레이를 걷어 내고 **`F8` 스크린샷 파일**을 읽는다.
+v2.1.1 — 인게임 오버레이를 걷어 내고 **`F8` 스크린샷 파일**을 읽는다.
+            여러 영역을 **한 번의 PowerShell**(raw·contrast·mask)로 읽는 `ocr_crops_batch` 추가.
 서든어택은 `F8` 을 누르면 `내 문서\\SuddenAttack\\ScreenShot` 에 JPG 를 남기므로,
 앱은 화면을 직접 캡처(CopyFromScreen)하지 않고 **파일 한 장**만 열어 OCR 한다.
 덕분에 DPI·해상도 배율·게임 창 위치와 무관하고, 게임 화면을 건드리지 않는다.
@@ -132,6 +133,8 @@ public static class SaFast {
     }
 
     // 청록 닉네임 + 밝은 흰색/금색 닉네임 → 검정 글자 마스크.
+    // v2.1.1 — 임계값을 낮춰(밝기 120) 얇은 획(메·습·김·샌)이 끊기지 않게 하고,
+    //          배경 남색·카드 테두리가 청록으로 새지 않도록 색 조건은 조금 조인다.
     public static Bitmap Mask(Bitmap src) {
         int w, h;
         byte[] px = Load(src, out w, out h);
@@ -139,9 +142,9 @@ public static class SaFast {
         for (int i = 0; i < w * h; i++) {
             int b = px[i * 4], g = px[i * 4 + 1], r = px[i * 4 + 2];
             int lum = (r * 299 + g * 587 + b * 114) / 1000;
-            bool cyan = (g - r) >= 18 && (b - r) >= 18
-                        && g >= 82 && b >= 82 && Math.Abs(g - b) <= 115;
-            bool bright = lum >= 150;
+            bool cyan = (g - r) >= 20 && (b - r) >= 20
+                        && g >= 70 && b >= 70 && Math.Abs(g - b) <= 90;
+            bool bright = lum >= 120;
             gray[i] = (cyan || bright) ? (byte)0 : (byte)255;
         }
         return FromGray(w, h, gray);
@@ -282,6 +285,89 @@ ConvertTo-Json -InputObject @{
   errors = @($errors)
 } -Compress -Depth 6
 """
+
+
+# ---------------------------------------------------------------- 배치 OCR (v2.1.1)
+# v2.1.0 은 슬롯마다 PowerShell 을 새로 띄웠다(한 번에 1~2초).  5칸·10칸을 읽으면
+# 5~10초가 그냥 사라졌다.  v2.1.1 부터는 **한 프로세스에서** 여러 영역을 읽는다.
+#   * 파일은 한 번만 연다(SaFast.ToArgb) → 크롭·확대·전처리를 메모리에서.
+#   * 영역마다 raw / contrast / mask 세 가지 전처리를 돌려 후보를 모은다.
+#     (mask = 청록·밝은 글자만 남긴 흑백 — 대기실 닉네임 줄에 가장 강하다)
+#   * 좌표는 크롭 기준 원본 픽셀(배율로 나눈 값)로 돌려준다. 원본 좌표는 Python 이 더한다.
+_BATCH_SCRIPT = _OCR_HEAD + r"""
+$path = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('__PATH_B64__'))
+$jobsJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('__JOBS_B64__'))
+$jobs = @($jobsJson | ConvertFrom-Json)
+$out = @()
+$errors = @()
+$full = $null
+try {
+  $full = [System.Drawing.Bitmap]::FromFile($path)
+  $work = [SaFast]::ToArgb($full)
+  foreach ($job in $jobs) {
+    $jid = [string]$job.id
+    $jx = [int]$job.x
+    $jy = [int]$job.y
+    $jw = [int]$job.w
+    $jh = [int]$job.h
+    $jscale = [int]$job.scale
+    if ($jscale -lt 1) { $jscale = 1 }
+    if ($jw -lt 1 -or $jh -lt 1) { $jw = $work.Width; $jh = $work.Height; $jx = 0; $jy = 0 }
+    $variants = @($job.variants)
+    if ($variants.Count -lt 1) { $variants = @('raw') }
+    $base = $null
+    $variantOut = @{}
+    $jobOk = $true
+    try {
+      $base = [SaFast]::Crop($work, $jx, $jy, $jw, $jh)
+      foreach ($variant in $variants) {
+        $lines = @()
+        $img = $null
+        $big = $null
+        $ownImg = $false
+        try {
+          if ($variant -eq 'contrast') { $img = [SaFast]::Contrast($base); $ownImg = $true }
+          elseif ($variant -eq 'mask') { $img = [SaFast]::Mask($base); $ownImg = $true }
+          else { $img = $base }
+          $big = [SaFast]::Scale($img, $jscale)
+          Add-OcrLineBoxes $big ([ref]$lines) $jscale
+        } catch {
+          $jobOk = $false
+          $errors += ($jid + '/' + [string]$variant + ': ' + $_.Exception.Message)
+        } finally {
+          if ($big) { $big.Dispose() }
+          if ($ownImg -and $img) { $img.Dispose() }
+        }
+        $variantOut[[string]$variant] = @($lines)
+      }
+    } catch {
+      $jobOk = $false
+      $errors += ($jid + ': ' + $_.Exception.Message)
+    } finally {
+      if ($base) { $base.Dispose() }
+    }
+    $out += @{
+      id = $jid; ok = $jobOk
+      crop = @{ x = $jx; y = $jy; w = $jw; h = $jh }
+      scale = $jscale; lines = $variantOut
+    }
+  }
+  $work.Dispose()
+} catch {
+  $errors += $_.Exception.Message
+} finally {
+  if ($full) { $full.Dispose() }
+}
+ConvertTo-Json -InputObject @{
+  ok = ($errors.Count -eq 0 -and $out.Count -gt 0)
+  count = $out.Count
+  jobs = @($out)
+  errors = @($errors)
+} -Compress -Depth 8
+"""
+
+# 전처리 후보의 이름 — 결과 dict 의 키이자 투표 가중치의 기준
+VARIANTS = ("raw", "contrast", "mask")
 
 
 def available() -> bool:
@@ -432,3 +518,93 @@ def ocr_image(path: str | os.PathLike[str], *, crop: Sequence[int] | None = None
         "errors": [str(e)[:200] for e in (data.get("errors") or [])][:6],
         "message": f"{len(lines)}줄 인식" if lines else "OCR 문자를 찾지 못했습니다",
     }
+
+
+def crop_job(rect: Sequence[int], *, scale: int = 4, variants: Sequence[str] = VARIANTS,
+             label: str = "") -> dict[str, Any]:
+    """배치 OCR 한 칸 — (x, y, w, h) 원본 픽셀 + 배율 + 전처리 목록."""
+    x, y, w, h = (max(0, int(v)) for v in list(rect)[:4])
+    return {"id": str(label or f"{x}_{y}"), "x": x, "y": y, "w": w, "h": h,
+            "scale": max(1, int(scale)),
+            "variants": [v for v in variants if v in VARIANTS] or ["raw"]}
+
+
+def ocr_crops_batch(path: str | os.PathLike[str], jobs: Sequence[dict[str, Any]], *,
+                    timeout: float = 45.0) -> list[dict[str, Any]]:
+    """여러 영역을 **PowerShell 한 번**으로 읽는다 — 영역마다 전처리별 줄 목록.
+
+    돌려주는 것은 ``jobs`` 와 같은 순서의 목록이고 한 칸은::
+
+        {"ok": bool, "id": str, "crop": {...}, "scale": int,
+         "variants": {"raw": [{"text","x","y","w","h"}], "contrast": [...], "mask": [...]},
+         "lines": [모든 전처리 줄], "count": int, "errors": [...]}
+
+    좌표는 **원본 이미지 기준**(자른 영역의 x·y 를 더한 값)이다.  실패해도 예외를
+    던지지 않고 빈 결과를 돌려주므로 호출 쪽이 한 영역씩 읽는 옛 방식으로
+    되돌릴 수 있다.
+    """
+    target = os.fspath(path)
+    empty = [{"ok": False, "id": str((job or {}).get("id") or ""),
+              "crop": {k: int((job or {}).get(k) or 0) for k in ("x", "y", "w", "h")},
+              "scale": int((job or {}).get("scale") or 1),
+              "variants": {}, "lines": [], "count": 0, "errors": []}
+             for job in (jobs or [])]
+    if not jobs:
+        return []
+    if not os.path.isfile(target):
+        return [dict(row, message="스크린샷 파일이 없습니다") for row in empty]
+    prepared = []
+    for job in jobs:
+        row = dict(job or {})
+        row["id"] = str(row.get("id") or f"{row.get('x', 0)}_{row.get('y', 0)}")
+        row["scale"] = max(1, int(row.get("scale") or 1))
+        row["variants"] = [v for v in (row.get("variants") or list(VARIANTS)) if v in VARIANTS] or ["raw"]
+        row["x"], row["y"], row["w"], row["h"] = (int(row.get(k) or 0) for k in ("x", "y", "w", "h"))
+        prepared.append(row)
+    script = _fill(_BATCH_SCRIPT, PATH_B64=_b64(target),
+                   JOBS_B64=_b64(json.dumps(prepared, ensure_ascii=False)))
+    data = _run(script, timeout=timeout)
+    raw_jobs = data.get("jobs")
+    if isinstance(raw_jobs, dict):
+        raw_jobs = [raw_jobs]
+    if not isinstance(raw_jobs, list) or not raw_jobs:
+        message = str(data.get("message") or "OCR 응답을 받지 못했습니다")[:300]
+        return [dict(row, message=message, supported=available()) for row in empty]
+    by_id: dict[str, dict[str, Any]] = {}
+    for item in raw_jobs:
+        if isinstance(item, dict):
+            by_id[str(item.get("id") or "")] = item
+    out: list[dict[str, Any]] = []
+    for index, job in enumerate(prepared):
+        item = by_id.get(job["id"]) or (raw_jobs[index] if index < len(raw_jobs) else {})
+        origin = (int((item.get("crop") or {}).get("x") or job["x"]),
+                  int((item.get("crop") or {}).get("y") or job["y"]))
+        groups: dict[str, list[dict[str, Any]]] = {}
+        raw_variants = item.get("lines") if isinstance(item.get("lines"), dict) else {}
+        for name in job["variants"]:
+            rows = raw_variants.get(name) if isinstance(raw_variants, dict) else None
+            if isinstance(rows, dict):
+                rows = [rows]
+            groups[name] = _clean_lines(rows or [], origin)
+        merged: list[dict[str, Any]] = []
+        seen: set[tuple[str, int, int]] = set()
+        for rows in groups.values():
+            for row in rows:
+                key = (row["text"], row["x"] // 4, row["y"] // 4)
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(row)
+        merged.sort(key=lambda row: (row["y"], row["x"]))
+        out.append({
+            "ok": bool(item.get("ok")) or bool(merged),
+            "id": job["id"],
+            "crop": {"x": origin[0], "y": origin[1], "w": job["w"], "h": job["h"]},
+            "scale": int(item.get("scale") or job["scale"]),
+            "variants": groups,
+            "lines": merged,
+            "count": len(merged),
+            "errors": [str(e)[:200] for e in (item.get("errors") or data.get("errors") or [])][:6],
+            "supported": available(),
+        })
+    return out

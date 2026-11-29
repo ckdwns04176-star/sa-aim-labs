@@ -1497,7 +1497,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.1.0: 버전 2.1.0", paths_mod.APP_VERSION == "2.1.0", paths_mod.APP_VERSION)
+    check("v2.1.1: 버전 2.1.1", paths_mod.APP_VERSION == "2.1.1", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -2149,9 +2149,9 @@ def test_v210_f8_classify() -> None:
               abs(rects[0][0] - width * 0.03) <= 2
               and abs((rects[-1][0] + rects[-1][2]) - width * 0.97) <= 2,
               str(rects[0]) + " / " + str(rects[-1]))
-        check(f"F8 슬롯({label}): 세로 46%~54%",
-              abs(rects[0][1] - height * 0.455) <= 2
-              and abs(rects[0][1] + rects[0][3] - height * 0.545) <= 2, str(rects[0]))
+        check(f"F8 슬롯({label}): 세로 46.2%~54.6%",
+              abs(rects[0][1] - height * 0.462) <= 2
+              and abs(rects[0][1] + rects[0][3] - height * 0.546) <= 2, str(rects[0]))
         lines = _f8_lines((width, height), "lobby_party")
         rows = f8watch.lobby_rows(lines, rects)
         check(f"F8 대기실({label}): 닉네임·클랜 분리",
@@ -2258,6 +2258,139 @@ def test_v210_f8_watch() -> None:
     check("F8 감시: 파일 직접 분석", direct.get("ok") is True and seen[-1] == "pick.png", str(seen[-1]))
     check("F8 감시: 잘못된 확장자 무시", f8watch.is_image(Path("a.txt")) is False
           and f8watch.is_image(Path("a.JPG")) is True)
+
+
+def test_v211_ocr_fix() -> None:
+    """v2.1.1 — 실제 F8 스샷 실기 케이스: 클랜명 오채택 · 특수문자 · 10인 판별/분리 · API 투표."""
+    from app import capture, f8watch, party_lobby
+
+    # ── 1. 특수문자·자모 닉네임 보존 (제보: 뽀헤♡ → 뽀헤, 배둥이'-^ → 배둥이)
+    for raw in ("뽀헤♡", "배둥이'-^", "ㅎㅎㅋㅋㄴㄴ", "백번김구운선샌", "상대5등곱등이", "f1sh"):
+        check(f"v2.1.1 특수문자 보존: {raw}", party_lobby.clean_ocr_text(raw) == raw,
+              repr(party_lobby.clean_ocr_text(raw)))
+    check("v2.1.1 대괄호·공백은 정리", party_lobby.clean_ocr_text("[만월] 메드") == "메드",
+          repr(party_lobby.clean_ocr_text("[만월] 메드")))
+    check("v2.1.1 자모 닉네임은 노이즈 아님",
+          not f8watch.is_noise("ㅎㅎㅋㅋㄴㄴ") and not f8watch.is_noise("뽀헤♡")
+          and f8watch.is_noise("s") and f8watch.is_noise("w"))
+
+    # ── 2. 대기실: 클랜명(아래 줄)이 절대로 닉네임으로 새지 않는다 (제보 #1)
+    width, height = 1920, 1080
+    rects = [f8watch.pad_rect(rect, (width, height)) for rect in f8watch.lobby_slot_rects((width, height))]
+    names = [("메드", "만월"), ("f1sh", ""), ("뽀헤♡", "마교"), ("공습", "마교"),
+             ("백번김구운선샌", "마교")]
+    lines: list[dict] = []
+    for (name, clan), rect in zip(names, rects):
+        center = rect[0] + rect[2] // 2
+        lines.append({"text": name, "x": center - 30, "y": 516, "w": 60, "h": 19})
+        if clan:
+            lines.append({"text": clan, "x": center - 20, "y": 552, "w": 40, "h": 18})
+    rows = f8watch.lobby_rows(lines, rects, height=height)
+    check("v2.1.1 대기실: 닉네임 5칸",
+          [row["name"] for row in rows] == ["메드", "f1sh", "뽀헤♡", "공습", "백번김구운선샌"],
+          str([row["name"] for row in rows]))
+    check("v2.1.1 대기실: 클랜명은 clan 칸",
+          [row["clan"] for row in rows] == ["만월", "", "마교", "마교", "마교"],
+          str([row["clan"] for row in rows]))
+
+    # 닉네임 줄을 못 읽고 클랜 줄만 읽힌 경우 → 이름을 비우고 클랜을 닉네임으로 쓰지 않는다
+    broken = [line for line in lines if not (line["text"] == "공습")]
+    broken_rows = f8watch.lobby_rows(broken, rects, height=height)
+    check("v2.1.1 대기실: 클랜명만 읽힌 칸은 닉네임 비움",
+          broken_rows[3]["name"] == "" and broken_rows[3]["clan"] == "마교", str(broken_rows[3]))
+
+    # 4:3 해상도에서도 같은 분리 (Y 비율 기준)
+    rects43 = [f8watch.pad_rect(rect, (1440, 1080)) for rect in f8watch.lobby_slot_rects((1440, 1080))]
+    lines43 = [{"text": "메드", "x": rects43[0][0] + 40, "y": 525, "w": 60, "h": 19},
+               {"text": "만월", "x": rects43[0][0] + 40, "y": 561, "w": 40, "h": 18}]
+    rows43 = f8watch.lobby_rows(lines43, rects43, height=1080)
+    check("v2.1.1 대기실(4:3): 닉네임/클랜 분리",
+          rows43[0]["name"] == "메드" and rows43[0]["clan"] == "만월", str(rows43[0]))
+
+    # ── 3. 10인: Blue Team 라벨 하나만 읽혀도 판별 + 1~2명만 읽혀도 버리지 않는다
+    check("v2.1.1 10인: Blue Team 하나로 판별",
+          f8watch.classify([{"text": "Blue Team", "x": 956, "y": 424, "w": 110, "h": 24}]) == "match10")
+    check("v2.1.1 10인: Red Team 하나로 판별", f8watch.team_label("Red Team") == "red"
+          and f8watch.team_label("Biue Tean") == "blue" and f8watch.team_label("READY") == "")
+
+    small = [{"text": "Blue Team", "x": 956, "y": 424, "w": 110, "h": 24},
+             {"text": "f1sh", "x": 220, "y": 662, "w": 60, "h": 16},
+             {"text": "메드", "x": 700, "y": 662, "w": 50, "h": 16}]
+    tiny = f8watch.team_rows(small, size=(1280, 720))
+    check("v2.1.1 10인: 하단 2명만 읽혀이도 살림",
+          [row["name"] for row in tiny["bottom"]] == ["f1sh", "메드"], str(tiny["bottom"]))
+
+    xs = [196, 380, 560, 735, 915]
+    red = ["호떡쥐", "김훗최", "배둥이'-^", "유서닝", "ㅎㅎㅋㅋㄴㄴ"]
+    blue = ["f1sh", "상대5등곱등이", "백번김구운선샌", "메드", "뽀헤♡"]
+    full = [{"text": "Red Team", "x": 196, "y": 32, "w": 100, "h": 22},
+            {"text": "Blue Team", "x": 956, "y": 424, "w": 110, "h": 24},
+            {"text": "9", "x": 620, "y": 320, "w": 20, "h": 40}]
+    full += [{"text": name, "x": x + 20, "y": 272, "w": 100, "h": 16} for x, name in zip(xs, red)]
+    full += [{"text": name, "x": x + 20, "y": 662, "w": 100, "h": 16} for x, name in zip(xs, blue)]
+    # 오른쪽 스카우터 (L) 오버레이·왼쪽 채팅 잡음은 x 범위 밖
+    full += [{"text": "스카우터 (L)", "x": 1140, "y": 600, "w": 120, "h": 16},
+             {"text": "남은시간 : 11초", "x": 1140, "y": 660, "w": 120, "h": 16}]
+    split = f8watch.team_rows(full, size=(1280, 720))
+    check("v2.1.1 10인: 상단 5명", [row["name"] for row in split["top"]] == red,
+          str([row["name"] for row in split["top"]]))
+    check("v2.1.1 10인: 하단 5명", [row["name"] for row in split["bottom"]] == blue,
+          str([row["name"] for row in split["bottom"]]))
+    crop = f8watch.team_crop((1280, 720))
+    check("v2.1.1 10인: 크롭 가로 13%~87%",
+          abs(crop[0] - 1280 * 0.13) <= 2 and abs(crop[0] + crop[2] - 1280 * 0.87) <= 2, str(crop))
+
+    # ── 4. 다중 전처리 투표 + NEXON API 확인
+    variants = {"raw": ["디드"], "contrast": ["메드"], "mask": ["메드"]}
+    ranked, _cleaned = party_lobby.rank_variants(variants)
+    check("v2.1.1 투표: mask·contrast 합의가 raw 하나를 이긴다", ranked[0][0] == "메드", str(ranked))
+    check("v2.1.1 투표: mask 가중치가 가장 큼",
+          party_lobby.WEIGHTS_VARIANT["mask"] > party_lobby.WEIGHTS_VARIANT["contrast"]
+          > party_lobby.WEIGHTS_VARIANT["raw"])
+    tie = [("디드", 6.0), ("메드", 6.0)]
+    check("v2.1.1 API 확인: 존재하는 후보를 우선", party_lobby.choose_confirmed(tie, {"메드"}) == "메드")
+    check("v2.1.1 API 확인: 확인된 후보가 없으면 투표 1위",
+          party_lobby.choose_confirmed(tie, set()) == "디드")
+    check("v2.1.1 API 확인: 점수가 크게 뒤지면 안 바꿈",
+          party_lobby.choose_confirmed([("마교", 8.0), ("마르", 2.0)], {"마르"}) == "마교")
+
+    seen: list[list[str]] = []
+
+    def verify(names):
+        seen.append(list(names))
+        return [name for name in names if name in {"메드", "f1sh"}]
+
+    confirmed = f8watch._ask_confirm(verify, {"s0": [("디드", 6.0), ("메드", 6.0)],
+                                               "s1": [("f1sh", 6.0)]})
+    check("v2.1.1 API 확인: 후보를 한 번에 물어본다",
+          confirmed == {"메드", "f1sh"} and seen and len(seen) == 1, str(seen))
+    check("v2.1.1 API 확인: 조회 실패는 무시",
+          f8watch._ask_confirm(lambda names: (_ for _ in ()).throw(RuntimeError("x")),
+                               {"s0": [("가나", 4.0), ("다라", 4.0)]}) == set())
+
+    # ── 5. 배치 OCR (한 번의 PowerShell 로 여러 영역 · 여러 전처리)
+    check("v2.1.1 배치: Mask 전처리가 실제로 호출됨",
+          "[SaFast]::Mask($base)" in capture._BATCH_SCRIPT
+          and "[SaFast]::Contrast($base)" in capture._BATCH_SCRIPT)
+    check("v2.1.1 배치: 영역 반복·전처리 반복",
+          "foreach ($job in $jobs)" in capture._BATCH_SCRIPT
+          and "foreach ($variant in $variants)" in capture._BATCH_SCRIPT)
+    check("v2.1.1 배치: 확대 배율은 영역마다 따로",
+          "$jscale = [int]$job.scale" in capture._BATCH_SCRIPT)
+    check("v2.1.1 배치: 마스크 임계값 강화(밝기 120)", "lum >= 120" in capture._CS_HELPER)
+    job = capture.crop_job((10, 20, 30, 40), scale=5, variants=("mask", "raw", "x"), label="s0")
+    check("v2.1.1 배치: 작업 정의",
+          job == {"id": "s0", "x": 10, "y": 20, "w": 30, "h": 40, "scale": 5,
+                  "variants": ["mask", "raw"]}, str(job))
+    empty = capture.ocr_crops_batch(ROOT / "tests" / "shots" / "없는파일.png",
+                                    [capture.crop_job((0, 0, 10, 10), label="a")])
+    check("v2.1.1 배치: 파일이 없으면 빈 결과(예외 없음)",
+          isinstance(empty, list) and empty and empty[0]["ok"] is False
+          and empty[0]["variants"] == {}, str(empty)[:120])
+    check("v2.1.1 분석: verify 인자를 받는다",
+          "verify" in f8watch.analyze.__code__.co_varnames)
+    check("v2.1.1 앱: NEXON 확인 훅 연결",
+          "verify=self._f8_verify" in (ROOT / "app" / "api.py").read_text(encoding="utf-8"))
 
 
 def test_v210_banner_stats() -> None:
@@ -2603,7 +2736,8 @@ def main() -> int:
         import traceback
         traceback.print_exc()
         check("test_ui_v201 실행", False, str(exc))
-    for fn in (test_v210_f8_classify, test_v210_team_split, test_v210_f8_watch, test_v210_banner_stats,
+    for fn in (test_v210_f8_classify, test_v210_team_split, test_v210_f8_watch, test_v211_ocr_fix,
+               test_v210_banner_stats,
                test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
         try:
             fn()

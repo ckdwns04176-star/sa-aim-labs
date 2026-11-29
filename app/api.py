@@ -18,6 +18,7 @@ import platform
 import re
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -3499,9 +3500,10 @@ class Api:
             if target is None:
                 return self._err(f"스크린샷이 없습니다 · {self.f8_dir()}")
             result = self._f8_watcher().analyze_file(target)
-            board = self.f8_board(path=str(target))
-            return {"ok": bool(result.get("ok")), "analysis": result, "board": board.get("board"),
-                    "message": result.get("message") or "", "board_message": board.get("message") or ""}
+            built = self._f8_build(result, live=True)
+            return {"ok": bool(result.get("ok")), "analysis": result, "board": built.get("board"),
+                    "message": result.get("message") or "",
+                    "board_message": built.get("message") or ""}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
@@ -3511,7 +3513,7 @@ class Api:
             target = Path(path) if str(path or "").strip() else self._f8_latest()
             if target is None:
                 return self._err("스크린샷이 없습니다")
-            result = f8watch.analyze(str(target))
+            result = f8watch.analyze(str(target), verify=self._f8_verify)
             return self._f8_build(result, live=live)
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -3529,8 +3531,8 @@ class Api:
     _f8_latest._serializable = False  # type: ignore[attr-defined]
 
     def _f8_analyze(self, path: str) -> dict[str, Any]:
-        """감시 스레드가 부르는 분석 — OCR 결과만 (NEXON 호출 없음)."""
-        result = f8watch.analyze(path)
+        """감시 스레드가 부르는 분석 — OCR + NEXON 존재 확인(짧게), 스카우팅은 따로."""
+        result = f8watch.analyze(path, verify=self._f8_verify)
         if result.get("ok") and result.get("names"):
             rows = [{"slot": i, "name": name, "status": "ocr"}
                     for i, name in enumerate(result.get("names") or [])]
@@ -3545,6 +3547,46 @@ class Api:
         return result
 
     _f8_analyze._serializable = False  # type: ignore[attr-defined]
+
+    def _f8_verify(self, names: Sequence[str]) -> set[str]:
+        """OCR 후보 중 **실제 존재하는 닉네임**만 돌려준다 (v2.1.1).
+
+        `디드` vs `메드` 같은 한 글자 오인식을 API 로 가린다.  후보는 슬롯당 3개씩
+        최대 24건이고 병렬로 2.5초 안에 끝낸다.  실패·한도 초과는 조용히 무시하고
+        OCR 투표 결과를 그대로 쓴다(분석을 막지 않는다).
+        """
+        wanted = [str(name).strip() for name in (names or []) if str(name or "").strip()][:24]
+        if len(wanted) <= 1:
+            return set()
+        try:
+            client = self._client()
+        except Exception:  # noqa: BLE001 - 키·프록시가 없으면 확인만 건너뛴다
+            return set()
+
+        def _one(name: str) -> str:
+            try:
+                client.resolve_ouid(name)
+                return name
+            except Exception:  # noqa: BLE001 - 없는 닉네임·오류는 '미확인'
+                return ""
+
+        found: set[str] = set()
+        pool = ThreadPoolExecutor(max_workers=6)
+        try:
+            futures = [pool.submit(_one, name) for name in wanted]
+            done, _pending = futures_wait(futures, timeout=2.5)
+            for future in done:
+                try:
+                    got = future.result()
+                except Exception:  # noqa: BLE001
+                    got = ""
+                if got:
+                    found.add(got)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return found
+
+    _f8_verify._serializable = False  # type: ignore[attr-defined]
 
     def _f8_build(self, result: dict[str, Any], *, live: bool = True) -> dict[str, Any]:
         """OCR 결과 → 매치 보드 payload (없는 사람만 NEXON API 로 병렬 조회)."""

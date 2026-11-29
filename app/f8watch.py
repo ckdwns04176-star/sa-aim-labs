@@ -1,4 +1,4 @@
-"""`F8` 스크린샷 폴더 감시 · 대기실/10인 자동 판별 (v2.1.0).
+"""`F8` 스크린샷 폴더 감시 · 대기실/10인 자동 판별 (v2.1.1).
 
 서든어택은 `F8` 을 누르면 스크린샷을 `내 문서\\SuddenAttack\\ScreenShot` 에 남긴다.
 이 모듈은 그 폴더를 조용히 지켜보다가 **새 파일이 완성되면 한 번만** 읽어서
@@ -45,8 +45,21 @@ KEEP_PROCESSED = 240
 
 # 대기실 5칸 — 카드가 화면 가로 3%~97% 를 5등분한다
 LOBBY_X0, LOBBY_X1 = 0.030, 0.970
-LOBBY_BAND_Y0, LOBBY_BAND_Y1 = 0.455, 0.545
+# v2.1.1 — 닉네임 줄(≈46.5~51.0%)과 클랜 줄(≈51.3~54.5%)을 **함께 자르고**
+# 한 슬롯 안에서 위줄=닉네임·아랫줄=클랜으로 나뉜다.  v2.1.0 은 닉네임 읽기가
+# 실패하면 아랫줄 클랜명(`마교`)을 `names[0]` 으로 채택했다(제보 #1).
+LOBBY_BAND_Y0, LOBBY_BAND_Y1 = 0.462, 0.546
+# 한 줄만 읽혔을 때 이 비율(화면 높이) 아래에 있으면 클랜 줄 → 닉네임으로 쓰지 않는다.
+LOBBY_NAME_MAX_Y = 0.512
+# 같은 슬롯에서 두 줄 중심이 이 비율(화면 높이) 이상 떨어져 있으면 다른 줄(닉네임/클랜).
+CLAN_ROW_GAP = 0.024
 LOBBY_SLOTS = 5
+
+# 10인 로딩 화면 — 팝업 본문만 본다(왼쪽 채팅창·오른쪽 스카우터 (L) 오버레이 제외)
+TEAM_X0, TEAM_X1 = 0.130, 0.870
+TEAM_Y0, TEAM_Y1 = 0.060, 0.970
+# 팀 라벨(`Red Team`)과 그 아래 닉네임 줄의 간격 — 실측 약 0.33×화면 높이
+TEAM_LABEL_OFFSET = 0.33
 
 # 대기실 판별 문구 (공백 제거·소문자로 비교)
 CLAN_WORDS = ("파티전투력", "용병초대", "클랜랭크", "클랜랭크전")
@@ -129,13 +142,13 @@ def classify(lines: Sequence[dict[str, Any]]) -> str | None:
     """OCR 줄들 → 화면 종류.  확신이 없으면 ``None`` (지어내지 않는다)."""
     if not lines:
         return None
+    # v2.1.1 — `Red Team` **또는** `Blue Team` 하나만 읽혀도 10인 화면이다.
+    # (v2.1.0 은 둘 다 읽혀야 하거나 닉네임 두 줄을 요구해 10인을 못 알아봤다)
+    if any(team_label((line or {}).get("text")) for line in lines):
+        return "match10"
     packed = " ".join(norm((line or {}).get("text")) for line in lines).replace(" ", "")
     if "redteam" in packed and "blueteam" in packed:
         return "match10"
-    if "redteam" in packed or "blueteam" in packed:
-        # 한쪽 라벨만 읽혔어도 닉네임 두 줄이 있으면 10인 화면이다
-        if len(team_rows(lines).get("clusters") or []) >= 2:
-            return "match10"
     if has_any(lines, CLAN_WORDS):
         return "lobby_clan"
     if has_any(lines, TOURNAMENT_WORDS):
@@ -145,8 +158,41 @@ def classify(lines: Sequence[dict[str, Any]]) -> str | None:
     return None
 
 
+def team_label(text: Any) -> str:
+    """OCR 한 줄 → ``"red"`` / ``"blue"`` / ``""`` (``Red Team`` · ``Blue Team`` 라벨).
+
+    `Biue Tean` 처럼 한두 글자가 깨져도 잡되, `Ready` 같은 단어는 팀 라벨이 아니다
+    (`team` 계열 철자가 있을 때만 인정).
+    """
+    letters = re.sub(r"[^a-z]", "", str(text or "").lower())
+    if not 3 <= len(letters) <= 14:
+        return ""
+    has_team = any(part in letters for part in
+                   ("team", "tean", "tearn", "teem", "taam", "tcam", "1eam"))
+    blue = letters.startswith(("blue", "biue", "b1ue", "blve", "biue"))
+    red = letters.startswith(("red", "ned", "rea", "rec", "rer", "jed"))
+    if not has_team:
+        if letters in ("red", "ned", "blue", "biue", "b1ue"):
+            return "red" if letters[0] in "rn" else "blue"
+        return ""
+    if blue:
+        return "blue"
+    if red:
+        return "red"
+    if letters[:1] == "b":
+        return "blue"
+    if letters[:1] in ("r", "n"):
+        return "red"
+    return ""
+
+
 def lobby_slot_rects(size: tuple[int, int] | None) -> list[tuple[int, int, int, int]]:
-    """대기실 5칸 닉네임 밴드 — 비율만 쓴다 (해상도 무관)."""
+    """대기실 5칸 닉네임+클랜 밴드 — 비율만 쓴다 (해상도 무관).
+
+    v2.1.1 — 밴드를 ``46.2%~54.6%`` 로 잡아 **닉네임 바로 아래 클랜 줄까지** 함께
+    가져온다.  닉네임과 클랜을 슬롯 안에서 Y 로 갈라(``lobby_rows``) 클랜명이
+    닉네임으로 새는 것을 막는다.
+    """
     width, height = (int(size[0]), int(size[1])) if size else (1920, 1080)
     if width <= 0 or height <= 0:
         width, height = 1920, 1080
@@ -162,11 +208,36 @@ def lobby_slot_rects(size: tuple[int, int] | None) -> list[tuple[int, int, int, 
 
 
 def team_crop(size: tuple[int, int] | None) -> tuple[int, int, int, int]:
-    """10인 화면 — 카드 두 줄이 모두 들어오는 가운데 영역."""
+    """10인 화면 — 팝업 본문(가로 13%~87%)만 잘라 채팅창·스카우터 오버레이를 뺀다."""
     width, height = (int(size[0]), int(size[1])) if size else (1920, 1080)
-    x = int(round(width * 0.01))
-    y = int(round(height * 0.06))
-    return x, y, max(16, width - x * 2), max(16, height - y - int(round(height * 0.02)))
+    if width <= 0 or height <= 0:
+        width, height = 1920, 1080
+    x0 = int(round(width * TEAM_X0))
+    x1 = int(round(width * TEAM_X1))
+    y0 = int(round(height * TEAM_Y0))
+    y1 = int(round(height * TEAM_Y1))
+    return x0, y0, max(16, x1 - x0), max(16, y1 - y0)
+
+
+def pad_rect(rect: Sequence[int], size: tuple[int, int] | None, *, pad_x: int = 4,
+             pad_y: int = 3) -> tuple[int, int, int, int]:
+    """크롭을 살짝 넓혀 글자 끝이 잘리지 않게 한다(화면 밖으로는 안 나감)."""
+    x, y, w, h = (int(v) for v in list(rect)[:4])
+    width, height = (int(size[0]), int(size[1])) if size else (x + w, y + h)
+    nx = max(0, x - pad_x)
+    ny = max(0, y - pad_y)
+    nw = min(width - nx, w + (x - nx) + pad_x)
+    nh = min(height - ny, h + (y - ny) + pad_y)
+    return nx, ny, max(8, nw), max(8, nh)
+
+
+def _band_scale(band_px: int) -> int:
+    """글자 줄 높이(픽셀)에 맞는 확대 배율 — 작은 한글은 5배까지 키운다."""
+    if band_px <= 40:
+        return 5
+    if band_px <= 80:
+        return 4
+    return 3
 
 
 def is_noise(text: str, *, allow_rank: bool = False) -> bool:
@@ -181,66 +252,387 @@ def is_noise(text: str, *, allow_rank: bool = False) -> bool:
         return True
     if re.fullmatch(r"[\d.]+", packed):
         return True
-    if re.fullmatch(r"[sSwWlL\u3131-\u318E]+", packed):
+    # 낱개 `s`/`w`/`l` 은 UI 아이콘이지만, `ㅎㅎㅋㅋㄴㄴ` 같은 호환용 자모 닉네임은
+    # 진짜 닉네임이다(v2.1.1) — 자모만으로 된 두 글자 이상은 통과시킨다.
+    if re.fullmatch(r"[sSwWlL]{1,2}", packed):
         return True
     if not allow_rank and re.search(r"\d+위$", packed):
         return True
     return False
 
 
-def lobby_rows(lines: Sequence[dict[str, Any]],
-               rects: Sequence[Sequence[int]]) -> list[dict[str, Any]]:
-    """슬롯별 OCR 줄 → `[{slot, name, clan, raw}]` (닉네임은 첫 줄)."""
+def _center_y(line: dict[str, Any]) -> float:
+    try:
+        return float(int((line or {}).get("y") or 0)) + float(int((line or {}).get("h") or 0)) / 2.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _x_of(line: dict[str, Any]) -> int:
+    try:
+        return int((line or {}).get("x") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _inside_rect(lines: Sequence[dict[str, Any]], rect: Sequence[int]) -> list[dict[str, Any]]:
+    x0, y0, w, h = (int(v) for v in list(rect)[:4])
+    out: list[dict[str, Any]] = []
+    for line in lines or []:
+        x, y = _x_of(line), int((line or {}).get("y") or 0)
+        if x0 <= x < x0 + w and y0 <= y < y0 + h:
+            out.append(line)
+    return out
+
+
+def _cluster_lines_by_y(lines: Sequence[dict[str, Any]], gap: int) -> list[dict[str, Any]]:
+    """같은 높이에 놀인 OCR 줄을 한 줄로 묶는다 (특수문자가 따로 읽혀도 한 이름)."""
     rows: list[dict[str, Any]] = []
-    for index, rect in enumerate(rects):
-        x0, y0, w, h = (int(v) for v in rect)
-        inside = [line for line in lines
-                  if x0 <= int((line or {}).get("x") or 0) < x0 + w
-                  and y0 <= int((line or {}).get("y") or 0) < y0 + h]
-        inside.sort(key=lambda row: (int(row.get("y") or 0), int(row.get("x") or 0)))
-        names = [line for line in inside if not is_noise(str(line.get("text") or ""))]
-        name = party_lobby.clean_ocr_text(names[0].get("text")) if names else ""
-        clan = ""
-        if name:
-            for line in names[1:]:
-                other = party_lobby.clean_ocr_text(line.get("text"))
-                if other and other != name:
-                    clan = other if not clan else clan
-                    break
-        rows.append({"slot": index, "name": name, "clan": clan,
-                     "raw": " / ".join(str(line.get("text") or "") for line in inside[:4])})
+    for line in sorted(lines or [], key=lambda row: (_center_y(row), _x_of(row))):
+        center = _center_y(line)
+        if rows and abs(center - rows[-1]["center"]) <= gap:
+            rows[-1]["items"].append(line)
+            rows[-1]["center"] = sum(_center_y(i) for i in rows[-1]["items"]) / len(rows[-1]["items"])
+        else:
+            rows.append({"center": center, "items": [line]})
+    for row in rows:
+        row["items"].sort(key=_x_of)
     return rows
 
 
-def team_rows(lines: Sequence[dict[str, Any]], limit: int = LOBBY_SLOTS) -> dict[str, Any]:
-    """10인 화면 줄 → 인원이 많은 두 줄(위·아래)을 팀으로 쓴다."""
-    clusters = party_lobby.cluster_rows(lines)
-    groups: list[dict[str, Any]] = []
-    for group in clusters:
-        items = party_lobby._dedupe_x([item for item in group.get("items") or []
-                                       if not is_noise(str(item.get("text") or ""))])
-        if len(items) >= 3:
-            groups.append({"center": group.get("center") or 0, "items": items})
-    groups.sort(key=lambda group: len(group["items"]), reverse=True)
-    picked = sorted(groups[:2], key=lambda group: float(group["center"]))
-    top = picked[0]["items"][:limit] if picked else []
-    bottom = picked[1]["items"][:limit] if len(picked) > 1 else []
+def _row_texts(row: dict[str, Any] | None) -> list[str]:
+    """한 줄의 후보 글자 — 왼쪽부터 이어 붙인 것 + 낱개 조각."""
+    if not row:
+        return []
+    items = [item for item in row.get("items") or [] if str(item.get("text") or "").strip()]
+    if not items:
+        return []
+    out = ["".join(str(item.get("text") or "") for item in items)]
+    for item in items:
+        text = str(item.get("text") or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
 
-    def _rows(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+
+def _row_gap(height: int | None, band_px: int) -> int:
+    if height:
+        return max(6, int(round(float(height) * CLAN_ROW_GAP)))
+    base = float(band_px) / max(1e-6, LOBBY_BAND_Y1 - LOBBY_BAND_Y0)
+    return max(6, int(round(base * CLAN_ROW_GAP)))
+
+
+def slot_name_texts(lines: Sequence[dict[str, Any]], rect: Sequence[int], *,
+                    height: int | None = None) -> tuple[list[str], str]:
+    """한 슬롯의 OCR 줄 → (닉네임 후보들, 클랜명).
+
+    * 같은 슬롯에 줄이 둘이면 **윗줄이 닉네임, 아랫줄이 클랜**이다.
+    * 한 줄만 읽혔는데 그 줄이 화면 높이 ``51.2%`` 아래에 있으면 **클랜 줄만 읽힌 것**
+      이므로 닉네임을 비운다 — v2.1.0 이 `마교`를 닉네임으로 채택한 버그의 이중 안전장치.
+    """
+    x0, y0, w, h = (int(v) for v in list(rect)[:4])
+    inside = [line for line in _inside_rect(lines, rect)
+              if not is_noise(str((line or {}).get("text") or ""))]
+    rows = _cluster_lines_by_y(inside, _row_gap(height, h))
+    if height:
+        name_limit = float(height) * LOBBY_NAME_MAX_Y
+    else:
+        rel = (LOBBY_NAME_MAX_Y - LOBBY_BAND_Y0) / max(1e-6, LOBBY_BAND_Y1 - LOBBY_BAND_Y0)
+        name_limit = y0 + h * rel
+    name_row = None
+    clan_row = None
+    if len(rows) >= 2:
+        # 두 줄이면 **윗줄이 닉네임, 아랫줄이 클랜** — 절대 좌표가 아니라 순서로 가른다.
+        name_row, clan_row = rows[0], rows[1]
+    elif rows:
+        # 한 줄만 읽혔을 때 아래쪽(클랜 줄)이면 닉네임으로 쓰지 않는다.
+        if rows[0]["center"] <= name_limit:
+            name_row = rows[0]
+        else:
+            clan_row = rows[0]
+    clan_texts = _row_texts(clan_row)
+    return _row_texts(name_row), (clan_texts[0] if clan_texts else "")
+
+
+def lobby_slot_texts(variant_lines: dict[str, Sequence[dict[str, Any]]], rect: Sequence[int],
+                     *, height: int | None = None) -> tuple[dict[str, list[str]], str]:
+    """전처리별 OCR 줄 → 전처리별 닉네임 후보 + 클랜명."""
+    out: dict[str, list[str]] = {}
+    clan = ""
+    for method, lines in (variant_lines or {}).items():
+        texts, one_clan = slot_name_texts(lines, rect, height=height)
+        out[str(method)] = texts
+        if not clan and one_clan:
+            clan = one_clan
+    return out, clan
+
+
+def lobby_rows(lines: Sequence[dict[str, Any]],
+               rects: Sequence[Sequence[int]], *,
+               height: int | None = None) -> list[dict[str, Any]]:
+    """슬롯별 OCR 줄 → `[{slot, name, clan, raw, candidates}]` (닉네임은 윗줄만)."""
+    rows: list[dict[str, Any]] = []
+    variants = {"raw": list(lines or [])}
+    for index, rect in enumerate(rects):
+        texts, clan = lobby_slot_texts(variants, rect, height=height)
+        name, ordered, _cleaned = party_lobby.pick_line_variants(texts)
+        inside = _inside_rect(lines, rect)
+        rows.append({
+            "slot": index, "name": name, "clan": clan,
+            "raw": " / ".join(str((line or {}).get("text") or "") for line in inside[:4]),
+            "candidates": ordered,
+        })
+    return rows
+
+
+def team_rows(lines: Sequence[dict[str, Any]], limit: int = LOBBY_SLOTS,
+              *, size: tuple[int, int] | None = None) -> dict[str, Any]:
+    """10인 화면 OCR 줄 → 위·아래 팀 줄 (옛 호출 호환 — 전처리 한 경로만)."""
+    return team_rows_from_variants({"raw": list(lines or [])}, size=size, limit=limit)
+
+
+def team_rows_from_variants(variants: dict[str, Sequence[dict[str, Any]]], *,
+                            size: tuple[int, int] | None = None,
+                            limit: int = LOBBY_SLOTS) -> dict[str, Any]:
+    """전처리별 OCR 줄 → 상단/하단 팀 줄.  1~2명만 읽혀도 버리지 않는다.
+
+    * `Red Team` / `Blue Team` 라벨의 Y 로 줄을 찾는다 (라벨 아래 약 33% 높이).
+    * 라벨이 없으면 글자가 많은 두 줄을 위/아래로 쓴다.
+    * 한 자리에서 여러 전처리가 다르게 읽으면 **가중 투표**로 하나를 고른다.
+    """
+    height = int(size[1]) if size else 0
+    items: list[dict[str, Any]] = []
+    labels: dict[str, list[float]] = {"red": [], "blue": []}
+    for method, method_lines in (variants or {}).items():
+        for line in method_lines or []:
+            text = str((line or {}).get("text") or "").strip()
+            if not text:
+                continue
+            tag = team_label(text)
+            if tag:
+                labels[tag].append(_center_y(line))
+                continue
+            row = party_lobby._line_row(line)
+            if not row or is_noise(row["text"]):
+                continue
+            items.append({**row, "variant": str(method), "center": _center_y(line)})
+    if not height:
+        height = max([int(row.get("y") or 0) + int(row.get("h") or 0) for row in items] + [1])
+    groups = _cluster_lines_by_y(items, max(8, int(round(height * 0.012))))
+
+    def pick_near(anchor: float) -> dict[str, Any] | None:
+        target = anchor + height * TEAM_LABEL_OFFSET
+        best: tuple[float, dict[str, Any]] | None = None
+        for group in groups:
+            dist = abs(float(group["center"]) - target)
+            if dist > height * 0.12:
+                continue
+            if best is None or dist < best[0]:
+                best = (dist, group)
+        return best[1] if best else None
+
+    top = pick_near(min(labels["red"])) if labels["red"] else None
+    bottom = pick_near(min(labels["blue"])) if labels["blue"] else None
+    rest = [group for group in groups if group is not top and group is not bottom]
+    if top is None and bottom is None:
+        rest.sort(key=lambda group: len(group["items"]), reverse=True)
+        picked = sorted(rest[:2], key=lambda group: float(group["center"]))
+        top = picked[0] if picked else None
+        bottom = picked[1] if len(picked) > 1 else None
+    elif top is None:
+        above = [group for group in rest
+                 if float(group["center"]) < float(bottom["center"]) - height * 0.05]
+        top = max(above, key=lambda group: len(group["items"])) if above else None
+    elif bottom is None:
+        below = [group for group in rest
+                 if float(group["center"]) > float(top["center"]) + height * 0.05]
+        bottom = max(below, key=lambda group: len(group["items"])) if below else None
+    if top is not None and bottom is not None and float(top["center"]) > float(bottom["center"]):
+        top, bottom = bottom, top
+
+    def group_rows(group: dict[str, Any] | None) -> list[dict[str, Any]]:
+        if not group:
+            return []
+        positions: list[dict[str, Any]] = []
+        for item in sorted(group.get("items") or [], key=_x_of):
+            x = _x_of(item)
+            width = max(1, int(item.get("w") or 0))
+            placed = None
+            for pos in positions:
+                if abs(int(pos["x"]) - x) <= max(14, int(min(pos["w"], width) * 0.45)):
+                    placed = pos
+                    break
+            if placed is None:
+                placed = {"x": x, "w": width, "y": int(item.get("y") or 0),
+                          "h": int(item.get("h") or 0), "texts": {}}
+                positions.append(placed)
+            else:
+                placed["w"] = max(int(placed["w"]), width)
+            placed["texts"].setdefault(str(item.get("variant") or "raw"), []).append(
+                str(item.get("text") or ""))
         out: list[dict[str, Any]] = []
-        for index, item in enumerate(items):
-            out.append({"slot": index, "name": party_lobby.clean_ocr_text(item.get("text")),
-                        "raw": str(item.get("text") or ""),
-                        "x": int(item.get("x") or 0), "y": int(item.get("y") or 0)})
-        return out
+        for pos in positions:
+            ranked, _cleaned = party_lobby.rank_variants(pos["texts"])
+            if not ranked:
+                continue
+            out.append({"slot": len(out), "name": ranked[0][0], "raw": ranked[0][0],
+                        "x": int(pos["x"]), "y": int(pos["y"]),
+                        "w": int(pos["w"]), "h": int(pos["h"]),
+                        "candidates": [name for name, _score in ranked],
+                        "variants": {key: list(value) for key, value in pos["texts"].items()}})
+        return out[:limit]
 
-    return {"top": _rows(top), "bottom": _rows(bottom),
-            "count": len(top) + len(bottom), "clusters": groups}
+    top_rows = group_rows(top)
+    bottom_rows = group_rows(bottom)
+    return {"top": top_rows, "bottom": bottom_rows,
+            "count": len(top_rows) + len(bottom_rows),
+            "clusters": groups,
+            "labels": {key: list(value) for key, value in labels.items()}}
 
 
 # ---------------------------------------------------------------- 분석
-def analyze(path: str | os.PathLike[str], *, logged: bool = False) -> dict[str, Any]:
-    """스크린샷 한 장 → 화면 종류 + 닉네임.  OCR 실패는 실패로 돌려준다."""
+def _classify_wide(path: str, size: tuple[int, int] | None) -> tuple[str | None, list[dict[str, Any]]]:
+    """상단 띠 + 중앙 띠를 2배·다중 전처리로 한 번에 읽어 화면 종류를 정한다.
+
+    v2.1.1 — `Red Team`은 상단(≈5%), `Blue Team`은 중앙(≈59%)에 있다.  한쪽만
+    읽혀도 10인으로 판별한다(제보 #2: 10인을 아예 못 읽었다).
+    """
+    width, height = (int(size[0]), int(size[1])) if size else (1920, 1080)
+    jobs = [
+        capture.crop_job((0, 0, width, max(24, int(height * 0.14))), scale=2,
+                         variants=capture.VARIANTS, label="top"),
+        capture.crop_job((0, int(height * 0.50), width, max(24, int(height * 0.18))),
+                         scale=2, variants=capture.VARIANTS, label="mid"),
+    ]
+    got = capture.ocr_crops_batch(path, jobs, timeout=capture.PS_TIMEOUT + 15)
+    lines: list[dict[str, Any]] = []
+    for row in got:
+        lines.extend(row.get("lines") or [])
+    return classify(lines), lines
+
+
+def _lobby_from_batch(path: str, size: tuple[int, int] | None,
+                      rects: Sequence[Sequence[int]]) -> list[dict[str, Any]]:
+    """5칸을 **PowerShell 한 번**으로, 전처리 세 가지씩 읽고 슬롯마다 투표한다."""
+    height = int(size[1]) if size else None
+    scale = _band_scale(int(rects[0][3]) if rects else 60)
+    jobs = [capture.crop_job(rect, scale=scale, variants=capture.VARIANTS, label=f"s{index}")
+            for index, rect in enumerate(rects)]
+    got = capture.ocr_crops_batch(path, jobs, timeout=capture.PS_TIMEOUT + 20)
+    rows: list[dict[str, Any]] = []
+    for index, job in enumerate(got):
+        rect = rects[index] if index < len(rects) else job.get("crop") or (0, 0, 0, 0)
+        variant_lines = job.get("variants") or {}
+        texts, clan = lobby_slot_texts(variant_lines, rect, height=height)
+        ranked, _cleaned = party_lobby.rank_variants(texts)
+        rows.append({"slot": index, "name": ranked[0][0] if ranked else "", "clan": clan,
+                     "raw": " / ".join(line.get("text") or "" for line in (job.get("lines") or [])[:4]),
+                     "candidates": [name for name, _score in ranked], "ranked": ranked})
+    return rows
+
+
+def _lobby_one_by_one(path: str, size: tuple[int, int] | None,
+                      rects: Sequence[Sequence[int]]) -> list[dict[str, Any]]:
+    """배치 OCR 이 실패했을 때의 옛 경로 — 슬롯마다 따로 읽는다(느리지만 안전)."""
+    height = int(size[1]) if size else None
+    rows: list[dict[str, Any]] = []
+    for index, rect in enumerate(rects):
+        shot = capture.ocr_image(path, crop=rect, scale=_band_scale(int(rect[3])), min_lines=2)
+        texts, clan = lobby_slot_texts({"raw": shot.get("lines") or []}, rect, height=height)
+        ranked, _cleaned = party_lobby.rank_variants(texts)
+        rows.append({"slot": index, "name": ranked[0][0] if ranked else "", "clan": clan,
+                     "raw": " / ".join(line.get("text") or "" for line in (shot.get("lines") or [])[:4]),
+                     "candidates": [name for name, _score in ranked], "ranked": ranked})
+    return rows
+
+
+def _refine_team(path: str, rows: Sequence[dict[str, Any]], size: tuple[int, int] | None) -> list[dict[str, Any]]:
+    """찾은 닉네임 박스를 5배로 다시 읽어 후보를 보탠다 (한 번의 PowerShell).
+
+    처음 한 번의 넓은 읽기는 **위치**를 찾기 위한 것이고, 정확도는 이 재읽기가 만든다.
+    """
+    picked = [row for row in rows if int(row.get("w") or 0) > 0 and int(row.get("h") or 0) > 0]
+    if not picked:
+        return list(rows)
+    width, height = (int(size[0]), int(size[1])) if size else (1920, 1080)
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for row in picked:
+        x, y = int(row.get("x") or 0), int(row.get("y") or 0)
+        w, h = int(row.get("w") or 0), int(row.get("h") or 0)
+        pad_x = max(4, int(w * 0.08))
+        pad_y = max(3, int(h * 0.45))
+        rect = (max(0, x - pad_x), max(0, y - pad_y),
+                min(width - 1, w + pad_x * 2), min(height - 1, h + pad_y * 2))
+        pairs.append((row, capture.crop_job(rect, scale=5, variants=capture.VARIANTS,
+                                            label=f"r{row.get('slot')}")))
+    got = capture.ocr_crops_batch(path, [job for _row, job in pairs], timeout=capture.PS_TIMEOUT + 25)
+    by_id = {str(item.get("id") or ""): item for item in got}
+    out: list[dict[str, Any]] = []
+    for row, job in pairs:
+        item = by_id.get(str(job["id"])) or {}
+        variants = dict(row.get("variants") or {})
+        for method, lines in (item.get("variants") or {}).items():
+            texts = [str((line or {}).get("text") or "") for line in lines]
+            if texts:
+                variants[f"refine_{method}"] = texts
+        ranked, _cleaned = party_lobby.rank_variants(variants)
+        out.append({**row, "name": ranked[0][0] if ranked else row.get("name") or "",
+                    "candidates": [name for name, _score in ranked] or row.get("candidates") or [],
+                    "ranked": ranked})
+    return out
+
+
+def _match10_rows(path: str, size: tuple[int, int] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    """10인 화면 → (상단 후보들, 하단 후보들, 비고)."""
+    crop = team_crop(size)
+    jobs = [capture.crop_job(crop, scale=3, variants=("contrast", "mask"), label="team")]
+    got = capture.ocr_crops_batch(path, jobs, timeout=capture.PS_TIMEOUT + 20)
+    variants = (got[0].get("variants") if got else {}) or {}
+    note = ""
+    if not any(variants.values()):
+        shot = capture.ocr_image(path, crop=crop, scale=3, min_lines=2,
+                                 timeout=capture.PS_TIMEOUT + 10)
+        variants = {"raw": shot.get("lines") or []}
+        note = str(shot.get("message") or "")
+    split = team_rows_from_variants(variants, size=size)
+    top = [dict(row, team="top") for row in split["top"]]
+    bottom = [dict(row, team="bottom") for row in split["bottom"]]
+    if top or bottom:
+        refined = _refine_team(path, top + bottom, size)
+        if refined:
+            top = [row for row in refined if row.get("team") == "top"]
+            bottom = [row for row in refined if row.get("team") == "bottom"]
+    return top, bottom, note
+
+
+def _ask_confirm(verify: Callable[[Sequence[str]], Iterable[str]] | None,
+                 ranked_by_key: dict[Any, Sequence[tuple[str, float]]],
+                 *, top_n: int = 3) -> set[str]:
+    """후보들을 NEXON API 로 **한 번에** 확인한다 (실패는 빈 결과로 무시)."""
+    if verify is None:
+        return set()
+    wanted: list[str] = []
+    for ranked in ranked_by_key.values():
+        for name, _score in list(ranked or [])[:top_n]:
+            if name and name not in wanted:
+                wanted.append(name)
+    if len(wanted) <= 1:
+        return set()
+    try:
+        got = verify(wanted)
+    except Exception:  # noqa: BLE001 - API 문제로 OCR 결과를 잃지 않는다
+        log.debug("f8 verify failed", exc_info=True)
+        return set()
+    return {str(name).strip() for name in (got or []) if str(name or "").strip()}
+
+
+def analyze(path: str | os.PathLike[str], *, logged: bool = False,
+            verify: Callable[[Sequence[str]], Iterable[str]] | None = None) -> dict[str, Any]:
+    """스크린샷 한 장 → 화면 종류 + 닉네임.  OCR 실패는 실패로 돌려준다.
+
+    ``verify`` = 닉네임 후보 목록을 받아 **실제 존재하는 것만** 돌려주는 함수
+    (앱은 NEXON API, 테스트는 가짜 함수).  없으면 투표 결과만 쓴다.
+    """
     started = time.monotonic()
     target = os.fspath(path)
     if not capture.available():
@@ -251,12 +643,9 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False) -> dict[str, 
     lines = list(head.get("lines") or [])
     screen = classify(lines)
     if screen is None:
-        # 전체 읽기에서 확신이 없으면 위쪽 띠(탭·라벨)를 2배로 다시 읽는다
-        width, height = (size or (1920, 1080))
-        strip = capture.ocr_image(target, crop=(0, 0, width, max(24, int(height * 0.12))),
-                                 scale=2, min_lines=4)
-        lines = list(strip.get("lines") or []) + lines
-        screen = classify(lines)
+        # 전체 읽기에서 확신이 없으면 상단·중앙 띠를 2배 다중 전처리로 다시 읽는다
+        screen, wide = _classify_wide(target, size)
+        lines = list(wide) + lines
     out: dict[str, Any] = {
         "ok": False, "screen": screen, "label": SCREEN_LABEL.get(screen or "", ""),
         "path": target, "size": list(size) if size else None,
@@ -269,31 +658,36 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False) -> dict[str, 
         return out
 
     if screen == "match10":
-        crop = team_crop(size)
-        shot = capture.ocr_image(target, crop=crop, scale=2, min_lines=12)
-        split = team_rows(shot.get("lines") or [])
-        top = [row["name"] for row in split["top"] if row.get("name")]
-        bottom = [row["name"] for row in split["bottom"] if row.get("name")]
+        top_rows, bottom_rows, note = _match10_rows(target, size)
+        ranked = {f"top:{row['slot']}": row.get("ranked") or [] for row in top_rows}
+        ranked.update({f"bottom:{row['slot']}": row.get("ranked") or [] for row in bottom_rows})
+        confirmed = _ask_confirm(verify, ranked)
+        for row in top_rows + bottom_rows:
+            row["name"] = party_lobby.choose_confirmed(row.get("ranked") or [], confirmed)
+            row.pop("ranked", None)
+        top = [row["name"] for row in top_rows if row.get("name")]
+        bottom = [row["name"] for row in bottom_rows if row.get("name")]
         out.update({"names": top + bottom, "top": top, "bottom": bottom,
-                    "rows": split["top"] + split["bottom"],
+                    "rows": top_rows + bottom_rows,
                     "ok": bool(top or bottom),
-                    "message": f"상단 {len(top)}명 · 하단 {len(bottom)}명 인식"})
+                    "message": f"상단 {len(top)}명 · 하단 {len(bottom)}명 인식"
+                               + (f" · {note}" if note and not (top or bottom) else "")})
     else:
-        rects = lobby_slot_rects(size)
-        names: list[str] = []
-        entries: list[dict[str, Any]] = []
-        for index, rect in enumerate(rects):
-            shot = capture.ocr_image(target, crop=rect, scale=2, min_lines=6)
-            got = lobby_rows(shot.get("lines") or [], [rect])
-            row = got[0] if got else {"slot": index, "name": "", "clan": "", "raw": ""}
-            row["slot"] = index
-            entries.append(row)
-            if row.get("name"):
-                names.append(row["name"])
+        rects = [pad_rect(rect, size) for rect in lobby_slot_rects(size)]
+        entries = _lobby_from_batch(target, size, rects)
+        if not any(row.get("name") or row.get("clan") for row in entries):
+            fallback = _lobby_one_by_one(target, size, rects)
+            if any(row.get("name") for row in fallback):
+                entries = fallback
+        ranked = {row["slot"]: row.get("ranked") or [] for row in entries}
+        confirmed = _ask_confirm(verify, ranked)
+        for row in entries:
+            row["name"] = party_lobby.choose_confirmed(row.get("ranked") or [], confirmed)
+            row.pop("ranked", None)
+        names = [row["name"] for row in entries if row.get("name")]
         out.update({"names": names, "rows": entries, "ok": bool(names),
                     "message": f"{len(names)}/{LOBBY_SLOTS}명 인식"})
-    if out["screen"] != "match10":
-        out["label"] = SCREEN_LABEL.get(out["screen"] or "", "")
+    out["label"] = SCREEN_LABEL.get(out["screen"] or "", "")
     out["elapsed"] = round(time.monotonic() - started, 2)
     if logged:
         log.info("f8 analyze · %s · %s", out.get("screen"), out.get("message"))

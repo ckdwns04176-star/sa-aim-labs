@@ -1,4 +1,4 @@
-"""대기실·10인 스크린샷의 닉네임 판별 · 보정 · 고정 파티 프리셋 (v2.1.0).
+"""대기실·10인 스크린샷의 닉네임 판별 · 보정 · 고정 파티 프리셋 (v2.1.1).
 
 v2.1.0 — 화면을 직접 캡처(CopyFromScreen)하지 않고, `F8` 로 저장된 **스크린샷
 파일**을 `capture.ocr_image` 로 읽는다(자세한 감시·판별은 ``f8watch``).
@@ -30,7 +30,17 @@ from . import nexon
 NICK_MAX = 12
 PARTY_SLOTS = 5
 
-_CLEAN_RE = re.compile(r"[^0-9A-Za-z가-힣_.\-]")
+# v2.1.1 — 전처리 경로별 투표 가중치.  mask 는 닉네임 글자색(청록·밝은 회백색)을
+# 직접 쓰므로 가장 높고, 확대해 다시 읽은 refine_* 는 한 단계 더 준다.
+WEIGHTS_VARIANT = {
+    "original": 1, "enlarged": 2, "contrast": 3, "cyan_mask": 5,
+    "raw": 2, "mask": 4,
+    "refine_raw": 2, "refine_contrast": 4, "refine_mask": 5,
+}
+
+# v2.1.1 — 서든어택 닉네임에 실제로 쓰이는 특수문자(기호)를 살린다.
+NICK_SPECIALS = "♡♥★☆'^!~@#$%&+=,.-_"
+_CLEAN_RE = re.compile(r"[^0-9A-Za-z가-힣\u3131-\u318e" + re.escape(NICK_SPECIALS) + r"]")
 _CLAN_RE = re.compile(r"^\[[^\]]{1,12}\]")
 _VISUAL = str.maketrans({
     "0": "o", "1": "l", "|": "l", "I": "l", "5": "s", "2": "z",
@@ -39,7 +49,11 @@ _VISUAL = str.maketrans({
 
 
 def clean_ocr_text(text: Any) -> str:
-    """OCR 한 줄 → 닉네임 후보 문자열."""
+    """OCR 한 줄 → 닉네임 후보 문자열.
+
+    v2.1.1 — 서든어택 닉네임에 쓰이는 특수문자(``♡ ' ^ ! ~`` 등)와 호환용 자모를
+    살린다.  v2.1.0 정규식은 `뽀혜♡` 를 `뽀혜`, `배둥이'-^` 를 `배둥이` 로 지웠다.
+    """
     raw = str(text or "").strip()
     raw = _CLAN_RE.sub("", raw)
     raw = raw.replace(" ", "")
@@ -140,23 +154,25 @@ def pick_line(lines: Sequence[str], known: Iterable[str] = ()) -> tuple[str, lis
     return display[winner], [display[key] for key in ordered]
 
 
-def pick_line_variants(variants: dict[str, Sequence[str]],
-                       known: Iterable[str] = ()) -> tuple[str, list[str], dict[str, list[str]]]:
-    """4개 OCR 경로의 후보를 신뢰도 가중 투표로 합친다.
+def rank_variants(variants: dict[str, Sequence[str]],
+                  known: Iterable[str] = (),
+                  *, weights: dict[str, int] | None = None) -> tuple[list[tuple[str, float]], dict[str, list[str]]]:
+    """전처리별 OCR 후보 → 점수 순 ``[(이름, 점수)]`` (v2.1.1).
 
-    청록 마스크는 닉네임 글자색을 직접 이용하므로 가장 높은 가중치를 준다.
-    단, 마스크 한 경로가 오인식할 수 있어 원본·확대·고대비 경로의 일치도도
-    함께 반영한다. 저장된 닉네임 유사도는 동점일 때만 사용한다.
+    * raw(원본) · contrast(고대비) · mask(청록·밝은 글자) 세 경로의 글자를 모아
+      경로 가중치로 합산한다.  mask 가 닉네임 글자색을 직접 쓰므로 가장 높다.
+    * 점수는 **가중 합**만 쓴다(API 확인·유사도는 호출하는 쪽이 결정한다).
     """
-    weights = {"original": 1, "enlarged": 2, "contrast": 2, "cyan_mask": 5}
+    table = dict(WEIGHTS_VARIANT if weights is None else weights)
     known_list = [str(n).strip() for n in known if str(n or "").strip()]
-    totals: dict[str, int] = {}
+    totals: dict[str, float] = {}
     frequencies: dict[str, int] = {}
     display: dict[str, str] = {}
     method_hits: dict[str, set[str]] = {}
     cleaned_by_method: dict[str, list[str]] = {}
 
-    for method in ("cyan_mask", "contrast", "enlarged", "original"):
+    order = sorted((variants or {}), key=lambda m: (-int(table.get(m, 1)), str(m)))
+    for method in order:
         method_lines = variants.get(method) or []
         if isinstance(method_lines, str):
             method_lines = [method_lines]
@@ -172,25 +188,63 @@ def pick_line_variants(variants: dict[str, Sequence[str]],
             key = nick_key(cleaned)
             if not key:
                 continue
-            totals[key] = totals.get(key, 0) + weights.get(method, 1)
+            totals[key] = totals.get(key, 0.0) + float(table.get(method, 1))
             frequencies[key] = frequencies.get(key, 0) + 1
             display.setdefault(key, cleaned)
             method_hits.setdefault(key, set()).add(method)
         cleaned_by_method[method] = cleaned_rows
 
     if not totals:
-        return "", [], cleaned_by_method
+        return [], cleaned_by_method
 
-    def rank(key: str) -> tuple[int, float, int, int, int, int]:
+    def rank(key: str) -> tuple[float, int, float, int, int, int]:
         text = display[key]
         known_score = max((similarity(text, item) for item in known_list), default=0.0)
         has_korean = int(bool(re.search(r"[가-힣]", text)))
-        # 한 방법의 반복보다 서로 다른 전처리의 합의를 우선한다.
+        korean_count = len(re.findall(r"[가-힣]", text))
+        # 서로 다른 전처리의 합의를 먼저 보고, 저장 이름 유사도는 동률일 때만 쓴다.
         return (totals[key], len(method_hits.get(key, set())), known_score,
                 frequencies[key], has_korean, -len(text))
 
     ordered = sorted(totals, key=rank, reverse=True)
-    return display[ordered[0]], [display[key] for key in ordered], cleaned_by_method
+    return [(display[key], float(totals[key])) for key in ordered], cleaned_by_method
+
+
+def pick_line_variants(variants: dict[str, Sequence[str]],
+                       known: Iterable[str] = ()) -> tuple[str, list[str], dict[str, list[str]]]:
+    """4개 OCR 경로의 후보를 신뢰도 가중 투표로 합친다.
+
+    청록 마스크는 닉네임 글자색을 직접 이용하므로 가장 높은 가중치를 준다.
+    단, 마스크 한 경로가 오인식할 수 있어 원본·확대·고대비 경로의 일치도도
+    함께 반영한다. 저장된 닉네임 유사도는 동점일 때만 사용한다.
+    """
+    ranked, cleaned_by_method = rank_variants(variants, known)
+    if not ranked:
+        return "", [], cleaned_by_method
+    return ranked[0][0], [name for name, _score in ranked], cleaned_by_method
+
+
+def choose_confirmed(ranked: Sequence[tuple[str, float]], confirmed: Iterable[str],
+                     *, top: int = 3, keep_ratio: float = 0.6) -> str:
+    """투표 순위 + NEXON API 확인 결과로 한 이름을 고른다 (v2.1.1).
+
+    투표 1위를 그대로 쓰되, **실제 존재하는 닉네임**이 상위 후보에 있고 점수가
+    크게 뒤지지 않으면 그쪽을 살린다(`디드` vs `메드` 같은 한 글자 오인식 정정).
+    API 가 모두 "없음" 이면(잘못된 조회·새 계정) 투표 1위를 그대로 둔다.
+    """
+    rows = [(str(name), float(score)) for name, score in ranked if str(name or "").strip()]
+    if not rows:
+        return ""
+    keys = {nick_key(name) for name in (confirmed or []) if str(name or "").strip()}
+    if not keys:
+        return rows[0][0]
+    best = rows[0][1] if rows[0][1] > 0 else 0.0
+    for name, score in rows[:max(1, top)]:
+        if best and score < best * keep_ratio:
+            continue
+        if nick_key(name) in keys:
+            return name
+    return rows[0][0]
 
 
 def team_of(rows: Sequence[dict[str, Any]], me: str) -> dict[str, Any]:
