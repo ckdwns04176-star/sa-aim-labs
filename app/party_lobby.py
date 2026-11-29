@@ -30,6 +30,12 @@ from . import nexon
 NICK_MAX = 12
 PARTY_SLOTS = 5
 
+# v2.1.2 — 한 줄을 여러 조각으로 읽었을 때(`뽀혜` + `♡♡`) 조각 후보는 확신이
+# 낮으므로 가중치를 절반만 준다.  호출부는 조각을 `method + FRAGMENT_SUFFIX`
+# 키로 따로 넣고, `rank_variants` 가 그 키의 가중치를 원래 경로의 0.5배로 계산한다.
+FRAGMENT_SUFFIX = "#frag"
+FRAGMENT_WEIGHT = 0.5
+
 # v2.1.1 — 전처리 경로별 투표 가중치.  mask 는 닉네임 글자색(청록·밝은 회백색)을
 # 직접 쓰므로 가장 높고, 확대해 다시 읽은 refine_* 는 한 단계 더 준다.
 WEIGHTS_VARIANT = {
@@ -238,6 +244,14 @@ def _best_spelling(spellings: Sequence[str], totals: dict[str, float]) -> str:
     return max(spellings, key=rank)
 
 
+def _variant_weight(method: str, table: dict[str, int]) -> float:
+    """전처리 경로 가중치 — 조각(`method#frag`)은 원래 경로의 0.5배 (v2.1.2)."""
+    if method.endswith(FRAGMENT_SUFFIX):
+        base = method[: -len(FRAGMENT_SUFFIX)]
+        return float(table.get(base, table.get(method, 1))) * FRAGMENT_WEIGHT
+    return float(table.get(method, 1))
+
+
 def rank_variants(variants: dict[str, Sequence[str]],
                   known: Iterable[str] = (),
                   *, weights: dict[str, int] | None = None) -> tuple[list[tuple[str, float]], dict[str, list[str]]]:
@@ -248,6 +262,8 @@ def rank_variants(variants: dict[str, Sequence[str]],
     * 점수는 **가중 합**만 쓴다(API 확인·유사도는 호출하는 쪽이 결정한다).
     * 같은 `nick_key` 로 묶인 철자(`flsh`/`f1sh`)는 **철자별 가중치 합**이 큰 쪽을
       쓴다(v2.1.2 1-3) — v2.1.1 은 가중치가 가장 높은 경로의 철자를 무조건 썼다.
+    * 조각으로 읽힌 후보(`method#frag`)는 가중치를 **0.5배**로만 넣고, 동점이면
+      **긴 쪽**을 쓴다(v2.1.2 1-4) — `뽀혜` + `♡♡` 가 `뽀혜` 로 잘리지 않도록.
     """
     table = dict(WEIGHTS_VARIANT if weights is None else weights)
     known_list = [str(n).strip() for n in known if str(n or "").strip()]
@@ -258,7 +274,7 @@ def rank_variants(variants: dict[str, Sequence[str]],
     method_hits: dict[str, set[str]] = {}
     cleaned_by_method: dict[str, list[str]] = {}
 
-    order = sorted((variants or {}), key=lambda m: (-int(table.get(m, 1)), str(m)))
+    order = sorted((variants or {}), key=lambda m: (-_variant_weight(m, table), str(m)))
     for method in order:
         method_lines = variants.get(method) or []
         if isinstance(method_lines, str):
@@ -275,7 +291,7 @@ def rank_variants(variants: dict[str, Sequence[str]],
             key = nick_key(cleaned)
             if not key:
                 continue
-            weight = float(table.get(method, 1))
+            weight = _variant_weight(method, table)
             totals[key] = totals.get(key, 0.0) + weight
             frequencies[key] = frequencies.get(key, 0) + 1
             by_spell = spell_totals.setdefault(key, {})
@@ -297,8 +313,9 @@ def rank_variants(variants: dict[str, Sequence[str]],
         has_korean = int(bool(re.search(r"[가-힣]", text)))
         korean_count = len(re.findall(r"[가-힣]", text))
         # 서로 다른 전처리의 합의를 먼저 보고, 저장 이름 유사도는 동률일 때만 쓴다.
+        # 길이가 같으면 긴 쪽 — 잘린 조각(`뽀혜`)보다 전체(`뽀혜♡♡`)를 살린다(v2.1.2).
         return (totals[key], len(method_hits.get(key, set())), known_score,
-                frequencies[key], has_korean, -len(text))
+                frequencies[key], has_korean, len(text))
 
     ordered = sorted(totals, key=rank, reverse=True)
     return [(display[key], float(totals[key])) for key in ordered], cleaned_by_method

@@ -2501,6 +2501,32 @@ def test_v212_vote_spelling() -> None:
           str(first))
 
 
+def test_v212_fragment_weight() -> None:
+    """v2.1.2 1-4 — 특수문자 닉네임이 잘린 조각으로 뽑히지 않는다."""
+    from app import f8watch, party_lobby
+
+    row = {"items": [{"text": "뽀혜", "x": 100, "y": 516, "w": 40, "h": 18},
+                     {"text": "♡♡", "x": 146, "y": 516, "w": 28, "h": 18}]}
+    texts = f8watch._row_texts(row)
+    check("v2.1.2 1-4 후보: 전체 + 조각", texts == ["뽀혜♡♡", "뽀혜", "♡♡"], str(texts))
+
+    split, _ = party_lobby.rank_variants({"mask": ["뽀혜♡♡"], "mask#frag": ["뽀혜", "♡♡"]})
+    scores = {name: score for name, score in split}
+    check("v2.1.2 1-4 조각은 가중치 0.5배 (mask 4 → 2)",
+          scores.get("뽀혜♡♡") == 4.0 and scores.get("뽀혜") == 2.0, str(split))
+
+    tie, _ = party_lobby.rank_variants({"raw": ["뽀혜♡♡"], "enlarged": ["뽀혜"]})
+    check("v2.1.2 1-4 동점이면 긴 쪽(특수문자 살아 있는 쪽)", tie[0][0] == "뽀혜♡♡", str(tie))
+
+    width, height = 1920, 1080
+    rects = [f8watch.pad_rect(rect, (width, height)) for rect in f8watch.lobby_slot_rects((width, height))]
+    center = rects[0][0] + rects[0][2] // 2
+    lines = [{"text": "뽀혜", "x": center - 24, "y": 516, "w": 44, "h": 18},
+             {"text": "♡♡", "x": center + 24, "y": 516, "w": 30, "h": 18}]
+    rows = f8watch.lobby_rows(lines, rects, height=height)
+    check("v2.1.2 1-4 대기실: 뽀혜 + ♡♡ → 뽀혜♡♡", rows[0]["name"] == "뽀혜♡♡", str(rows[0]))
+
+
 def test_v210_banner_stats() -> None:
     import tempfile
 
@@ -2846,6 +2872,7 @@ def main() -> int:
         check("test_ui_v201 실행", False, str(exc))
     for fn in (test_v210_f8_classify, test_v210_team_split, test_v210_f8_watch, test_v211_ocr_fix,
                test_v212_known_names, test_v212_noise_exact, test_v212_vote_spelling,
+               test_v212_fragment_weight,
                test_v210_banner_stats,
                test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
         try:

@@ -363,12 +363,21 @@ def slot_name_texts(lines: Sequence[dict[str, Any]], rect: Sequence[int], *,
 
 def lobby_slot_texts(variant_lines: dict[str, Sequence[dict[str, Any]]], rect: Sequence[int],
                      *, height: int | None = None) -> tuple[dict[str, list[str]], str]:
-    """전처리별 OCR 줄 → 전처리별 닉네임 후보 + 클랜명."""
+    """전처리별 OCR 줄 → 전처리별 닉네임 후보 + 클랜명.
+
+    v2.1.2 — 한 줄을 통째로 이어 붙인 후보는 그 경로 가중치로, 낱개 조각(`뽀혜`,
+    `♡♡`)은 `method + "#frag"` 키로 넣어 **가중치 0.5배**로만 투표하게 한다.
+    (v2.1.1 은 조각도 같은 무게라 `뽀혜♡♡` 가 `뽀혜` 로 잘렸다)
+    """
     out: dict[str, list[str]] = {}
     clan = ""
     for method, lines in (variant_lines or {}).items():
         texts, one_clan = slot_name_texts(lines, rect, height=height)
-        out[str(method)] = texts
+        key = str(method)
+        out[key] = texts[:1]
+        fragments = texts[1:]
+        if fragments:
+            out[key + party_lobby.FRAGMENT_SUFFIX] = fragments
         if not clan and one_clan:
             clan = one_clan
     return out, clan
