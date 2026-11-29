@@ -660,9 +660,11 @@ def _confirm_targets(rows: Sequence[dict[str, Any]], known: Iterable[str]) \
     """
     requested: dict[int, list[tuple[str, float]]] = {}
     extras: dict[int, str] = {}
+    # 넘겨받은 `known` 이 제너레이터여도 첫 칸에서 다 써 버리지 않도록 한 번만 읽는다.
+    known_names = [str(name) for name in known or () if str(name or "").strip()]
     for index, row in enumerate(rows):
         ranked = list(row.get("ranked") or [])
-        suggestion = party_lobby.suggest_known(ranked[0][0], known) if ranked else ""
+        suggestion = party_lobby.suggest_known(ranked[0][0], known_names) if ranked else ""
         if suggestion and any(party_lobby.nick_key(name) == party_lobby.nick_key(suggestion)
                               for name, _score in ranked):
             suggestion = ""

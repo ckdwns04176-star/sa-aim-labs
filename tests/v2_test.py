@@ -2467,6 +2467,10 @@ def test_v212_known_names() -> None:
           str((team.get("top"), team.get("bottom"))))
     check("v2.1.2 1-1 analyze(): known·logged·verify 인자 유지",
           {"known", "logged", "verify"} <= set(f8watch.analyze.__code__.co_varnames))
+    rows = [{"slot": 0, "ranked": [("메드", 6.0)]}, {"slot": 1, "ranked": [("메드", 4.0)]}]
+    check("v2.1.2 1-1 known 이 제너레이터여도 모든 칸에 적용",
+          f8watch._confirm_targets(rows, (name for name in ["데드"]))[1] == {0: "데드", 1: "데드"},
+          str(f8watch._confirm_targets(rows, ["데드"])[1]))
     check("v2.1.2 1-1 앱: 저장된 이름 목록을 분석에 넘긴다",
           "known=self._known_names()" in (ROOT / "app" / "api.py").read_text(encoding="utf-8"))
 
