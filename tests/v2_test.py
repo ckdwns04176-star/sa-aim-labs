@@ -2403,6 +2403,74 @@ def test_v211_ocr_fix() -> None:
           "verify=self._f8_verify" in (ROOT / "app" / "api.py").read_text(encoding="utf-8"))
 
 
+def test_v212_known_names() -> None:
+    """v2.1.2 1-1 — 저장된 닉네임 목록을 F8 분석의 NEXON 확인 후보로 연결한다.
+
+    실제 API·Windows 없이 돌도록 스크린샷 읽기(`capture`)와 화면 판별 결과를
+    가짜로 바꾸고, `verify` 는 `데드` 만 존재하는 NEXON 이라고 흉내 낸다.
+    """
+    from app import capture, f8watch
+
+    shot = SHOTS / "f8_known.png"
+    shot.write_bytes(b"fake-shot")
+    lobby_head = [{"text": "파티 이탈", "x": 100, "y": 40, "w": 90, "h": 20},
+                  {"text": "게임시작", "x": 1200, "y": 990, "w": 80, "h": 20}]
+    team_head = [{"text": "Red Team", "x": 196, "y": 32, "w": 100, "h": 22},
+                 {"text": "Blue Team", "x": 956, "y": 424, "w": 110, "h": 24}]
+    saved_capture = {name: getattr(capture, name) for name in ("available", "image_size", "ocr_image")}
+    saved_lobby = f8watch._lobby_from_batch
+    saved_team = f8watch._match10_rows
+    capture.available = lambda: True
+    capture.image_size = lambda path: (1920, 1080)
+
+    def lobby_slots(path, size, rects, **kwargs):
+        rows = [{"slot": index, "name": "", "clan": "", "raw": "",
+                 "candidates": [], "ranked": []} for index in range(5)]
+        rows[0].update({"name": "메드", "raw": "메드", "candidates": ["메드"],
+                        "ranked": [("메드", 6.0)]})
+        return rows
+
+    asked: list[list[str]] = []
+
+    def verify(names):
+        asked.append(list(names))
+        return [name for name in names if name == "데드"]
+
+    try:
+        capture.ocr_image = lambda path, **kwargs: {"ok": True, "lines": lobby_head, "message": ""}
+        f8watch._lobby_from_batch = lobby_slots
+        result = f8watch.analyze(str(shot), verify=verify, known=["데드"])
+        without = f8watch.analyze(str(shot), verify=lambda names: [], known=["데드"])
+
+        capture.ocr_image = lambda path, **kwargs: {"ok": True, "lines": team_head, "message": ""}
+        f8watch._match10_rows = lambda path, size, **kwargs: (
+            [{"slot": 0, "name": "", "raw": "", "candidates": ["메드"],
+              "ranked": [("메드", 6.0)], "x": 100, "y": 100, "w": 60, "h": 16, "team": "top"}],
+            [{"slot": 0, "name": "", "raw": "", "candidates": ["공습"],
+              "ranked": [("공습", 4.0)], "x": 100, "y": 500, "w": 60, "h": 16, "team": "bottom"}],
+            "")
+        team = f8watch.analyze(str(shot), verify=verify, known=["데드"])
+    finally:
+        for name, fn in saved_capture.items():
+            setattr(capture, name, fn)
+        f8watch._lobby_from_batch = saved_lobby
+        f8watch._match10_rows = saved_team
+
+    check("v2.1.2 1-1 대기실: 저장된 이름으로 보정 (메드 → 데드)",
+          result.get("names") == ["데드"], str(result.get("names")))
+    check("v2.1.2 1-1 NEXON 확인 후보에 저장 이름을 넣는다",
+          bool(asked) and "데드" in asked[0], str(asked[:2]))
+    check("v2.1.2 1-1 확인된 후보가 없으면 투표 1위 유지(순위 덮어쓰지 않음)",
+          without.get("names") == ["메드"], str(without.get("names")))
+    check("v2.1.2 1-1 10인: 상단 보정(메드 → 데드) · 하단은 그대로",
+          team.get("top") == ["데드"] and team.get("bottom") == ["공습"],
+          str((team.get("top"), team.get("bottom"))))
+    check("v2.1.2 1-1 analyze(): known·logged·verify 인자 유지",
+          {"known", "logged", "verify"} <= set(f8watch.analyze.__code__.co_varnames))
+    check("v2.1.2 1-1 앱: 저장된 이름 목록을 분석에 넘긴다",
+          "known=self._known_names()" in (ROOT / "app" / "api.py").read_text(encoding="utf-8"))
+
+
 def test_v210_banner_stats() -> None:
     import tempfile
 
@@ -2747,6 +2815,7 @@ def main() -> int:
         traceback.print_exc()
         check("test_ui_v201 실행", False, str(exc))
     for fn in (test_v210_f8_classify, test_v210_team_split, test_v210_f8_watch, test_v211_ocr_fix,
+               test_v212_known_names,
                test_v210_banner_stats,
                test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
         try:

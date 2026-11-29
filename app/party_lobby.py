@@ -1,4 +1,4 @@
-"""대기실·10인 스크린샷의 닉네임 판별 · 보정 · 고정 파티 프리셋 (v2.1.1).
+"""대기실·10인 스크린샷의 닉네임 판별 · 보정 · 고정 파티 프리셋 (v2.1.2).
 
 v2.1.0 — 화면을 직접 캡처(CopyFromScreen)하지 않고, `F8` 로 저장된 **스크린샷
 파일**을 `capture.ocr_image` 로 읽는다(자세한 감시·판별은 ``f8watch``).
@@ -80,6 +80,76 @@ def similarity(raw: str, known: str) -> float:
     if len(left) >= 2 and len(right) >= 2 and left[:2] == right[:2]:
         ratio += 0.05
     return min(1.0, ratio)
+
+
+# v2.1.2 — 저장된 이름과 OCR 투표 1위를 비교할 때 쓰는 한글 자모 단위 유사도.
+# OCR 은 `메드`/`데드` 처럼 모음·받침은 같고 첫 자음만 다른 오인식이 흔하다.
+_HANGUL_L = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+_HANGUL_V = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+_HANGUL_T = " ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
+
+
+def _syllables(text: str) -> list[tuple[str, str, str]]:
+    """글자 → (초성, 중성, 종성) 목록 (한글이 아니면 글자 하나를 통째로)."""
+    out: list[tuple[str, str, str]] = []
+    for ch in str(text or ""):
+        code = ord(ch)
+        if 0xAC00 <= code <= 0xD7A3:
+            index = code - 0xAC00
+            out.append((_HANGUL_L[index // 588],
+                        _HANGUL_V[(index % 588) // 28], _HANGUL_T[index % 28]))
+        else:
+            out.append((ch, "", ""))
+    return out
+
+
+def confusable_similarity(raw: str, known: str) -> float:
+    """OCR 오인식을 감안한 유사도 (v2.1.2).
+
+    `party_lobby.similarity` 는 글자 단위(``difflib``)라 `메드`/`데드` 를 0.5 로 본다.
+    여기서는 자모 단위로 한 번 더 보고, **길이가 같고 모음·받침 구조가 같으며
+    절반 이상의 글자가 같은** 경우(첫 자음만 다른 OCR 오인식) 0.8 로 올린다.
+    """
+    base = similarity(raw, known)
+    left = _syllables(nick_key(raw))
+    right = _syllables(nick_key(known))
+    if not left or not right:
+        return base
+    ratio = difflib.SequenceMatcher(
+        None, "".join("".join(unit) for unit in left),
+        "".join("".join(unit) for unit in right)).ratio()
+    if len(left) == len(right):
+        same_shape = all(l[1:] == r[1:] for l, r in zip(left, right))
+        same = sum(1 for l, r in zip(left, right) if l == r)
+        if same_shape and same >= max(1, len(left) // 2):
+            ratio = max(ratio, 0.8)
+    return max(base, ratio)
+
+
+def suggest_known(raw: str, known: Iterable[str], *, minimum: float = 0.78,
+                  max_len_diff: int = 1) -> str:
+    """투표 1위와 OCR 한 글자 차이인 저장된 이름 하나(없으면 ``""``) — v2.1.2.
+
+    저장된 이름(순위표 · 최근 파티원 · 프리셋)은 **NEXON 확인 후보로만** 쓴다.
+    투표 순위는 바꾸지 않으므로, API 가 그 이름을 확인해 줄 때만 채택된다.
+    """
+    if isinstance(known, str):
+        known = [known]
+    left = nick_key(raw)
+    if len(left) < 2:
+        return ""
+    best, score = "", 0.0
+    for name in known or ():
+        candidate = str(name or "").strip()
+        right = nick_key(candidate)
+        if not candidate or not right or right == left:
+            continue
+        if abs(len(left) - len(right)) > max_len_diff:
+            continue
+        value = confusable_similarity(raw, candidate)
+        if value > score:
+            best, score = candidate, value
+    return best if score >= minimum else ""
 
 
 def best_candidate(raw: str, known: Iterable[str], *, minimum: float = 0.78) -> tuple[str, float]:
@@ -225,12 +295,15 @@ def pick_line_variants(variants: dict[str, Sequence[str]],
 
 
 def choose_confirmed(ranked: Sequence[tuple[str, float]], confirmed: Iterable[str],
-                     *, top: int = 3, keep_ratio: float = 0.6) -> str:
-    """투표 순위 + NEXON API 확인 결과로 한 이름을 고른다 (v2.1.1).
+                     *, top: int = 3, keep_ratio: float = 0.6, extra: str = "") -> str:
+    """투표 순위 + NEXON API 확인 결과로 한 이름을 고른다 (v2.1.2).
 
     투표 1위를 그대로 쓰되, **실제 존재하는 닉네임**이 상위 후보에 있고 점수가
     크게 뒤지지 않으면 그쪽을 살린다(`디드` vs `메드` 같은 한 글자 오인식 정정).
     API 가 모두 "없음" 이면(잘못된 조회·새 계정) 투표 1위를 그대로 둔다.
+
+    ``extra`` = 투표 후보에는 없지만 저장된 이름에서 찾은 오인식 후보(v2.1.2).
+    NEXON 이 확인해 줄 때만, 그리고 상위 후보 중 확인된 이름이 없을 때만 쓴다.
     """
     rows = [(str(name), float(score)) for name, score in ranked if str(name or "").strip()]
     if not rows:
@@ -244,6 +317,9 @@ def choose_confirmed(ranked: Sequence[tuple[str, float]], confirmed: Iterable[st
             continue
         if nick_key(name) in keys:
             return name
+    candidate = str(extra or "").strip()
+    if candidate and nick_key(candidate) in keys:
+        return candidate
     return rows[0][0]
 
 

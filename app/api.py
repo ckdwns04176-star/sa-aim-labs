@@ -3513,7 +3513,8 @@ class Api:
             target = Path(path) if str(path or "").strip() else self._f8_latest()
             if target is None:
                 return self._err("스크린샷이 없습니다")
-            result = f8watch.analyze(str(target), verify=self._f8_verify)
+            result = f8watch.analyze(str(target), verify=self._f8_verify,
+                                     known=self._known_names())
             return self._f8_build(result, live=live)
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -3532,7 +3533,7 @@ class Api:
 
     def _f8_analyze(self, path: str) -> dict[str, Any]:
         """감시 스레드가 부르는 분석 — OCR + NEXON 존재 확인(짧게), 스카우팅은 따로."""
-        result = f8watch.analyze(path, verify=self._f8_verify)
+        result = f8watch.analyze(path, verify=self._f8_verify, known=self._known_names())
         if result.get("ok") and result.get("names"):
             rows = [{"slot": i, "name": name, "status": "ocr"}
                     for i, name in enumerate(result.get("names") or [])]

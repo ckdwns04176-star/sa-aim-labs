@@ -1,4 +1,4 @@
-"""`F8` 스크린샷 폴더 감시 · 대기실/10인 자동 판별 (v2.1.1).
+"""`F8` 스크린샷 폴더 감시 · 대기실/10인 자동 판별 (v2.1.2).
 
 서든어택은 `F8` 을 누르면 스크린샷을 `내 문서\\SuddenAttack\\ScreenShot` 에 남긴다.
 이 모듈은 그 폴더를 조용히 지켜보다가 **새 파일이 완성되면 한 번만** 읽어서
@@ -369,13 +369,14 @@ def lobby_slot_texts(variant_lines: dict[str, Sequence[dict[str, Any]]], rect: S
 
 def lobby_rows(lines: Sequence[dict[str, Any]],
                rects: Sequence[Sequence[int]], *,
-               height: int | None = None) -> list[dict[str, Any]]:
+               height: int | None = None,
+               known: Iterable[str] = ()) -> list[dict[str, Any]]:
     """슬롯별 OCR 줄 → `[{slot, name, clan, raw, candidates}]` (닉네임은 윗줄만)."""
     rows: list[dict[str, Any]] = []
     variants = {"raw": list(lines or [])}
     for index, rect in enumerate(rects):
         texts, clan = lobby_slot_texts(variants, rect, height=height)
-        name, ordered, _cleaned = party_lobby.pick_line_variants(texts)
+        name, ordered, _cleaned = party_lobby.pick_line_variants(texts, known)
         inside = _inside_rect(lines, rect)
         rows.append({
             "slot": index, "name": name, "clan": clan,
@@ -386,14 +387,17 @@ def lobby_rows(lines: Sequence[dict[str, Any]],
 
 
 def team_rows(lines: Sequence[dict[str, Any]], limit: int = LOBBY_SLOTS,
-              *, size: tuple[int, int] | None = None) -> dict[str, Any]:
+              *, size: tuple[int, int] | None = None,
+              known: Iterable[str] = ()) -> dict[str, Any]:
     """10인 화면 OCR 줄 → 위·아래 팀 줄 (옛 호출 호환 — 전처리 한 경로만)."""
-    return team_rows_from_variants({"raw": list(lines or [])}, size=size, limit=limit)
+    return team_rows_from_variants({"raw": list(lines or [])}, size=size, limit=limit,
+                                   known=known)
 
 
 def team_rows_from_variants(variants: dict[str, Sequence[dict[str, Any]]], *,
                             size: tuple[int, int] | None = None,
-                            limit: int = LOBBY_SLOTS) -> dict[str, Any]:
+                            limit: int = LOBBY_SLOTS,
+                            known: Iterable[str] = ()) -> dict[str, Any]:
     """전처리별 OCR 줄 → 상단/하단 팀 줄.  1~2명만 읽혀도 버리지 않는다.
 
     * `Red Team` / `Blue Team` 라벨의 Y 로 줄을 찾는다 (라벨 아래 약 33% 높이).
@@ -472,7 +476,7 @@ def team_rows_from_variants(variants: dict[str, Sequence[dict[str, Any]]], *,
                 str(item.get("text") or ""))
         out: list[dict[str, Any]] = []
         for pos in positions:
-            ranked, _cleaned = party_lobby.rank_variants(pos["texts"])
+            ranked, _cleaned = party_lobby.rank_variants(pos["texts"], known)
             if not ranked:
                 continue
             out.append({"slot": len(out), "name": ranked[0][0], "raw": ranked[0][0],
@@ -512,7 +516,8 @@ def _classify_wide(path: str, size: tuple[int, int] | None) -> tuple[str | None,
 
 
 def _lobby_from_batch(path: str, size: tuple[int, int] | None,
-                      rects: Sequence[Sequence[int]]) -> list[dict[str, Any]]:
+                      rects: Sequence[Sequence[int]],
+                      *, known: Iterable[str] = ()) -> list[dict[str, Any]]:
     """5칸을 **PowerShell 한 번**으로, 전처리 세 가지씩 읽고 슬롯마다 투표한다."""
     height = int(size[1]) if size else None
     scale = _band_scale(int(rects[0][3]) if rects else 60)
@@ -524,7 +529,7 @@ def _lobby_from_batch(path: str, size: tuple[int, int] | None,
         rect = rects[index] if index < len(rects) else job.get("crop") or (0, 0, 0, 0)
         variant_lines = job.get("variants") or {}
         texts, clan = lobby_slot_texts(variant_lines, rect, height=height)
-        ranked, _cleaned = party_lobby.rank_variants(texts)
+        ranked, _cleaned = party_lobby.rank_variants(texts, known)
         rows.append({"slot": index, "name": ranked[0][0] if ranked else "", "clan": clan,
                      "raw": " / ".join(line.get("text") or "" for line in (job.get("lines") or [])[:4]),
                      "candidates": [name for name, _score in ranked], "ranked": ranked})
@@ -532,21 +537,23 @@ def _lobby_from_batch(path: str, size: tuple[int, int] | None,
 
 
 def _lobby_one_by_one(path: str, size: tuple[int, int] | None,
-                      rects: Sequence[Sequence[int]]) -> list[dict[str, Any]]:
+                      rects: Sequence[Sequence[int]],
+                      *, known: Iterable[str] = ()) -> list[dict[str, Any]]:
     """배치 OCR 이 실패했을 때의 옛 경로 — 슬롯마다 따로 읽는다(느리지만 안전)."""
     height = int(size[1]) if size else None
     rows: list[dict[str, Any]] = []
     for index, rect in enumerate(rects):
         shot = capture.ocr_image(path, crop=rect, scale=_band_scale(int(rect[3])), min_lines=2)
         texts, clan = lobby_slot_texts({"raw": shot.get("lines") or []}, rect, height=height)
-        ranked, _cleaned = party_lobby.rank_variants(texts)
+        ranked, _cleaned = party_lobby.rank_variants(texts, known)
         rows.append({"slot": index, "name": ranked[0][0] if ranked else "", "clan": clan,
                      "raw": " / ".join(line.get("text") or "" for line in (shot.get("lines") or [])[:4]),
                      "candidates": [name for name, _score in ranked], "ranked": ranked})
     return rows
 
 
-def _refine_team(path: str, rows: Sequence[dict[str, Any]], size: tuple[int, int] | None) -> list[dict[str, Any]]:
+def _refine_team(path: str, rows: Sequence[dict[str, Any]], size: tuple[int, int] | None,
+                 *, known: Iterable[str] = ()) -> list[dict[str, Any]]:
     """찾은 닉네임 박스를 5배로 다시 읽어 후보를 보탠다 (한 번의 PowerShell).
 
     처음 한 번의 넓은 읽기는 **위치**를 찾기 위한 것이고, 정확도는 이 재읽기가 만든다.
@@ -575,14 +582,15 @@ def _refine_team(path: str, rows: Sequence[dict[str, Any]], size: tuple[int, int
             texts = [str((line or {}).get("text") or "") for line in lines]
             if texts:
                 variants[f"refine_{method}"] = texts
-        ranked, _cleaned = party_lobby.rank_variants(variants)
+        ranked, _cleaned = party_lobby.rank_variants(variants, known)
         out.append({**row, "name": ranked[0][0] if ranked else row.get("name") or "",
                     "candidates": [name for name, _score in ranked] or row.get("candidates") or [],
                     "ranked": ranked})
     return out
 
 
-def _match10_rows(path: str, size: tuple[int, int] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+def _match10_rows(path: str, size: tuple[int, int] | None,
+                  *, known: Iterable[str] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     """10인 화면 → (상단 후보들, 하단 후보들, 비고)."""
     crop = team_crop(size)
     jobs = [capture.crop_job(crop, scale=3, variants=("contrast", "mask"), label="team")]
@@ -594,11 +602,11 @@ def _match10_rows(path: str, size: tuple[int, int] | None) -> tuple[list[dict[st
                                  timeout=capture.PS_TIMEOUT + 10)
         variants = {"raw": shot.get("lines") or []}
         note = str(shot.get("message") or "")
-    split = team_rows_from_variants(variants, size=size)
+    split = team_rows_from_variants(variants, size=size, known=known)
     top = [dict(row, team="top") for row in split["top"]]
     bottom = [dict(row, team="bottom") for row in split["bottom"]]
     if top or bottom:
-        refined = _refine_team(path, top + bottom, size)
+        refined = _refine_team(path, top + bottom, size, known=known)
         if refined:
             top = [row for row in refined if row.get("team") == "top"]
             bottom = [row for row in refined if row.get("team") == "bottom"]
@@ -626,12 +634,39 @@ def _ask_confirm(verify: Callable[[Sequence[str]], Iterable[str]] | None,
     return {str(name).strip() for name in (got or []) if str(name or "").strip()}
 
 
+def _confirm_targets(rows: Sequence[dict[str, Any]], known: Iterable[str]) \
+        -> tuple[dict[int, list[tuple[str, float]]], dict[int, str]]:
+    """행 목록 → (NEXON 확인 요청, 행별 저장 이름 보정 후보) — v2.1.2 1-1.
+
+    투표 1위가 저장된 이름과 OCR 한 글자 차이면(`메드` vs `데드`) 그 저장 이름을
+    **확인 요청에만** 더한다.  투표 순위(`row["ranked"]`)는 그대로 두므로 최종
+    채택은 NEXON 이 그 이름을 확인해 줄 때만 일어난다.
+    """
+    requested: dict[int, list[tuple[str, float]]] = {}
+    extras: dict[int, str] = {}
+    for index, row in enumerate(rows):
+        ranked = list(row.get("ranked") or [])
+        suggestion = party_lobby.suggest_known(ranked[0][0], known) if ranked else ""
+        if suggestion and any(party_lobby.nick_key(name) == party_lobby.nick_key(suggestion)
+                              for name, _score in ranked):
+            suggestion = ""
+        extras[index] = suggestion
+        wanted = ranked[:3]
+        if suggestion:
+            wanted = wanted + [(suggestion, float(ranked[0][1]))]
+        requested[index] = wanted
+    return requested, extras
+
+
 def analyze(path: str | os.PathLike[str], *, logged: bool = False,
-            verify: Callable[[Sequence[str]], Iterable[str]] | None = None) -> dict[str, Any]:
+            verify: Callable[[Sequence[str]], Iterable[str]] | None = None,
+            known: Iterable[str] = ()) -> dict[str, Any]:
     """스크린샷 한 장 → 화면 종류 + 닉네임.  OCR 실패는 실패로 돌려준다.
 
     ``verify`` = 닉네임 후보 목록을 받아 **실제 존재하는 것만** 돌려주는 함수
     (앱은 NEXON API, 테스트는 가짜 함수).  없으면 투표 결과만 쓴다.
+    ``known`` = 저장된 닉네임(순위표 · 최근 파티원 · 프리셋 · 내 닉네임).  투표
+    동률 처리에 쓰고, 투표 1위와 한 글자 차이인 이름은 NEXON 확인 후보에 더한다.
     """
     started = time.monotonic()
     target = os.fspath(path)
@@ -658,12 +693,13 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
         return out
 
     if screen == "match10":
-        top_rows, bottom_rows, note = _match10_rows(target, size)
-        ranked = {f"top:{row['slot']}": row.get("ranked") or [] for row in top_rows}
-        ranked.update({f"bottom:{row['slot']}": row.get("ranked") or [] for row in bottom_rows})
-        confirmed = _ask_confirm(verify, ranked)
-        for row in top_rows + bottom_rows:
-            row["name"] = party_lobby.choose_confirmed(row.get("ranked") or [], confirmed)
+        top_rows, bottom_rows, note = _match10_rows(target, size, known=known)
+        rows = top_rows + bottom_rows
+        requested, extras = _confirm_targets(rows, known)
+        confirmed = _ask_confirm(verify, requested, top_n=4)
+        for index, row in enumerate(rows):
+            row["name"] = party_lobby.choose_confirmed(
+                row.get("ranked") or [], confirmed, extra=extras.get(index, ""))
             row.pop("ranked", None)
         top = [row["name"] for row in top_rows if row.get("name")]
         bottom = [row["name"] for row in bottom_rows if row.get("name")]
@@ -674,15 +710,16 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
                                + (f" · {note}" if note and not (top or bottom) else "")})
     else:
         rects = [pad_rect(rect, size) for rect in lobby_slot_rects(size)]
-        entries = _lobby_from_batch(target, size, rects)
+        entries = _lobby_from_batch(target, size, rects, known=known)
         if not any(row.get("name") or row.get("clan") for row in entries):
-            fallback = _lobby_one_by_one(target, size, rects)
+            fallback = _lobby_one_by_one(target, size, rects, known=known)
             if any(row.get("name") for row in fallback):
                 entries = fallback
-        ranked = {row["slot"]: row.get("ranked") or [] for row in entries}
-        confirmed = _ask_confirm(verify, ranked)
-        for row in entries:
-            row["name"] = party_lobby.choose_confirmed(row.get("ranked") or [], confirmed)
+        requested, extras = _confirm_targets(entries, known)
+        confirmed = _ask_confirm(verify, requested, top_n=4)
+        for index, row in enumerate(entries):
+            row["name"] = party_lobby.choose_confirmed(
+                row.get("ranked") or [], confirmed, extra=extras.get(index, ""))
             row.pop("ranked", None)
         names = [row["name"] for row in entries if row.get("name")]
         out.update({"names": names, "rows": entries, "ok": bool(names),
