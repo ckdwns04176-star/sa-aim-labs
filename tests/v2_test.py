@@ -1507,7 +1507,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.1.1: 버전 2.1.1", paths_mod.APP_VERSION == "2.1.1", paths_mod.APP_VERSION)
+    check("v2.1.2: 버전 2.1.2", paths_mod.APP_VERSION == "2.1.2", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
