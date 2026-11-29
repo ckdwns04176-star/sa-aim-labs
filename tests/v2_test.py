@@ -2531,6 +2531,97 @@ def test_v212_fragment_weight() -> None:
     check("v2.1.2 1-4 대기실: 뽀혜 + ♡♡ → 뽀혜♡♡", rows[0]["name"] == "뽀혜♡♡", str(rows[0]))
 
 
+def test_v212_conflict_rule() -> None:
+    """v2.1.2 2-1 — OCR 원문이 NEXON에 있으면 저장 이름으로 바꾸지 않는다.
+
+    규칙: OCR이 `메드`로 읽었고 NEXON에 `메드`·`데드`가 둘 다 있으면 → `메드` 유지.
+    저장 이름(`데드`) 보정은 **원문이 NEXON에 없을 때만** 적용한다.
+    """
+    from app import capture, f8watch, party_lobby
+
+    both = {"메드", "데드"}
+    check("v2.1.2 2-1 충돌: 원문·저장 이름이 둘 다 있어도 원문 유지",
+          party_lobby.choose_confirmed([("메드", 6.0)], both, extra="데드",
+                                       original="메드") == "메드")
+    check("v2.1.2 2-1 충돌: 투표 1위가 데드여도 원문 메드가 NEXON에 있으면 메드",
+          party_lobby.choose_confirmed([("데드", 7.0), ("메드", 4.0)], both,
+                                       original="메드") == "메드",
+          str(party_lobby.choose_confirmed([("데드", 7.0), ("메드", 4.0)], both,
+                                           original="메드")))
+    check("v2.1.2 2-1 저장 이름 보정은 원문이 NEXON에 없을 때만",
+          party_lobby.choose_confirmed([("메드", 6.0)], {"데드"}, extra="데드",
+                                       original="메드") == "데드")
+    check("v2.1.2 2-1 확인된 이름이 없으면 원문 유지",
+          party_lobby.choose_confirmed([("메드", 6.0)], set(), extra="데드",
+                                       original="메드") == "메드")
+    check("v2.1.2 2-1 OCR 원문은 전처리와 섞지 않고 raw 경로만 읽는다",
+          party_lobby.original_ocr_text({"raw": ["뽀혜", "♡♡"], "mask": ["뽀헤"]}) == "뽀혜♡♡",
+          party_lobby.original_ocr_text({"raw": ["뽀혜", "♡♡"], "mask": ["뽀헤"]}))
+
+    # ── 실제 경로: 대기실 슬롯 0 — raw `메드` / contrast·mask `데드` (투표 1위 데드)
+    shot = SHOTS / "f8_conflict.png"
+    shot.write_bytes(b"fake-shot")
+    size = (1920, 1080)
+    head = [{"text": "파티 이탈", "x": 100, "y": 40, "w": 90, "h": 20},
+            {"text": "게임시작", "x": 1200, "y": 990, "w": 80, "h": 20}]
+    saved = {name: getattr(capture, name)
+             for name in ("available", "image_size", "ocr_image", "ocr_crops_batch")}
+    capture.available = lambda: True
+    capture.image_size = lambda path: size
+    capture.ocr_image = lambda path, **kwargs: {"ok": True, "lines": head, "message": ""}
+
+    def batch(path, jobs, timeout=0):
+        out = []
+        for job in jobs:
+            x, y = int(job["x"]), int(job["y"])
+            if job.get("id") == "s0":
+                def line(text):
+                    return {"text": text, "x": x + 20, "y": y + 8, "w": 40, "h": 18}
+                variants = {"raw": [line("메드")], "contrast": [line("데드")],
+                            "mask": [line("데드")]}
+            else:
+                variants = {"raw": [], "contrast": [], "mask": []}
+            out.append({"id": job["id"], "crop": (x, y, job["w"], job["h"]),
+                        "variants": variants, "ok": True,
+                        "lines": [row for rows in variants.values() for row in rows]})
+        return out
+
+    capture.ocr_crops_batch = batch
+    try:
+        result = f8watch.analyze(str(shot),
+                                 verify=lambda names: [n for n in names if n in both])
+        only_saved = f8watch.analyze(str(shot),
+                                     verify=lambda names: [n for n in names if n == "데드"])
+    finally:
+        for name, fn in saved.items():
+            setattr(capture, name, fn)
+
+    check("v2.1.2 2-1 대기실(실제 경로): 원문 메드 유지",
+          result.get("names") == ["메드"], str(result.get("names")))
+    check("v2.1.2 2-1 대기실(실제 경로): 원문이 없을 때만 데드로 보정",
+          only_saved.get("names") == ["데드"], str(only_saved.get("names")))
+    check("v2.1.2 2-1 분석 결과 행에 OCR 원문이 실린다",
+          (result.get("rows") or [{}])[0].get("ocr_raw") == "메드",
+          str((result.get("rows") or [{}])[0].get("ocr_raw")))
+    wanted = f8watch._confirm_targets(
+        [{"ranked": [("갑", 5.0), ("을", 4.0), ("병", 3.0)], "ocr_raw": "메드"}], ())[0]
+    check("v2.1.2 2-1 원문이 상위 후보에 없으면 확인 요청에도 넣는다",
+          "메드" in [name for name, _score in wanted[0]], str(wanted))
+
+
+def test_v212_noise_extra() -> None:
+    """v2.1.2 2-2 — 한 글자 UI 문구·버튼 문구 변형도 잡음으로 거른다."""
+    from app import f8watch
+
+    for word in ("승", "패", "킬", "팀"):
+        check(f"v2.1.2 2-2 잡음(한 글자 UI): {word}", f8watch.is_noise(word), repr(word))
+    for word in ("초대하기", "파티초대", "게임시작", "준비하기", "준비취소"):
+        check(f"v2.1.2 2-2 잡음(버튼 문구): {word}", f8watch.is_noise(word), repr(word))
+    kept = [word for word in ("솔", "팀킬왕", "초대장", "준비완료", "게임시작왕")
+            if f8watch.is_noise(word)]
+    check("v2.1.2 2-2 비슷한 진짜 닉네임 5개는 잡음 아님", kept == [], str(kept))
+
+
 def test_v210_banner_stats() -> None:
     import tempfile
 
@@ -2876,7 +2967,7 @@ def main() -> int:
         check("test_ui_v201 실행", False, str(exc))
     for fn in (test_v210_f8_classify, test_v210_team_split, test_v210_f8_watch, test_v211_ocr_fix,
                test_v212_known_names, test_v212_noise_exact, test_v212_vote_spelling,
-               test_v212_fragment_weight,
+               test_v212_fragment_weight, test_v212_conflict_rule, test_v212_noise_extra,
                test_v210_banner_stats,
                test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
         try:

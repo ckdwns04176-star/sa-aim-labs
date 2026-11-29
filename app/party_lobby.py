@@ -252,6 +252,25 @@ def _variant_weight(method: str, table: dict[str, int]) -> float:
     return float(table.get(method, 1))
 
 
+def original_ocr_text(variants: dict[str, Sequence[str]]) -> str:
+    """전처리 이전 원본 OCR(`raw`)이 읽은 글자 — 충돌 규칙의 'OCR 원문'(v2.1.2).
+
+    한 줄이 조각으로 읽혔으면 이어 붙이고, 원본 경로가 비었으면 ``""`` 를 준다.
+    ``rank_variants`` 처럼 전처리 경로를 섞지 않는다 — 투표 결과와 원문을 구분한다.
+    """
+    if not isinstance(variants, dict):
+        return ""
+    for key in ("raw", "original"):
+        lines = variants.get(key)
+        if isinstance(lines, str):
+            lines = [lines]
+        joined = "".join(str(line or "").strip() for line in lines or [])
+        text = clean_ocr_text(joined)
+        if text:
+            return text
+    return ""
+
+
 def rank_variants(variants: dict[str, Sequence[str]],
                   known: Iterable[str] = (),
                   *, weights: dict[str, int] | None = None) -> tuple[list[tuple[str, float]], dict[str, list[str]]]:
@@ -336,7 +355,8 @@ def pick_line_variants(variants: dict[str, Sequence[str]],
 
 
 def choose_confirmed(ranked: Sequence[tuple[str, float]], confirmed: Iterable[str],
-                     *, top: int = 3, keep_ratio: float = 0.6, extra: str = "") -> str:
+                     *, top: int = 3, keep_ratio: float = 0.6, extra: str = "",
+                     original: str = "") -> str:
     """투표 순위 + NEXON API 확인 결과로 한 이름을 고른다 (v2.1.2).
 
     투표 1위를 그대로 쓰되, **실제 존재하는 닉네임**이 상위 후보에 있고 점수가
@@ -345,6 +365,11 @@ def choose_confirmed(ranked: Sequence[tuple[str, float]], confirmed: Iterable[st
 
     ``extra`` = 투표 후보에는 없지만 저장된 이름에서 찾은 오인식 후보(v2.1.2).
     NEXON 이 확인해 줄 때만, 그리고 상위 후보 중 확인된 이름이 없을 때만 쓴다.
+
+    ``original`` = 전처리 이전 **OCR 원문**(`raw` 경로).  원문이 NEXON 에 실제로
+    있으면 투표 가중치·저장 이름과 무관하게 원문을 그대로 쓴다 — 저장 이름 보정은
+    **원문이 NEXON 에 없을 때만** 적용한다(v2.1.2 2-1).  예: OCR `메드` + NEXON 에
+    `메드`·`데드` 가 둘 다 있으면 `메드` 유지.
     """
     rows = [(str(name), float(score)) for name, score in ranked if str(name or "").strip()]
     if not rows:
@@ -352,6 +377,12 @@ def choose_confirmed(ranked: Sequence[tuple[str, float]], confirmed: Iterable[st
     keys = {nick_key(name) for name in (confirmed or []) if str(name or "").strip()}
     if not keys:
         return rows[0][0]
+    # v2.1.2 2-1 — OCR 원문이 NEXON 확인을 받았으면 그 철자를 그대로 쓴다.
+    original_key = nick_key(original)
+    if original_key and original_key in keys:
+        for name, _score in rows:
+            if nick_key(name) == original_key:
+                return name
     best = rows[0][1] if rows[0][1] > 0 else 0.0
     for name, score in rows[:max(1, top)]:
         if best and score < best * keep_ratio:

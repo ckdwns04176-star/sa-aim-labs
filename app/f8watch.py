@@ -68,7 +68,10 @@ PARTY_WORDS = ("파티이탈", "게임시작", "랭크전")
 
 # 카드 안에서 닉네임이 아닌 글자
 # 한 글자(s·w·l)는 닉네임 안에 들어갈 수 있어 통째로 빼지 않고 아래 정규식으로만 거른다.
-NOISE_WORDS = ("초대", "일반초대", "용병초대", "파티이탈", "게임시작", "준비",
+# v2.1.2 — 한 글자 UI 문구(승·패·킬·팀)와 버튼 문구 변형(초대하기·파티초대·준비하기·준비취소)을 추가.
+NOISE_WORDS = ("초대", "일반초대", "용병초대", "초대하기", "파티초대",
+               "파티이탈", "게임시작", "준비", "준비하기", "준비취소",
+               "승", "패", "킬", "팀",
                "redteam", "blueteam", "team", "rank", "match", "무기밴", "스나")
 
 SCREEN_LABEL = {
@@ -250,13 +253,16 @@ def is_noise(text: str, *, allow_rank: bool = False) -> bool:
     """
     raw = str(text or "").strip()
     clean = party_lobby.clean_ocr_text(raw)
+    key = norm(raw)
+    packed = key.replace(" ", "")
+    # v2.1.2 — 잡음 목록은 **한 글자**(`승`·`패`·`킬`·`팀`)일 수 있으므로 한 글자
+    # 닉네임 허용보다 먼저 본다.  (`clean` 도 같이 보아 클랜 태그·기호를 뗀 뒤의
+    # 모양이 목록과 같은 경우도 거른다)
+    if packed in NOISE_WORDS or clean.lower() in NOISE_WORDS:
+        return True
     if len(clean) < 2:
         # 한 글자 한글(솔·김·별)은 닉네임이다. 그 밖의 한 글자는 UI 아이콘·잡음.
         return re.search(r"[가-힣]", clean) is None
-    key = norm(raw)
-    packed = key.replace(" ", "")
-    if packed in NOISE_WORDS:
-        return True
     if re.fullmatch(r"[\d.]+", packed):
         return True
     # 낱개 `s`/`w`/`l` 은 UI 아이콘이지만, `ㅎㅎㅋㅋㄴㄴ` 같은 호환용 자모 닉네임은
@@ -496,6 +502,7 @@ def team_rows_from_variants(variants: dict[str, Sequence[dict[str, Any]]], *,
             if not ranked:
                 continue
             out.append({"slot": len(out), "name": ranked[0][0], "raw": ranked[0][0],
+                        "ocr_raw": party_lobby.original_ocr_text(pos["texts"]),
                         "x": int(pos["x"]), "y": int(pos["y"]),
                         "w": int(pos["w"]), "h": int(pos["h"]),
                         "candidates": [name for name, _score in ranked],
@@ -547,6 +554,7 @@ def _lobby_from_batch(path: str, size: tuple[int, int] | None,
         texts, clan = lobby_slot_texts(variant_lines, rect, height=height)
         ranked, _cleaned = party_lobby.rank_variants(texts, known)
         rows.append({"slot": index, "name": ranked[0][0] if ranked else "", "clan": clan,
+                     "ocr_raw": party_lobby.original_ocr_text(texts),
                      "raw": " / ".join(line.get("text") or "" for line in (job.get("lines") or [])[:4]),
                      "candidates": [name for name, _score in ranked], "ranked": ranked})
     return rows
@@ -563,6 +571,7 @@ def _lobby_one_by_one(path: str, size: tuple[int, int] | None,
         texts, clan = lobby_slot_texts({"raw": shot.get("lines") or []}, rect, height=height)
         ranked, _cleaned = party_lobby.rank_variants(texts, known)
         rows.append({"slot": index, "name": ranked[0][0] if ranked else "", "clan": clan,
+                     "ocr_raw": party_lobby.original_ocr_text(texts),
                      "raw": " / ".join(line.get("text") or "" for line in (shot.get("lines") or [])[:4]),
                      "candidates": [name for name, _score in ranked], "ranked": ranked})
     return rows
@@ -657,6 +666,9 @@ def _confirm_targets(rows: Sequence[dict[str, Any]], known: Iterable[str]) \
     투표 1위가 저장된 이름과 OCR 한 글자 차이면(`메드` vs `데드`) 그 저장 이름을
     **확인 요청에만** 더한다.  투표 순위(`row["ranked"]`)는 그대로 두므로 최종
     채택은 NEXON 이 그 이름을 확인해 줄 때만 일어난다.
+
+    v2.1.2 2-1 — 행의 **OCR 원문**(`row["ocr_raw"]`, 원본 `raw` 경로)도 확인 요청에
+    넣는다.  원문이 NEXON 에 있으면 `choose_confirmed` 가 저장 이름 보정을 건너뛴다.
     """
     requested: dict[int, list[tuple[str, float]]] = {}
     extras: dict[int, str] = {}
@@ -672,6 +684,10 @@ def _confirm_targets(rows: Sequence[dict[str, Any]], known: Iterable[str]) \
         wanted = ranked[:3]
         if suggestion:
             wanted = wanted + [(suggestion, float(ranked[0][1]))]
+        original = party_lobby.clean_ocr_text(row.get("ocr_raw") or "")
+        if original and not any(party_lobby.nick_key(name) == party_lobby.nick_key(original)
+                                for name, _score in wanted):
+            wanted = wanted + [(original, 0.0)]
         requested[index] = wanted
     return requested, extras
 
@@ -717,7 +733,8 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
         confirmed = _ask_confirm(verify, requested, top_n=4)
         for index, row in enumerate(rows):
             row["name"] = party_lobby.choose_confirmed(
-                row.get("ranked") or [], confirmed, extra=extras.get(index, ""))
+                row.get("ranked") or [], confirmed, extra=extras.get(index, ""),
+                original=row.get("ocr_raw") or "")
             row.pop("ranked", None)
         top = [row["name"] for row in top_rows if row.get("name")]
         bottom = [row["name"] for row in bottom_rows if row.get("name")]
@@ -737,7 +754,8 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
         confirmed = _ask_confirm(verify, requested, top_n=4)
         for index, row in enumerate(entries):
             row["name"] = party_lobby.choose_confirmed(
-                row.get("ranked") or [], confirmed, extra=extras.get(index, ""))
+                row.get("ranked") or [], confirmed, extra=extras.get(index, ""),
+                original=row.get("ocr_raw") or "")
             row.pop("ranked", None)
         names = [row["name"] for row in entries if row.get("name")]
         out.update({"names": names, "rows": entries, "ok": bool(names),
