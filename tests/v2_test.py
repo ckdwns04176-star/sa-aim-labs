@@ -2994,22 +2994,29 @@ def test_v220_ocr_rects() -> None:
     check("v220 좌표: 4:3 Red 5칸 y 300~325",
           [r[1] for r in g43["red"]] == [300] * 5 and all(r[3] == 25 for r in g43["red"]),
           str(g43["red"][:1]))
-    check("v220 좌표: 4:3 Red x 198/352/508/664/820",
-          [r[0] for r in g43["red"]] == [198, 352, 508, 664, 820], str([r[0] for r in g43["red"]]))
-    check("v220 좌표: 4:3 Blue y 643 · x 205~828",
+    check("v220 좌표: 4:3 Red 칸 중심 198/352/508/664/820 (왼쪽 = 중심-70)",
+          [r[0] for r in g43["red"]] == [128, 282, 438, 594, 750]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g43["red"], (198, 352, 508, 664, 820))),
+          str([r[0] for r in g43["red"]]))
+    check("v220 좌표: 4:3 Blue y 643 · 칸 중심 205~828",
           [r[1] for r in g43["blue"]] == [643] * 5
-          and [r[0] for r in g43["blue"]] == [205, 360, 515, 672, 828],
+          and [r[0] for r in g43["blue"]] == [135, 290, 445, 602, 758]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g43["blue"], (205, 360, 515, 672, 828))),
           str(g43["blue"][:1]))
     check("v220 좌표: 4:3 칸 너비 140", all(r[2] == 140 for r in g43["red"] + g43["blue"]))
 
     g = R.match10_rects((1280, 720), inset=False)
     check("v220 좌표: 1280x720 은 16:9", g["layout"] == "16:9", g["layout"])
-    check("v220 좌표: 16:9 Red y 263~290 · x 275/455/635/817/997",
+    check("v220 좌표: 16:9 Red y 263~290 · 칸 중심 275/455/635/817/997",
           [r[1] for r in g["red"]] == [263] * 5
-          and [r[0] for r in g["red"]] == [275, 455, 635, 817, 997], str(g["red"][:2]))
-    check("v220 좌표: 16:9 Blue y 653~682 · x 287~1005",
+          and [r[0] for r in g["red"]] == [195, 375, 555, 737, 917]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g["red"], (275, 455, 635, 817, 997))),
+          str(g["red"][:2]))
+    check("v220 좌표: 16:9 Blue y 653~682 · 칸 중심 287~1005",
           [r[1] for r in g["blue"]] == [653] * 5
-          and [r[0] for r in g["blue"]] == [287, 467, 646, 826, 1005], str(g["blue"][:2]))
+          and [r[0] for r in g["blue"]] == [207, 387, 566, 746, 925]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g["blue"], (287, 467, 646, 826, 1005))),
+          str(g["blue"][:2]))
     check("v220 좌표: 16:9 칸 너비 160", all(r[2] == 160 for r in g["red"]))
 
     big = R.match10_rects((1920, 1080), inset=False)
@@ -3033,16 +3040,18 @@ def test_v220_ocr_rects() -> None:
           f"{inset['red'][0]} vs {big['red'][0]}")
 
     lobby = R.lobby_rects((1920, 1080), inset=False)
-    check("v220 좌표: 대기실 이름 y 506~544 · x 229/594/959/1324/1689",
+    check("v220 좌표: 대기실 이름 y 506~544 · 칸 중심 229/594/959/1324/1689",
           [r[1] for r in lobby["names"]] == [506] * 5
-          and [r[0] for r in lobby["names"]] == [229, 594, 959, 1324, 1689],
+          and [r[0] for r in lobby["names"]] == [74, 439, 804, 1169, 1534]
+          and all(r[0] + r[2] // 2 == c for r, c in
+                  zip(lobby["names"], (229, 594, 959, 1324, 1689))),
           str(lobby["names"][:2]))
     check("v220 좌표: 대기실 클랜 y 544~578", [r[1] for r in lobby["clans"]] == [544] * 5)
     check("v220 좌표: 대기실 이름·클랜이 겹치지 않음",
           all(n[1] + n[3] <= c[1] for n, c in zip(lobby["names"], lobby["clans"])))
     half = R.lobby_rects((1280, 720), inset=False)
     check("v220 좌표: 1280x720 대기실 = 절반 비율",
-          half["names"][0] == (153, 337, 207, 25), str(half["names"][0]))
+          half["names"][0] == (49, 337, 207, 25), str(half["names"][0]))
 
     for size in ((1024, 768), (1280, 720), (1366, 768), (1920, 1080)):
         boxes = R.slot_boxes("match10", size) + R.slot_boxes("lobby", size)
@@ -3056,6 +3065,10 @@ def test_v220_ocr_rects() -> None:
           [b["id"] for b in R.slot_boxes("lobby", (1920, 1080))]
           == [f"name{i}" for i in range(5)] + [f"clan{i}" for i in range(5)])
     check("v220 좌표: 1366x768 은 16:9 로 판정", R.detect_layout((1366, 768)) == "16:9")
+
+    cell = R.cell_rect(198, 300, 140, 325, (1024, 768), (1024, 768))
+    check("v220 좌표: cell_rect 는 x 를 칸 중심으로 본다 (198-70=128)",
+          cell == (128, 300, 140, 25), str(cell))
 
 
 def test_v220_paddle_ocr() -> None:

@@ -14,6 +14,11 @@ PaddleOCR 인식(rec)만 쓰기 때문에 "글자가 어디 있는지"는 화면
 * 파티 대기실 1920x1080
   - 이름 y 506~544 · 클랜 y 544~578 · x 229/594/959/1324/1689 · 칸 너비 310
 
+**x 값은 칸의 왼쪽 끝이 아니라 칸 중심이다.**  칸 영역은 ``x - w/2 ~ x + w/2``
+(``y`` 는 위쪽 끝, 높이는 ``y1 - y0``).  이전 구현은 x 를 왼쪽 끝으로 읽어
+칸이 반 칸 오른쪽으로 밀렸고, 그 탓에 닉네임 오른쪽이 잘리고 왼쪽에 앞 칸
+잔재가 섞였다(v2.2.0 C-1 후속 수정).
+
 다른 해상도는 같은 비율 화면의 기준 좌표를 가로·세로로 늘려 쓴다.
 4:3 은 1024x768, 16:9 는 1280x720 을 기준으로 삼는다(실측이 있는 해상도).
 """
@@ -27,7 +32,7 @@ SCREEN_LOBBY = "lobby"
 LAYOUT_16_9 = "16:9"
 LAYOUT_4_3 = "4:3"
 
-# 10인 화면 기준 좌표 — (가로, 세로) 기준 해상도 + 팀별 y 범위·x 시작점·칸 너비
+# 10인 화면 기준 좌표 — (가로, 세로) 기준 해상도 + 팀별 y 범위·x 칸 중심·칸 너비
 MATCH10_REF: dict[str, dict] = {
     LAYOUT_4_3: {
         "size": (1024, 768),
@@ -103,9 +108,27 @@ def inset_rect(rect: Sequence[int], size: Sequence[int] | None = None, *,
     return nx, ny, max(8, nw), max(8, nh)
 
 
+def cell_rect(center_x: float, y0: float, width: float, y1: float,
+              size: Sequence[int] | None, ref: Sequence[int]) -> Rect:
+    """칸 **중심 x** + 위쪽 y + 칸 너비 → 현재 해상도의 ``(left, top, w, h)``.
+
+    중심을 기준으로 잡기 때문에 칸 영역은 ``center_x - w/2 ~ center_x + w/2`` 가
+    된다.  가로·세로를 따로 늘리므로 16:9·4:3 어느 쪽이든 같은 비율로 커진다.
+    """
+    width_px, height_px = _size(size)
+    ref_w, ref_h = max(1, int(ref[0])), max(1, int(ref[1]))
+    sx, sy = width_px / float(ref_w), height_px / float(ref_h)
+    cell_w = max(1, int(round(float(width) * sx)))
+    cell_h = max(1, int(round(float(y1 - y0) * sy)))
+    left = int(round(float(center_x) * sx - cell_w / 2.0))
+    top = int(round(float(y0) * sy))
+    return left, top, cell_w, cell_h
+
+
 def match10_rects(size: Sequence[int] | None, *, inset: bool = True) -> dict:
     """10인 화면 닉네임 10칸 — ``{"layout", "red": [5], "blue": [5]}``.
 
+    기준 x 는 칸 중심이라 결과 사각형의 왼쪽은 ``x - 너비/2`` 다.
     ``inset=True``(기본)면 칸 테두리가 들어가지 않게 안쪽 여백을 준다.
     """
     layout = detect_layout(size)
@@ -116,20 +139,23 @@ def match10_rects(size: Sequence[int] | None, *, inset: bool = True) -> dict:
         spec = ref[team]
         y0, y1 = spec["y"]
         for x in spec["x"]:
-            rect = scaled((x, y0, spec["width"], y1 - y0), size, ref_size)
+            rect = cell_rect(x, y0, spec["width"], y1, size, ref_size)
             out[team].append(inset_rect(rect, size) if inset else rect)
     return out
 
 
 def lobby_rects(size: Sequence[int] | None, *, inset: bool = True) -> dict:
-    """파티 대기실 5칸 — ``{"names": [5], "clans": [5]}``. 이름 줄·클랜 줄을 따로 준다."""
+    """파티 대기실 5칸 — ``{"names": [5], "clans": [5]}``. 이름 줄·클랜 줄을 따로 준다.
+
+    기준 x 는 칸 중심이다 (``x - 너비/2`` 가 왼쪽).
+    """
     ref_size = LOBBY_REF["size"]
     out: dict = {"layout": "lobby", "names": [], "clans": [], "size": list(_size(size))}
     for key in ("names", "clans"):
         spec = LOBBY_REF[key]
         y0, y1 = spec["y"]
         for x in spec["x"]:
-            rect = scaled((x, y0, spec["width"], y1 - y0), size, ref_size)
+            rect = cell_rect(x, y0, spec["width"], y1, size, ref_size)
             out[key].append(inset_rect(rect, size) if inset else rect)
     return out
 
