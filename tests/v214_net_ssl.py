@@ -9,7 +9,13 @@ Linux 에서 **로컬 HTTPS 서버**를 띄우고, 직접 만든 CA · 약한 �
   4. 호스트 이름이 다르면 **실패** (대체 경로로도 성공하지 않는다)
   5. RSA 512 처럼 더 약한 키는 대체 경로(SECLEVEL 1)에서도 **실패**
 
+그리고 병영수첩(`app/barracks.py`)의 requests 도 같은 컨텍스트를 쓰는지,
+약한 키 1회 재시도와 SSL 오류의 친절한 안내를 확인한다.
+
 인증서는 `cryptography` 로 만들고, 없으면 `openssl` 명령으로 만든다.
+두 경로 모두 AKI·SKI·basicConstraints·keyUsage 를 넣어 Python 3.13 의
+`VERIFY_X509_STRICT`(`Missing Authority Key Identifier` 실패)를 통과시킨다 —
+앱 코드에서 검증을 끄지 않고 테스트 인증서를 표준 X.509 v3 로 만드는 쪽이다.
 테스트는 로컬 서버만 쓰며 외부 네트워크에 나가지 않는다.
 """
 from __future__ import annotations
@@ -17,6 +23,8 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import http.server
+import json
+import logging
 import os
 import ssl
 import subprocess
@@ -37,6 +45,7 @@ from v2_fixtures import check  # noqa: E402
 HOST = "127.0.0.1"
 SAN_GOOD = "DNS:localhost, IP:127.0.0.1"
 SAN_WRONG = "DNS:wrong.example"
+SN_SAMPLE = "96E8A3306F1061D2SA"
 
 
 # ---------------------------------------------------------------- 인증서 만들기
@@ -49,10 +58,18 @@ def _cert_pairs(root: Path) -> dict[str, tuple[Path, Path]]:
 
 
 def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
+    """표준 X.509 v3 인증서 — Python 3.13 의 VERIFY_X509_STRICT 도 통과한다.
+
+    3.13 부터 기본 컨텍스트에 X509_STRICT 가 켜져 `Missing Authority Key
+    Identifier` 같은 오류로 실패하므로, CA·서버 인증서 모두에 AKI·SKI·
+    basicConstraints·keyUsage 를 넣는다(앱 코드의 검증은 그대로 둔다).
+    """
+    import ipaddress
+
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
-    from cryptography.x509.oid import NameOID
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
     now = dt.datetime.now(dt.timezone.utc)
 
@@ -70,6 +87,24 @@ def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
             serialization.NoEncryption()))
         return cert_path, key_path
 
+    def ski(public_key: Any) -> Any:
+        return x509.SubjectKeyIdentifier.from_public_key(public_key)
+
+    def aki(issuer_key: Any) -> Any:
+        return x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key())
+
+    def ca_usage() -> Any:
+        return x509.KeyUsage(
+            digital_signature=False, content_commitment=False, key_encipherment=False,
+            data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
+            encipher_only=None, decipher_only=None)
+
+    def leaf_usage() -> Any:
+        return x509.KeyUsage(
+            digital_signature=True, content_commitment=False, key_encipherment=True,
+            data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False,
+            encipher_only=None, decipher_only=None)
+
     ca_key = key(2048)
     ca_cert = (
         x509.CertificateBuilder()
@@ -78,22 +113,31 @@ def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
         .not_valid_before(now - dt.timedelta(days=1))
         .not_valid_after(now + dt.timedelta(days=36500))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(ski(ca_key.public_key()), critical=False)
+        .add_extension(aki(ca_key), critical=False)
+        .add_extension(ca_usage(), critical=True)
         .sign(ca_key, hashes.SHA256())
     )
 
     def leaf(tag: str, bits: int, san: str) -> tuple[Path, Path]:
         priv = key(bits)
+        names = ([x509.DNSName("localhost"),
+                  x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+                 if san == SAN_GOOD else [x509.DNSName("wrong.example")])
         builder = (
             x509.CertificateBuilder()
             .subject_name(name("localhost")).issuer_name(ca_cert.subject)
             .public_key(priv.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - dt.timedelta(days=1))
             .not_valid_after(now + dt.timedelta(days=36500))
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(
+                ca_key.public_key()), critical=False)
+            .add_extension(ski(priv.public_key()), critical=False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .add_extension(x509.SubjectAlternativeName([
-                x509.DNSName("localhost"), x509.IPAddress(
-                    __import__("ipaddress").ip_address("127.0.0.1"))] if san == SAN_GOOD
-                else [x509.DNSName("wrong.example")]), critical=False)
+            .add_extension(leaf_usage(), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+                           critical=False)
+            .add_extension(x509.SubjectAlternativeName(names), critical=False)
         )
         return write(tag, builder.sign(ca_key, hashes.SHA256()), priv)
     out = {"ca": write("ca", ca_cert, ca_key)}
@@ -108,10 +152,22 @@ def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
     return out
 
 
+# openssl CLI 경로에서도 같은 X.509 v3 확장을 넣는다 (3.13 strict 통과).
+_LEAF_EXT = ("basicConstraints=critical,CA:FALSE\n"
+             "subjectKeyIdentifier=hash\n"
+             "authorityKeyIdentifier=keyid:always,issuer\n"
+             "keyUsage=critical,digitalSignature,keyEncipherment\n"
+             "extendedKeyUsage=serverAuth\n")
+_CA_EXT = ("basicConstraints=critical,CA:TRUE\n"
+           "subjectKeyIdentifier=hash\n"
+           "authorityKeyIdentifier=keyid:always,issuer\n"
+           "keyUsage=critical,keyCertSign,cRLSign\n")
+
+
 def _openssl_leaf(root: Path, tag: str, bits: int, san: str) -> tuple[Path, Path]:
     """openssl 명령으로 CA 서명 리프 인증서를 만든다 (약한 키용)."""
-    cnf = root / "leaf.cnf"
-    cnf.write_text(f"subjectAltName={san}\n", encoding="utf-8")
+    cnf = root / f"{tag}.cnf"
+    cnf.write_text(f"subjectAltName={san}\n{_LEAF_EXT}", encoding="utf-8")
 
     def run(*args: str) -> None:
         subprocess.run(["openssl", *args], check=True, cwd=root,
@@ -124,16 +180,42 @@ def _openssl_leaf(root: Path, tag: str, bits: int, san: str) -> tuple[Path, Path
     return root / f"{tag}.pem", root / f"{tag}.key"
 
 
+def _has_v3_extensions(pem: Path) -> list[str]:
+    """AKI·SKI·basicConstraints·keyUsage 중 빠진 것을 돌려준다 (없으면 빈 목록)."""
+    try:
+        from cryptography import x509
+    except ImportError:  # pragma: no cover - cryptography 가 없으면 이 검사는 건너뛴다
+        return []
+    cert = x509.load_pem_x509_certificate(pem.read_bytes())
+    missing: list[str] = []
+    for cls in (x509.AuthorityKeyIdentifier, x509.SubjectKeyIdentifier,
+                x509.BasicConstraints, x509.KeyUsage):
+        try:
+            cert.extensions.get_extension_for_class(cls)
+        except x509.ExtensionNotFound:
+            missing.append(cls.__name__)
+    return missing
+
+
+def _openssl_available() -> bool:
+    import shutil
+
+    return shutil.which("openssl") is not None
+
+
 def _certs_with_openssl(root: Path) -> dict[str, tuple[Path, Path]]:
     def run(*args: str) -> None:
         subprocess.run(["openssl", *args], check=True, cwd=root,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    (root / "good.cnf").write_text(f"subjectAltName={SAN_GOOD}\n", encoding="utf-8")
-    (root / "wrong.cnf").write_text(f"subjectAltName={SAN_WRONG}\n", encoding="utf-8")
+    (root / "good.cnf").write_text(f"subjectAltName={SAN_GOOD}\n{_LEAF_EXT}", encoding="utf-8")
+    (root / "wrong.cnf").write_text(f"subjectAltName={SAN_WRONG}\n{_LEAF_EXT}", encoding="utf-8")
     run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key",
         "-out", "ca.pem", "-days", "36500", "-subj", "/CN=SA Labs Test CA",
-        "-addext", "basicConstraints=critical,CA:TRUE")
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "subjectKeyIdentifier=hash",
+        "-addext", "authorityKeyIdentifier=keyid:always,issuer",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign")
 
     def leaf(tag: str, bits: int, cnf: str) -> tuple[Path, Path]:
         run("req", "-newkey", f"rsa:{bits}", "-nodes", "-keyout", f"{tag}.key",
@@ -153,18 +235,36 @@ def _certs_with_openssl(root: Path) -> dict[str, tuple[Path, Path]]:
 
 # ---------------------------------------------------------------- 로컬 HTTPS 서버
 class _Server:
-    """TLS 1.2 로컬 HTTPS 서버 — 받은 TCP 연결 수를 센다(재시도 횟수 확인용)."""
+    """TLS 1.2 로컬 HTTPS 서버 — 받은 TCP 연결 수를 센다(재시도 횟수 확인용).
 
-    def __init__(self, cert: Path, key: Path):
+    ``body`` 로 응답 본문을 바꾸고(병영수첩 JSON), 받은 요청 경로를 ``paths`` 에 남긴다.
+    """
+
+    def __init__(self, cert: Path, key: Path, *, body: bytes = b"ok",
+                 content_type: str = "text/plain; charset=utf-8"):
         outer = self
+        self.body = body
+        self.content_type = content_type
+        self.paths: list[str] = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
-                body = b"ok"
+                self._send()
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                self._send()
+
+            def _send(self) -> None:
+                outer.paths.append(self.path)
+                data = outer.body
                 self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Type", outer.content_type)
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(data)
 
             def log_message(self, *args: Any) -> None:
                 pass
@@ -208,6 +308,7 @@ class _Server:
 
     def reset(self) -> None:
         self.accepts = 0
+        self.paths.clear()
 
 
 def _get(url: str, *, context: Any = None) -> Any:
@@ -217,6 +318,31 @@ def _get(url: str, *, context: Any = None) -> Any:
             return resp.read()
     with urllib.request.urlopen(url, timeout=5, context=context) as resp:
         return resp.read()
+
+
+class _Env:
+    """pytest.monkeypatch 대신 쓰는 최소 구현 — 환경 변수만 되돌린다."""
+
+    def __init__(self) -> None:
+        self.saved: dict[str, str | None] = {}
+
+    def setenv(self, key: str, value: str) -> None:
+        self.saved.setdefault(key, os.environ.get(key))
+        os.environ[key] = value
+
+    def delenv(self, key: str, raising: bool = False) -> None:
+        self.saved.setdefault(key, os.environ.get(key))
+        os.environ.pop(key, None)
+
+    def undo(self) -> None:
+        from app import net
+
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        net.reset_contexts()
 
 
 def _trust(monkey: Any, cafile: Path | None) -> None:
@@ -237,27 +363,6 @@ def test_v214_net_ssl() -> None:
     root = Path(tempfile.mkdtemp(prefix="sa_v214_ssl_"))
     certs = _cert_pairs(root)
     ca_file = certs["ca"][0]
-
-    class _Env:
-        """pytest.monkeypatch 대신 쓰는 최소 구현 — 환경 변수만 되돌린다."""
-        def __init__(self) -> None:
-            self.saved: dict[str, str | None] = {}
-
-        def setenv(self, key: str, value: str) -> None:
-            self.saved.setdefault(key, os.environ.get(key))
-            os.environ[key] = value
-
-        def delenv(self, key: str, raising: bool = False) -> None:
-            self.saved.setdefault(key, os.environ.get(key))
-            os.environ.pop(key, None)
-
-        def undo(self) -> None:
-            for key, value in self.saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-            net.reset_contexts()
 
     env = _Env()
     try:
@@ -352,6 +457,34 @@ def test_v214_net_ssl() -> None:
                 fallback_error = exc
             check("v2.1.4 SSL 5: SECLEVEL 1 은 RSA 512 를 거부",
                   fallback_error is not None, str(fallback_error)[:160])
+
+        # 6) 인증서 자체가 표준 X.509 v3 (3.13 VERIFY_X509_STRICT 요구)
+        for tag in ("ca", "good", "wrongname"):
+            missing = _has_v3_extensions(certs[tag][0])
+            check(f"v2.1.4 SSL 6: {tag} 인증서에 AKI·SKI·basicConstraints·keyUsage",
+                  not missing, str(missing))
+
+        # 7) cryptography 가 없을 때 쓰는 openssl CLI 경로도 같은 확장을 넣는다
+        if _openssl_available():
+            cli = _certs_with_openssl(Path(tempfile.mkdtemp(prefix="sa_v214_ssl_cli_")))
+            missing = _has_v3_extensions(cli["ca"][0]) + _has_v3_extensions(cli["good"][0])
+            check("v2.1.4 SSL 7: openssl CLI 인증서도 AKI·SKI·basicConstraints·keyUsage",
+                  not missing, str(missing))
+            _trust(env, cli["ca"][0])
+            with _Server(*cli["good"]) as srv:
+                error = None
+                body = b""
+                try:
+                    with net.urlopen(srv.url, timeout=5) as resp:
+                        body = resp.read()
+                except Exception as exc:  # noqa: BLE001
+                    error = exc
+                check("v2.1.4 SSL 7: openssl CLI 인증서로 strict 검증 통과",
+                      error is None and body == b"ok",
+                      "" if error is None else str(error)[:160])
+            _trust(env, ca_file)
+        else:
+            print("SKIP v2.1.4 SSL 7: openssl CLI 가 없어 건너뜁니다")
 
         # 안내 문구 · 판별 헬퍼
         check("v2.1.4 SSL: 사용자 안내 문구",
@@ -480,3 +613,99 @@ def test_v214_pcbang_hints() -> None:
     check("v2.1.4 PC방: SSL 오류는 재시도 대상이 아니다(별도 안내)",
           nexon._permanent_network_error(
               urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))) is False)
+
+
+# ---------------------------------------------------------------- 병영수첩 SSL
+def test_v214_barracks_ssl() -> None:
+    """병영수첩(`app/barracks.py`)도 공용 SSL 기준 — 어댑터·약한 키 재시도·안내."""
+    try:
+        import requests  # noqa: F401 - requirements.txt 의존성
+    except ImportError:
+        print("SKIP v2.1.4 병영수첩: requests 가 없어 건너뜁니다")
+        return
+
+    from app import barracks, net
+
+    root = Path(tempfile.mkdtemp(prefix="sa_v214_barracks_"))
+    certs = _cert_pairs(root)
+    payload = json.dumps({"result": [
+        {"user_nick": "스나이퍼01", "user_nexon_sn": SN_SAMPLE}]}).encode("utf-8")
+    json_type = "application/json; charset=utf-8"
+    env = _Env()
+    saved_base = barracks.BASE
+    try:
+        # 1) 공용 컨텍스트를 쓰는 어댑터 · PC방 자체 CA 인증서로 검색 성공
+        _trust(env, certs["ca"][0])
+        with _Server(*certs["good"], body=payload, content_type=json_type) as srv:
+            barracks.BASE = srv.url.rstrip("/")
+            resolver = barracks.Resolver()
+            adapter = resolver._session().get_adapter(srv.url)
+            ctx = adapter.poolmanager.connection_pool_kw.get("ssl_context")
+            check("v2.1.4 병영수첩: HTTPS 어댑터가 공용 컨텍스트를 쓴다",
+                  ctx is net.ssl_context(), repr(ctx))
+            check("v2.1.4 병영수첩: 어댑터도 검증·호스트 이름 확인 유지",
+                  ctx is not None and ctx.verify_mode == ssl.CERT_REQUIRED
+                  and ctx.check_hostname is True)
+            weak_ctx = (resolver._session(weak_ok=True).get_adapter(srv.url)
+                        .poolmanager.connection_pool_kw.get("ssl_context"))
+            check("v2.1.4 병영수첩: 약한 키용 어댑터는 SECLEVEL=1 컨텍스트",
+                  weak_ctx is net.ssl_context(weak_ok=True))
+            result = resolver.lookup("스나이퍼01")
+            check("v2.1.4 병영수첩: PC방 자체 CA 인증서로 닉네임 검색 성공",
+                  result.get("ok") is True and result.get("sn") == SN_SAMPLE,
+                  str(result)[:160])
+            check("v2.1.4 병영수첩: 검색 API POST 로 조회",
+                  any("/api/Search/GetSearchAll/" in path for path in srv.paths),
+                  str(srv.paths)[:160])
+
+        # 2) 신뢰하지 않는 CA → 친절한 안내 · 원문은 로그 · 경로 가로채기 재시도 없음
+        _trust(env, None)
+        records: list[str] = []
+        handler = logging.Handler()
+        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
+        net_log = logging.getLogger("net")
+        old_level = net_log.level
+        net_log.addHandler(handler)
+        net_log.setLevel(logging.WARNING)
+        try:
+            with _Server(*certs["good"], body=payload, content_type=json_type) as srv:
+                barracks.BASE = srv.url.rstrip("/")
+                failed = barracks.Resolver().lookup("스나이퍼01")
+                reached = list(srv.paths)
+        finally:
+            net_log.removeHandler(handler)
+            net_log.setLevel(old_level)
+        check("v2.1.4 병영수첩: SSL 실패는 친절한 안내 문구로 돌려준다",
+              failed.get("ok") is False and failed.get("reason") == net.SSL_HINT,
+              str(failed)[:160])
+        check("v2.1.4 병영수첩: 원문 오류는 로그에 남긴다",
+              any("certificate_verify_failed" in text.lower()
+                  or "certificate verify failed" in text.lower() or "SSL: " in text
+                  for text in records), str(records)[:200])
+        check("v2.1.4 병영수첩: 신뢰 실패는 요청을 진행시키지 않는다",
+              reached == [], str(reached)[:160])
+
+        # 3) RSA 1024 → 약한 키일 때만 1회 재시도 (요청 2회 · 연결 4회)
+        _trust(env, certs["ca"][0])
+        with _Server(*certs["weak1024"], body=payload, content_type=json_type) as srv:
+            barracks.BASE = srv.url.rstrip("/")
+            resolver = barracks.Resolver()
+            error: Exception | None = None
+            body = b""
+            try:
+                body = resolver._request(
+                    "get", f"{srv.url}api/Profile/GetProfileMain/{SN_SAMPLE}").content
+            except Exception as exc:  # noqa: BLE001
+                error = exc
+            check("v2.1.4 병영수첩: RSA 1024 도 약한 키 재시도로 성공",
+                  error is None and body == payload, "" if error is None else str(error)[:160])
+            check("v2.1.4 병영수첩: 약한 키일 때만 1회 재시도 (연결 4회)",
+                  srv.accepts == 4, f"accepted={srv.accepts}")
+            found = barracks.Resolver().lookup("스나이퍼01")
+            check("v2.1.4 병영수첩: 약한 키 서버에서도 닉네임 검색 성공",
+                  found.get("ok") is True and found.get("sn") == SN_SAMPLE,
+                  str(found)[:160])
+
+    finally:
+        barracks.BASE = saved_base
+        env.undo()
