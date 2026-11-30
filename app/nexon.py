@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Iterable, Sequence
 
-from . import insights, paths
+from . import insights, net, paths
 
 BASE_URL = "https://open.api.nexon.com"
 # v1.0.0 — 앱에는 넥슨 키가 들어가지 않는다.  모든 조회는 Cloudflare Workers
@@ -295,7 +295,7 @@ class NexonClient:
             req = urllib.request.Request(url, headers=headers)
             try:
                 self.calls += 1
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with net.urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read().decode("utf-8", "replace")
                 body = json.loads(raw) if raw else {}
                 if isinstance(body, dict) and body.get("error"):
@@ -335,6 +335,10 @@ class NexonClient:
                     continue
                 raise last_error
             except (urllib.error.URLError, TimeoutError) as exc:
+                if net.is_ssl_error(exc):
+                    # v2.1.4 — PC방·백신 HTTPS 검사로 인증서 검증이 막힌 경우.
+                    #  재시도해도 같은 결과이므로 4회 반복하지 않고 바로 안내한다.
+                    raise NexonError(net.error_message(exc)) from exc
                 last_error = NexonError(f"네트워크 오류 · {exc}")
                 time.sleep(0.6 * (attempt + 1))
         raise last_error or NexonError("NEXON API 요청 실패")

@@ -41,7 +41,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import paths, supabase_sync
+from . import net, paths, supabase_sync
 
 RAIL_SIZE = (160, 600)
 BOTTOM_SIZE = (667, 90)        # 하단은 2칸 — 1440 창에서 우측 배너 아래까지 채운 폭 667×90
@@ -285,7 +285,7 @@ class BannerService:
             "Accept": "application/json",
             "Cache-Control": "no-cache",
         })
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with net.urlopen(req, timeout=timeout) as resp:
             raw = resp.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ValueError("배너 JSON 이 너무 큽니다")
@@ -347,9 +347,10 @@ class BannerService:
             self._save_disk_cache(data)
             return {"ok": True, **{slot: len(data[slot]) for slot in SLOTS}}
         except Exception as exc:  # noqa: BLE001 - 오프라인이면 자사 배너로
+            message = net.error_message(exc, str(exc))  # v2.1.4 — SSL 오류는 안내 문구
             with self._lock:
-                self._remote_error = str(exc)
-            return {"ok": False, "message": str(exc)}
+                self._remote_error = message
+            return {"ok": False, "message": message}
         finally:
             self._refreshing = False
 
@@ -550,7 +551,7 @@ class BannerService:
                             "Accept": "application/json",
                             "User-Agent": f"SA-Aim-Labs/{paths.APP_VERSION}",
                         })
-                    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+                    with net.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
                         resp.read()
                     sent += 1
                 except Exception as exc:  # noqa: BLE001 - 통계 실패는 앱과 무관
@@ -580,7 +581,7 @@ class BannerService:
                     "Content-Type": "application/json",
                     "User-Agent": f"SA-Aim-Labs/{paths.APP_VERSION}",
                 })
-                with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT):
+                with net.urlopen(req, timeout=FETCH_TIMEOUT):
                     pass
             except Exception:  # noqa: BLE001 - 카운터 전송 실패는 앱과 무관
                 pass

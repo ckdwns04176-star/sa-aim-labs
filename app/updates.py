@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from . import net
+
 REPO = "ckdwns04176-star/sa-aim-labs"
 # `releases/latest` 는 prerelease 를 돌려주지 않는다. 이 저장소의 빌드 릴리스는
 # tag `latest-build` · prerelease 로 올라가므로 목록에서 직접 고른다.
@@ -182,13 +184,17 @@ def fetch_latest(timeout: float = 4.0) -> dict[str, Any]:
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - https 고정
+        # v2.1.4 — 공용 SSL 컨텍스트 (Windows 인증서 저장소)
+        with net.urlopen(request, timeout=timeout) as response:  # noqa: S310 - https 고정
             raw = response.read(400_000).decode("utf-8", "ignore")
         items = json.loads(raw)
     except urllib.error.HTTPError as exc:
         return {"ok": False, "status": int(getattr(exc, "code", 0) or 0),
                 "message": f"릴리스 정보를 읽지 못했습니다 (HTTP {getattr(exc, 'code', '?')})"}
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        if net.is_ssl_error(exc):
+            # PC방·백신의 HTTPS 검사 — 영어 원문 대신 안내 문구
+            return {"ok": False, "ssl": True, "message": net.error_message(exc)}
         return {"ok": False, "offline": True, "message": f"네트워크 확인 실패 · {exc}"}
     except ValueError:
         return {"ok": False, "message": "릴리스 응답을 해석하지 못했습니다"}
@@ -336,7 +342,7 @@ def download(url: str, dest: str | os.PathLike[str], *, timeout: float = 60.0,
         request = urllib.request.Request(str(url), headers={
             "User-Agent": f"SA-AIM-LABS-updater/{paths_version()}", "Accept": "application/octet-stream"})
         tmp = target + ".part"
-        with urllib.request.urlopen(request, timeout=timeout) as response, open(tmp, "wb") as fh:  # noqa: S310 - https 고정
+        with net.urlopen(request, timeout=timeout) as response, open(tmp, "wb") as fh:  # noqa: S310 - https 고정
             total = 0
             while True:
                 chunk = response.read(256 * 1024)
@@ -363,7 +369,7 @@ def download(url: str, dest: str | os.PathLike[str], *, timeout: float = 60.0,
                 os.unlink(target + ".part")
         except OSError:
             pass
-        return {"ok": False, "message": f"업데이트 다운로드 실패 · {exc}"}
+        return {"ok": False, "message": net.error_message(exc, f"업데이트 다운로드 실패 · {exc}")}
 
 
 def paths_version() -> str:
