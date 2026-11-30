@@ -3442,14 +3442,14 @@ class Api:
         enabled = bool(self.store.settings.get("f8_watch_enabled", True))
         watcher = self._f8_watcher()
         folder = self.f8_dir()
-        if enabled:
-            watcher.start()
-            if str(getattr(watcher, "_state", {}).get("folder") or "") != str(folder):
-                # 폴더가 바뀌었으면 새 폴더 기준으로 다시 시작한다
-                watcher.stop()
-                watcher.start()
-        else:
+        if not enabled:
             watcher.stop()
+        elif (not watcher.is_running()
+              or str(getattr(watcher, "_state", {}).get("folder") or "") != str(folder)):
+            # v2.1.3 2-2 — 폴더가 실제로 바뀌었을 때만 재시작한다.
+            # (start() 가 _state["folder"] 를 지금 폴더로 다시 적는다)
+            watcher.stop()
+            watcher.start()
         return {"ok": True, "enabled": enabled, "watch": watcher.state()}
 
     apply_f8_watch._serializable = False  # type: ignore[attr-defined]

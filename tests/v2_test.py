@@ -3007,6 +3007,88 @@ def test_v213_dir_change() -> None:
         paths.data_dir = saved_data_dir
 
 
+def test_v213_restart() -> None:
+    """v2.1.3 2-2 — 분석 도중 stop() → start() 하면 옛 스레드가 안 죽는다."""
+    from app import api as api_mod, f8watch, paths
+    from app.store import Store
+
+    # ── ① 분석 중 재시작 ──────────────────────────────────────────
+    root = Path(tempfile.mkdtemp(prefix="sa_v213_restart_"))
+    shots = root / "shots"
+    shots.mkdir()
+    seen: list[str] = []
+    started = threading.Event()
+    watcher = f8watch.ScreenshotWatcher(
+        analyze=_v213_analyze(seen, delay=0.6, started=started),
+        on_result=lambda result: None, folder_provider=lambda: shots, data_dir=root / "state")
+    watcher.start()
+    (shots / "new.jpg").write_bytes(b"y" * 200)
+    check("v2.1.3 재시작: 분석 시작됨", started.wait(8.0) is True)
+    watcher.stop()          # 분석이 0.6초 도는 중
+    watcher.start()         # 곧바로 다시 시작
+    time.sleep(0.9)
+    alive = _v213_threads()
+    check("v2.1.3 재시작: 분석 도중 재시작해도 감시 스레드 1개", len(alive) == 1, str(alive))
+    check("v2.1.3 재시작: 같은 스크린샷을 두 번 분석하지 않음", seen == ["new.jpg"], str(seen))
+    watcher.stop()
+    time.sleep(0.3)
+    check("v2.1.3 재시작: 정지하면 감시 스레드 0개", _v213_threads() == [], str(_v213_threads()))
+
+    # ── ② 감시 스레드 자신이 stop() 을 부르면 join 하지 않는다 ─────────
+    root2 = Path(tempfile.mkdtemp(prefix="sa_v213_selfstop_"))
+    shots2 = root2 / "shots"
+    shots2.mkdir()
+    (shots2 / "inside.jpg").write_bytes(b"z" * 200)
+    holder: dict[str, Any] = {}
+
+    def on_result(_result: dict) -> None:
+        holder["watcher"].stop()     # 콜백(감시 스레드) 안에서 스톱
+
+    holder["watcher"] = f8watch.ScreenshotWatcher(
+        analyze=_v213_analyze([]), on_result=on_result,
+        folder_provider=lambda: shots2, data_dir=root2 / "state")
+    holder["watcher"].start()
+    holder["watcher"].mark_seen(shots2 / "inside.jpg")   # 기존 파일은 건드리지 않게
+    (shots2 / "later.jpg").write_bytes(b"w" * 200)
+    holder["watcher"].rescan()
+    time.sleep(0.5)
+    check("v2.1.3 재시작: 감시 스레드가 스스로 stop() 해도 멈춤(교착 없음)", _v213_threads() == [],
+          str(_v213_threads()))
+
+    # ── ③ 폴더가 같으면 apply_f8_watch 는 재시작하지 않는다 ─────────────
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v213_apply_"))
+    for name in ("a", "b"):
+        (tmp / name).mkdir()
+    saved_data_dir = paths.data_dir
+    paths.data_dir = lambda: tmp / "data"
+    try:
+        api = api_mod.Api(Store(tmp / "data" / "data.json"))
+        api._f8_analyze = _v213_analyze([])
+        api._f8_publish = lambda result: None
+        api.f8_set_dir(str(tmp / "a"))
+        first = api._f8._thread
+        check("v2.1.3 재시작: 폴더 설정 후 감시 스레드 1개", len(_v213_threads()) == 1,
+              str(_v213_threads()))
+        api.apply_f8_watch()
+        check("v2.1.3 재시작: 폴더가 같으면 apply_f8_watch 가 재시작 안 함",
+              api._f8._thread is first, f"{id(first)} vs {id(api._f8._thread)}")
+
+        api.save_settings({"f8_watch_dir": str(tmp / "b")})
+        time.sleep(0.4)
+        second = api._f8._thread
+        check("v2.1.3 재시작: 폴더가 바뀌면 새 스레드로 다시 시작",
+              second is not first and len(_v213_threads()) == 1,
+              f"threads={_v213_threads()}")
+        api.apply_f8_watch()
+        check("v2.1.3 재시작: 바뀐 폴더에서 다시 apply 해도 그대로",
+              api._f8._thread is second, f"{id(second)} vs {id(api._f8._thread)}")
+        api.stop_f8_watch()
+        time.sleep(0.3)
+        check("v2.1.3 재시작: 정지 후 스레드 0개", _v213_threads() == [], str(_v213_threads()))
+    finally:
+        paths.data_dir = saved_data_dir
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_api,
@@ -3047,7 +3129,7 @@ def main() -> int:
         import traceback
         traceback.print_exc()
         check("test_v208_ui_banners 실행", False, str(exc))
-    for fn in (test_v213_dir_change,):
+    for fn in (test_v213_dir_change, test_v213_restart):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

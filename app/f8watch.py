@@ -842,7 +842,11 @@ class ScreenshotWatcher:
 
     def start(self) -> bool:
         if self._thread and self._thread.is_alive():
-            return True
+            if not self._stop.is_set():
+                return True
+            # v2.1.3 2-2 — 정지 중인 옛 스레드가 남아 있으면 끝나기를 기다린다.
+            if self._thread is not threading.current_thread():
+                self._thread.join(timeout=5)
         folder = self._folder_provider()
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -857,17 +861,31 @@ class ScreenshotWatcher:
         except OSError:
             log.debug("f8 baseline scan failed", exc_info=True)
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, name="sa-f8-watch", daemon=True)
+        # v2.1.3 2-2 — 스레드는 자기 Event 를 들고 돈다.  stop() 이 Event 를 set 해도
+        # start() 가 새 Event 로 갈아치우면 옛 스레드가 그대로 살아 남았다.
+        self._thread = threading.Thread(target=self._loop, args=(self._stop,),
+                                        name="sa-f8-watch", daemon=True)
         self._thread.start()
         with self._lock:
-            self._state.update({"running": True, "started_at": _now(), "error": None})
+            self._state.update({"running": True, "started_at": _now(), "error": None,
+                                "folder": str(folder)})
         return True
 
     def stop(self) -> None:
+        """감시를 멈추고, 부르는 쪽이 감시 스레드가 아니면 끝나기를 기다린다."""
         self._stop.set()
-        self._thread = None
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5)
+            if thread.is_alive():
+                log.warning("f8 watcher thread did not stop in 5s")
         with self._lock:
             self._state["running"] = False
+
+    def is_running(self) -> bool:
+        """감시 스레드가 지금 살아 있는가."""
+        thread = self._thread
+        return bool(thread is not None and thread.is_alive())
 
     def rescan(self) -> dict[str, Any]:
         """폴더를 한 번 훑어 새 파일을 바로 처리한다 (설정 화면 '지금 확인')."""
@@ -886,15 +904,15 @@ class ScreenshotWatcher:
         return result
 
     # ---------------------------------------------------------- 내부
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    def _loop(self, stop_event: threading.Event) -> None:
+        while not stop_event.is_set():
             try:
                 self._scan_once()
             except Exception:  # noqa: BLE001 - 감시는 절대 앱을 죽이지 않는다
                 log.exception("f8 scan failed")
                 with self._lock:
                     self._state["error"] = "스크린샷 폴더를 읽지 못했습니다"
-            if self._stop.wait(POLL_SECONDS):
+            if stop_event.wait(POLL_SECONDS):
                 return
 
     def _candidates(self, folder: Path) -> list[Path]:
