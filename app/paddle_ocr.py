@@ -12,8 +12,9 @@ F8 스크린샷에서 닉네임 칸만 잘라 **글자 인식(rec)만** 돌린�
 
 엔진 설정은 두 가지다.
 
-* ``Windows OCR`` — 기본값.  Windows 내장 한국어 OCR 만 쓴다(가장 안전한 경로)
-* ``자동(PaddleOCR 우선)`` — 새 엔진으로 읽고, 오류·빈 결과면 Windows OCR 로 넘어간다
+* ``자동(PaddleOCR 우선)`` — v2.2.2 기본값.  새 엔진으로 읽고, 오류·빈 결과·모델 없음이면
+  Windows OCR 로 넘어간다(사용자는 아무것도 고르지 않아도 가장 잘 읽는 쪽으로 간다)
+* ``Windows OCR`` — Windows 내장 한국어 OCR 만 쓴다(새 엔진을 끄고 싶을 때)
 
 이 모듈은 Windows 없이(Linux·CI)에서도 동작한다.  Windows 내장 OCR 은 여기서
 가져다 쓰지 않는다 — 폴백은 호출부(``app.f8watch``)가 ``app.capture`` 로 잇는다.
@@ -40,7 +41,7 @@ DEFAULT_BATCH = 8
 ENGINE_AUTO = "auto"
 ENGINE_WINDOWS = "windows"
 ENGINE_PADDLE = "paddle"
-DEFAULT_ENGINE = ENGINE_WINDOWS   # v2.2.0 C-1 후속: 실기 결과가 확인될 때까지 Windows OCR 이 기본
+DEFAULT_ENGINE = ENGINE_AUTO   # v2.2.2: 자동(PaddleOCR 우선) — 실패하면 Windows OCR 폴백
 ENGINE_CHOICES = (ENGINE_AUTO, ENGINE_WINDOWS)
 ENGINE_LABELS = {
     ENGINE_AUTO: "자동(PaddleOCR 우선)",
@@ -55,7 +56,7 @@ _DICTS: dict[str, list[str]] = {}
 
 # ---------------------------------------------------------------- 설정 · 상태
 def normalize_engine(value: Any) -> str:
-    """설정값 → ``auto`` / ``windows`` (모르는 값·빈 값은 기본값 windows)."""
+    """설정값 → ``auto`` / ``windows`` (모르는 값·빈 값은 기본값 auto = PaddleOCR 우선)."""
     key = str(value or "").strip().lower()
     return key if key in ENGINE_CHOICES else DEFAULT_ENGINE
 

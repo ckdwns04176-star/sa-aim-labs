@@ -1255,7 +1255,7 @@
     const presets = (st && st.party_presets) || [];
     /* v2.2.0 — 글자 인식 엔진(PaddleOCR / Windows OCR) */
     const ocr = (st && st.ocr) || {};
-    const ocrEngine = ocr.engine || 'windows';
+    const ocrEngine = ocr.engine || 'auto';
     const ocrChoices = ocr.choices || [{ value: 'auto', label: '자동(PaddleOCR 우선)' },
                                        { value: 'windows', label: 'Windows OCR' }];
 
@@ -3677,7 +3677,7 @@
           if (key === 'ocr-engine-save') {
             if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
             const el = $('#set-ocr-engine');
-            const value = el ? el.value : 'windows';
+            const value = el ? el.value : 'auto';
             const saved = await call('save_settings', { ocr_engine: value });
             if (!saved || !saved.ok) return fail(saved, '엔진 설정을 저장하지 못했습니다');
             if (saved.state) applyState(saved.state);

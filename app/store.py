@@ -61,8 +61,8 @@ DEFAULTS: dict[str, Any] = {
         # ── F8 스크린샷 감시 (v2.1.0 · 인게임 오버레이 대체) ──
         "f8_watch_enabled": True,
         "f8_watch_dir": "",        # 빈 값 = 내 문서\SuddenAttack\ScreenShot
-        # v2.2.0 — 글자 인식 엔진: windows(기본·안전) / auto(PaddleOCR 우선)
-        "ocr_engine": "windows",
+        # v2.2.2 — 글자 인식 엔진: auto(PaddleOCR 우선·기본) / windows(내장 OCR 만)
+        "ocr_engine": "auto",
         "auto_cloud": True,
     },
     "leaderboard": [],
