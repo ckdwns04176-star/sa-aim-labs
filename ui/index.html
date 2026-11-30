@@ -2628,6 +2628,12 @@ button.hm-chip:hover{border-color:var(--ac22);color:var(--txt)}
 .ad-bottom-slot > .ad-card, .ad-bottom-slot > .ad-empty{min-width:0}
 body.ad-off .ad-rail, body.ad-off .ad-bottom{display:none}
 body.ad-off .main{margin-right:0}
+/* v2.2.3 — 모달(.mask)은 광고를 덮지 않는다.
+   오른쪽 세로 배너(176)와 하단 배너 2칸(100) 바깥, 곧 작업 영역에만 깔린다.
+   그래서 설정창·내전 팀짜기·상대분석 같은 큰 창을 열어도 광고는 늘 보이고 그대로 눌린다. */
+.mask{right:176px;bottom:100px}
+body.ad-off .mask{right:0;bottom:0}
+@media (max-width:1240px){ .mask{right:0} }
 .ad-card{position:relative;display:block;width:100%;height:100%;border-radius:14px;overflow:hidden;
   text-align:left;padding:0;border:1px solid rgba(255,255,255,.13);color:var(--txt);
   background:
@@ -3079,8 +3085,21 @@ body.ad-off .main{margin-right:0}
 .set2-crumb{flex:0 0 auto;padding:9px 16px 7px;font-size:9.5px;font-weight:800;color:#6E7F95;letter-spacing:.01em}
 .set2-main .settings-grid{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 16px 14px;display:block}
 .set2-main #set-panes{display:block;height:auto;min-height:0}
-.set2-main #set-panes>.set-pane{display:none!important;padding:0;border:0;background:none}
-.set2-main #set-panes>.set-pane.on{display:block!important}
+/* v2.2.3 — 설정은 1페이지다.  섹션마다 칸을 갈아 끼우지 않고 모든 섹션이
+   위에서 아래로 이어지며 한 덩어리로 스크롤된다.  왼쪽 메뉴는 그 섹션 헤더로
+   부드럽게 건너뛴다 (앵커 점프). */
+#settings-mask .set2-main #set-panes>.set-pane{display:block!important;flex:0 0 auto;padding:0;border:0;background:none;overflow:visible}
+#settings-mask .set2-main #set-panes>.set-pane.hide{display:none!important}
+.set-sec-hd{display:flex;align-items:center;gap:8px;margin:0;padding:15px 2px 9px;
+  border-bottom:1px solid rgba(255,255,255,.13);scroll-margin-top:0}
+.set-pane:first-child .set-sec-hd{padding-top:2px}
+.set-sec-hd .ic{flex:0 0 auto;display:block;width:3px;height:13px;border-radius:2px;background:var(--ac);box-shadow:0 0 8px var(--ac40)}
+.set-sec-hd b{font-size:12px;font-weight:900;color:var(--txt);letter-spacing:-.01em;white-space:nowrap}
+.set-sec-hd span{font-size:9px;font-weight:700;color:#6E7F95;letter-spacing:.01em;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.set-pane .set-item:first-of-type{padding-top:8px}
+/* 섹션 사이 구분 여백 (다음 섹션 헤더가 숨 쉬도록) */
+.set-pane + .set-pane{margin-top:6px}
 .set-item{display:flex;align-items:center;gap:14px;padding:10px 2px;border-bottom:1px solid rgba(255,255,255,.06)}
 .set-item:last-child{border-bottom:0}
 .set-item.hide{display:none!important}
@@ -3110,7 +3129,7 @@ body.ad-off .main{margin-right:0}
 /* ================= v2.2.2 · 기능 모달 확대 =================
    알림·안내·로그인·확인용 작은 창(confirm·auth·nick·update·digest·onboarding·tilt)은 그대로 두고,
    실제로 작업하는 모달(내전 팀짜기·듀오·상대분석·비교·맵 전적·설정 등)만 앱 화면을 거의 채우게 키운다. */
-.mask .modal.func{width:min(1240px,95%);height:min(780px,90%);max-height:90%}
+.mask .modal.func{width:min(1240px,95%);height:min(780px,88%);max-height:88%}
 .mask .modal.func .modal-bd{flex:1;min-height:0;overflow-y:auto}
 .mask .modal.func .modal-hd h3{font-size:13.5px}
 .mask .modal.func .modal-hd span{font-size:9.5px}
@@ -3123,6 +3142,22 @@ body.ad-off .main{margin-right:0}
 .set-item .ctl .lbl{flex:0 0 auto}
 .set-item.hl{background:var(--ac10);border-radius:8px;box-shadow:0 0 0 1px var(--ac40) inset}
 .set-item .ctl .acct-bar{flex-wrap:wrap;justify-content:flex-end;max-width:420px}
+/* v2.2.3 — 1페이지 스크롤: 스크롤바를 얇게 보여 주고, 하단 버튼줄은 내용이 비치지 않게
+   단색 배경으로 덮는다. */
+#settings-mask #set-panes{scrollbar-width:thin;padding:0 10px 8px 16px}
+/* 스크롤 영역이 모달 높이에 묶여야 안에서 구른다 (예전 규칙 flex:0 0 auto 를 되돌림) */
+#settings-mask .set2-main{min-height:0;overflow:hidden}
+#settings-mask .set2-main #set-panes{flex:1 1 auto;min-height:0;height:auto;overflow-y:auto}
+#settings-mask #set-panes::-webkit-scrollbar{width:7px}
+#settings-mask #set-panes::-webkit-scrollbar-track{background:transparent}
+#settings-mask #set-panes::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:6px}
+#settings-mask #set-panes::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.26)}
+#settings-mask .modal-ft{position:relative;z-index:3;background:linear-gradient(180deg,rgba(19,22,31,.92),#13161F 45%);
+  box-shadow:0 -14px 26px rgba(0,0,0,.34)}
+/* v2.2.3 — 테마 선택 칩(코랄·아이스·골드)이 오른쪽에서 짜부라져 잘리지 않게:
+   칩은 글자 폭만큼만 차지하고, 줄 오른쪽에 또렷이 놓인다. */
+.set-item .ctl .pill-seg{flex:0 0 auto;width:max-content;max-width:none;box-sizing:content-box}
+.set-item .ctl .pill-seg button{flex:0 0 auto;padding:0 11px;gap:5px;white-space:nowrap}
 
 </style>
 </head>
@@ -3448,6 +3483,7 @@ body.ad-off .main{margin-right:0}
               <button data-mode="match10">10인 매치</button>
             </div>
             <button class="btn btn-ghost" id="mb-requery" disabled title="체크한 카드만 NEXON 에서 다시 조회합니다 · 오래된 캐시는 건너뛰고 상단/하단 배치는 그대로"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-sync"/></svg>선택 재조회 <b id="mb-requery-n">0</b></button>
+            <button class="btn btn-ghost" id="mb-f8now" title="F8 스크린샷 폴더에서 가장 최근 파일 한 장을 바로 읽어 보드를 채웁니다"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-target"/></svg>지금 분석</button>
             <button class="btn btn-ghost" id="mb-sample" title="테스트용 샘플 데이터로 채우기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-sync"/></svg>샘플 채우기</button>            <button class="btn btn-primary" id="mb-copy" title="지금 보드를 카톡·디스코드에 붙여넣을 문구로 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-list"/></svg>카톡·디코 복사</button>
           </div>
         </div>
@@ -4054,7 +4090,7 @@ body.ad-off .main{margin-right:0}
     <!-- v2.2.2 — 설정 리뉴얼: 왼쪽 카테고리 · 상단 툴바(초기화/저장소/검색) · 1열 리스트 -->
     <div class="modal set2">
       <div class="modal-hd">
-        <div><h3>설정</h3><span>계정 · F8 스크린샷 · 전적 알림 · 클라우드 · 앱</span></div>
+        <div><h3>설정</h3><span>계정 · 클라우드 · F8 스크린샷 · 전적 목표 · 앱 — 한 페이지에서 쭉 내려 봅니다</span></div>
         <button class="x" data-close="settings-mask">✕</button>
       </div>
       <div class="set2-bar">
@@ -4072,21 +4108,19 @@ body.ad-off .main{margin-right:0}
           <button data-set-tab="api" class="on">서든어택 계정</button>
           <button data-set-tab="cloud">클라우드 · 백업</button>
           <div class="grp">F8 스크린샷</div>
-          <button data-set-tab="f8">폴더 · 감지</button>
-          <button data-set-tab="ocr">글자 인식 OCR</button>
-          <div class="grp">전적 · 알림</div>
-          <button data-set-tab="run">전적 최신화 · 알림</button>
+          <button data-set-tab="f8">폴더 · 감지 · 글자 인식</button>
+          <div class="grp">전적 · 목표</div>
+          <button data-set-tab="run">전적 최신화 · 목표</button>
           <div class="grp">앱 · 시스템</div>
           <button data-set-tab="more">앱 · 데이터</button>
         </nav>
         <div class="set2-main">
-          <div class="set2-crumb" id="set-crumb">계정 · 연결 / 서든어택 계정</div>
           <div class="settings-grid" id="set-panes">
             <div class="set-pane on" id="set-api" data-pane="api"></div>
-            <div class="set-pane" id="set-f8" data-pane="f8"></div>
-            <div class="set-pane" id="set-run" data-pane="run"></div>
-            <div class="set-pane" id="set-cloud" data-pane="cloud"></div>
-            <div class="set-pane" id="set-more" data-pane="more"></div>
+            <div class="set-pane on" id="set-cloud" data-pane="cloud"></div>
+            <div class="set-pane on" id="set-f8" data-pane="f8"></div>
+            <div class="set-pane on" id="set-run" data-pane="run"></div>
+            <div class="set-pane on" id="set-more" data-pane="more"></div>
           </div>
           <div class="set2-none" id="set-none" hidden>검색과 맞는 설정이 없습니다 · 다른 낱말로 찾아보세요</div>
         </div>
@@ -5113,6 +5147,9 @@ function openSettings(){
   const mask=$('#settings-mask'); if(mask) mask.classList.add('show');
 }
 (function(){
+  /* v2.2.3 — 설정은 1페이지.  왼쪽 메뉴는 칸을 갈아 끼우지 않고
+     오른쪽 본문의 해당 섹션 헤더로 부드럽게 건너뛴다.
+     (내용·검색·스크롤 추적은 bridge.js setTab/setSpy 가 맡는다) */
   const tabs=$('#set-tabs');
   if(!tabs) return;
   tabs.addEventListener('click',(e)=>{
@@ -5120,9 +5157,10 @@ function openSettings(){
     if(!b) return;
     const key=b.dataset.setTab;
     tabs.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));
-    document.querySelectorAll('#set-panes .set-pane').forEach(pane=>{
-      pane.classList.toggle('on', pane.dataset.pane===key);
-    });
+    const sec=document.getElementById('sec-'+key);
+    if(sec && sec.scrollIntoView){
+      try{ sec.scrollIntoView({behavior:'smooth', block:'start'}); }catch(err){ sec.scrollIntoView(); }
+    }
   });
 })();
 
@@ -6126,6 +6164,12 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     }
     if (e.target.closest('#mb-copy')) { MB.copy(); return; }
     if (e.target.closest('#mb-requery')) { MB.requery(); return; }
+    /* v2.2.3 — 설정에서 빠진 '지금 분석'을 매치 보드 툴바로 옮겼다 */
+    if (e.target.closest('#mb-f8now')) {
+      if (window.AL && AL.runF8Scan) { AL.runF8Scan(); return; }
+      if (window.AL && AL.toast) AL.toast('앱(.exe)에서 F8 스크린샷을 분석합니다', false);
+      return;
+    }
   });
 
   /* 칸 체크 · 닉네임 고침 */

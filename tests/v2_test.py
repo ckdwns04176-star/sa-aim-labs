@@ -519,16 +519,15 @@ def test_ui() -> list[str]:
             path = SHOTS / f"v2-100-{name}.png"
             page.query_selector("#" + sid).screenshot(path=str(path))
             shots.append(str(path))
-        # 설정 5탭
+        # 설정 1페이지 (v2.2.3) — 왼쪽 메뉴는 섹션 앵커로 건너뛴다
         page.evaluate("()=>document.getElementById('settings-mask').classList.add('show')")
         page.wait_for_timeout(250)
         for tab, needle in (("api", "set-nick"), ("f8", "set-f8-dir"), ("run", "set-goal-win"),
                             ("cloud", "auth-open"), ("more", "backup")):
-            page.evaluate("""(tab)=>{document.querySelectorAll('#set-tabs [data-set-tab]').forEach(b=>b.classList.toggle('on',b.dataset.setTab===tab));
-              document.querySelectorAll('#set-panes .set-pane').forEach(p=>p.classList.toggle('on',p.dataset.pane===tab));}""", tab)
-            page.wait_for_timeout(200)
+            page.click(f'#set-tabs [data-set-tab="{tab}"]')
+            page.wait_for_timeout(300)
             present = page.evaluate("(n)=>!!document.querySelector('#set-panes [id=\"'+n+'\"], #set-panes [data-act=\"'+n+'\"]')", needle)
-            check(f"UI: 설정 {tab} 탭 내용", present)
+            check(f"UI: 설정 {tab} 내용", present)
             path = SHOTS / f"v2-100-settings-{tab}.png"
             page.query_selector("#settings-mask .modal").screenshot(path=str(path))
             shots.append(str(path))
@@ -2763,19 +2762,29 @@ def test_v210_f8_ui() -> None:
               all(t not in html for t in ("Insert", "인게임 오버레이", "결과 토스트", "토스트 미리보기"))
               and "F8 스크린샷" in html)
         page.evaluate("()=>document.getElementById('settings-mask').classList.add('show')")
-        page.evaluate("""()=>{document.querySelectorAll('#set-tabs [data-set-tab]').forEach(b=>b.classList.toggle('on',b.dataset.setTab==='f8'));
-          document.querySelectorAll('#set-panes .set-pane').forEach(p=>p.classList.toggle('on',p.dataset.pane==='f8'));}""")
-        page.wait_for_timeout(300)
+        page.click('#set-tabs [data-set-tab="f8"]')
+        page.wait_for_timeout(400)
         pane = page.inner_text("#set-f8")
         check("F8 UI: 설정에 F8 스크린샷 칸", "F8 스크린샷" in pane and "감시 폴더" in pane, pane[:80])
         check("F8 UI: 감시 폴더 입력칸", page.evaluate("()=>!!document.querySelector('#set-f8-dir')") is True)
         check("F8 UI: 버그·건의 버튼", page.evaluate("()=>!!document.querySelector('#set-f8 [data-act=\"feedback\"]')") is True)
         page.screenshot(path=str(SHOTS / "v210-settings-f8.png"))
+        # v2.2.3 — '지금 분석'은 설정에서 빠지고 매치 보드 툴바로 옴
+        check("F8 UI: 설정에는 지금 분석 없음",
+              page.evaluate("()=>!document.querySelector('#set-f8 [data-act=\"f8-now\"]')") is True)
+        page.evaluate("()=>document.getElementById('settings-mask').classList.remove('show')")
+        page.evaluate("{document.querySelector('.nav-item[data-screen=\"matchboard\"]')?.click();}")
+        page.wait_for_timeout(500)
+        check("F8 UI: 매치 보드에 지금 분석 버튼",
+              page.evaluate("()=>!!document.querySelector('#s-matchboard #mb-f8now')") is True)
         # 지금 분석 → f8_scan 호출
-        page.evaluate("()=>document.querySelector('#set-f8 [data-act=\"f8-now\"]').click()")
-        page.wait_for_timeout(600)
+        page.click("#mb-f8now")
+        page.wait_for_timeout(700)
         calls = page.evaluate("()=>window.__CALLS.map(c=>c[0])")
-        check("F8 UI: 지금 분석 버튼이 f8_scan 호출", "f8_scan" in calls, str(calls[-4:]))
+        check("F8 UI: 매치 보드 지금 분석이 f8_scan 호출", "f8_scan" in calls, str(calls[-4:]))
+        page.evaluate("()=>document.getElementById('settings-mask').classList.add('show')")
+        page.click('#set-tabs [data-set-tab="f8"]')
+        page.wait_for_timeout(300)
         # 감시 폴더 저장 → f8_set_dir 호출
         page.fill("#set-f8-dir", "D:/ScreenShot")
         page.evaluate("()=>document.querySelector('#set-f8 [data-act=\"f8-save\"]').click()")
@@ -4198,8 +4207,8 @@ def test_v222_nick_input() -> None:
         check(f"v2.2.2 닉네임: {el} 안내 문구에 병영수첩", "병영수첩" in block, block[:80])
 
 
-def test_v222_ui_settings() -> None:
-    """v2.2.2 — 설정 리뉴얼: 왼쪽 카테고리 · 검색 · 1열 리스트 · 하단 버튼."""
+def test_v223_ui_settings() -> None:
+    """v2.2.3 — 설정 1페이지: 섹션 구분선 · 왼쪽 메뉴 앵커 점프 · 검색 · 테마 칩 · 삭제 항목."""
     from playwright.sync_api import sync_playwright
 
     state = build_state()
@@ -4221,61 +4230,199 @@ def test_v222_ui_settings() -> None:
         page.wait_for_timeout(500)
 
         tabs = page.eval_on_selector_all("#set-tabs [data-set-tab]", "els=>els.map(e=>e.dataset.setTab)")
-        check("v2.2.2 설정: 왼쪽 카테고리 6개", tabs == ["api", "cloud", "f8", "ocr", "run", "more"], str(tabs))
+        check("v2.2.3 설정: 왼쪽 메뉴 5개", tabs == ["api", "cloud", "f8", "run", "more"], str(tabs))
         groups = page.eval_on_selector_all("#set-tabs .grp", "els=>els.map(e=>e.textContent)")
-        check("v2.2.2 설정: 카테고리 묶음 4개",
-              groups == ["계정 · 연결", "F8 스크린샷", "전적 · 알림", "앱 · 시스템"], str(groups))
-        check("v2.2.2 설정: 툴바(초기화·저장소·검색)",
+        check("v2.2.3 설정: 카테고리 묶음 4개",
+              groups == ["계정 · 연결", "F8 스크린샷", "전적 · 목표", "앱 · 시스템"], str(groups))
+        check("v2.2.3 설정: OCR 별도 탭 없음",
+              page.evaluate("()=>!document.querySelector('#set-tabs [data-set-tab=\\\"ocr\\\"]')") is True)
+        check("v2.2.3 설정: 툴바(초기화·저장소·검색)",
               page.evaluate("()=>!!document.querySelector('#set-reset-all')"
-                            " && !!document.querySelector('[data-act=\"open-folder\"]')"
+                            " && !!document.querySelector('[data-act=\\\"open-folder\\\"]')"
                             " && !!document.querySelector('#set-search')") is True)
-        rows = page.evaluate("()=>document.querySelectorAll('#set-api .set-item').length")
-        check("v2.2.2 설정: 1열 리스트", rows >= 3, str(rows))
-        check("v2.2.2 설정: 중첩 카드 없음",
-              page.evaluate("()=>document.querySelectorAll('#set-panes .set-card').length") == 0)
-        check("v2.2.2 설정: 각 줄 = 제목+컨트롤",
-              page.evaluate("""()=>[...document.querySelectorAll('#set-api .set-item')]
-                .every(it=>it.querySelector('.t') && it.querySelector('.ctl'))""") is True)
 
-        page.click('#set-tabs [data-set-tab="run"]')
-        page.wait_for_timeout(250)
-        check("v2.2.2 설정: 전적 카테고리로 이동",
-              page.evaluate("()=>getComputedStyle(document.getElementById('set-run')).display!=='none'") is True)
-        check("v2.2.2 설정: breadcrumb", "전적" in page.inner_text("#set-crumb"), page.inner_text("#set-crumb"))
-        page.click('#set-tabs [data-set-tab="ocr"]')
-        page.wait_for_timeout(300)
-        check("v2.2.2 설정: OCR 카테고리 → 글자 인식 칸",
-              page.evaluate("()=>{const el=document.getElementById('set-ocr-item');"
-                            "const r=el.getBoundingClientRect();return r.top>0&&r.bottom<innerHeight;}") is True)
+        # --- 1페이지: 섹션 5개가 모두 이어져 있고 한 덩어리로 스크롤된다 ---
+        shown = page.evaluate("""()=>[...document.querySelectorAll('#set-panes .set-pane')]
+            .map(p=>[p.dataset.pane, getComputedStyle(p).display])""")
+        check("v2.2.3 설정: 섹션 5개가 한 페이지에 모두 표시",
+              [r[0] for r in shown] == ["api", "cloud", "f8", "run", "more"]
+              and all(r[1] != "none" for r in shown), str(shown))
+        heads = page.eval_on_selector_all("#set-panes .set-sec-hd", "els=>els.map(e=>e.dataset.sec)")
+        check("v2.2.3 설정: 섹션 머리 5개", heads == ["api", "cloud", "f8", "run", "more"], str(heads))
+        box = page.evaluate("""()=>{const b=document.getElementById('set-panes');
+            return {sh:b.scrollHeight, ch:b.clientHeight, oy:getComputedStyle(b).overflowY};}""")
+        check("v2.2.3 설정: 한 페이지 세로 스크롤", box["sh"] > box["ch"] + 120 and box["oy"] == "auto", str(box))
+        check("v2.2.3 설정: 섹션 구분선", page.evaluate(
+            "()=>getComputedStyle(document.querySelector('#set-panes .set-sec-hd')).borderBottomWidth") == "1px")
 
-        page.click('#set-tabs [data-set-tab="api"]')
+        # --- 왼쪽 메뉴 = 앵커 점프 (그 섹션 머리가 스크롤 영역 맨 위로) ---
+        jumps = {}
+        for tab in ("cloud", "f8", "run", "more", "api"):
+            page.click(f'#set-tabs [data-set-tab="{tab}"]')
+            page.wait_for_timeout(800)
+            jumps[tab] = page.evaluate("""(k)=>{const b=document.getElementById('set-panes');
+                const h=document.getElementById('sec-'+k);
+                return Math.round(h.getBoundingClientRect().top - b.getBoundingClientRect().top);}""", tab)
+        check("v2.2.3 설정: 메뉴 클릭 → 섹션 머리가 맨 위로",
+              all(abs(v) <= 2 for v in jumps.values()), str(jumps))
+        check("v2.2.3 설정: 메뉴 활성 표시", page.evaluate(
+            "()=>document.querySelector('#set-tabs button.on')?.dataset.setTab") == "api")
+
+        # --- 테마 칩이 오른쪽에서 잘리지 않고 또렷하게 ---
+        theme = page.evaluate("""()=>{const seg=document.getElementById('set-theme');
+            const mo=document.querySelector('#settings-mask .modal').getBoundingClientRect();
+            const r=seg.getBoundingClientRect();
+            const btns=[...seg.querySelectorAll('button')].map(b=>{const q=b.getBoundingClientRect();
+              return {w:Math.round(q.width), right:Math.round(q.right), text:b.textContent.trim()};});
+            return {w:Math.round(r.width), right:Math.round(r.right), modalRight:Math.round(mo.right), btns:btns};}""")
+        check("v2.2.3 설정: 테마 칩 3개가 글자 폭만큼",
+              len(theme["btns"]) == 3 and all(b["w"] >= 70 for b in theme["btns"]), str(theme["btns"]))
+        check("v2.2.3 설정: 테마 칩이 모달 밖으로 넘치지 않음",
+              theme["right"] <= theme["modalRight"] - 8, str(theme))
+        check("v2.2.3 설정: 테마 칩 글자 다 보임",
+              all(b["text"] in ("코랄 레드", "아이스 블루", "샴페인 골드") for b in theme["btns"]),
+              str([b["text"] for b in theme["btns"]]))
+
+        # --- 삭제한 항목이 정말 사라졌는지 ---
+        body = page.inner_text("#settings-mask .modal")
+        gone = {"계정 전환": "계정 전환", "지금 분석": "지금 분석", "고정 5인 프리셋": "고정 5인 파티 프리셋",
+                "연패 브레이크 알림": "연패 브레이크 알림", "알림 확인 주기": "알림 확인 주기",
+                "트레이 알림": "트레이 알림", "지금 백업": "지금 백업",
+                "마지막 병영수첩 최신화": "마지막 병영수첩 최신화", "마지막 동기화": "마지막 동기화",
+                "프리셋 없음 안내": "저장된 프리셋이 없습니다", "파일 한 장 안내": "스크린샷은 파일 한 장"}
+        for label, word in gone.items():
+            check(f"v2.2.3 설정: '{label}' 삭제", word not in body, word)
+        check("v2.2.3 설정: 버그·건의 버튼 유지",
+              page.evaluate("()=>!!document.querySelector('#set-f8 [data-act=\\\"feedback\\\"]')") is True)
+        check("v2.2.3 설정: 글자 인식 엔진은 F8 섹션에 하나",
+              page.evaluate("()=>document.querySelectorAll('#set-panes #set-ocr-engine').length") == 1)
+        check("v2.2.3 설정: 전적·목표 섹션 이름",
+              "전적 최신화 · 목표" in page.inner_text("#sec-run"), page.inner_text("#sec-run"))
+        check("v2.2.3 설정: 전적 항목은 최신화·목표 둘뿐",
+              page.eval_on_selector_all("#set-run .set-item .t", "els=>els.map(e=>e.textContent)")
+              == ["전적 최신화", "목표"],
+              str(page.eval_on_selector_all("#set-run .set-item .t", "els=>els.map(e=>e.textContent)")))
+        check("v2.2.3 설정: 푸터는 버전만",
+              page.inner_text("#set-meta-line").strip() == "v2.2.2", page.inner_text("#set-meta-line"))
+        check("v2.2.3 설정: 푸터에 순위표 인원 없음",
+              "순위표" not in page.inner_text("#settings-mask .modal-ft"))
+
+        # --- 검색은 1페이지 전체에서 걸러 낸다 ---
         page.fill("#set-search", "테마")
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(400)
         hit = page.evaluate("""()=>{const vis=[...document.querySelectorAll('#set-panes .set-item:not(.hide)')];
-          return {n:vis.length, ok:vis.every(e=>e.textContent.includes('테마'))};}""")
-        check("v2.2.2 설정: 검색 실시간 필터", hit["n"] >= 1 and hit["ok"], str(hit))
+            const panes=[...document.querySelectorAll('#set-panes .set-pane')].filter(p=>!p.classList.contains('hide'));
+            return {n:vis.length, ok:vis.every(e=>e.textContent.includes('테마')),
+                    panes:panes.map(p=>p.dataset.pane)};}""")
+        check("v2.2.3 설정: 검색 → 그 줄만 남고 섹션은 접힘",
+              hit["n"] >= 1 and hit["ok"] and hit["panes"] == ["api"], str(hit))
         page.fill("#set-search", "없는설정zzz")
-        page.wait_for_timeout(300)
-        check("v2.2.2 설정: 결과 없음 안내",
+        page.wait_for_timeout(350)
+        check("v2.2.3 설정: 결과 없음 안내",
               page.evaluate("()=>!document.getElementById('set-none').hidden") is True)
         page.fill("#set-search", "")
-        page.wait_for_timeout(200)
-        check("v2.2.2 설정: 검색 비우면 복귀",
-              page.evaluate("()=>document.getElementById('set-none').hidden") is True)
+        page.wait_for_timeout(350)
+        check("v2.2.3 설정: 검색 비우면 복귀",
+              page.evaluate("()=>document.getElementById('set-none').hidden") is True
+              and page.evaluate("()=>document.querySelectorAll('#set-panes .set-pane:not(.hide)').length") == 5)
 
-        check("v2.2.2 설정: 하단 되돌리기/적용/확인",
+        check("v2.2.3 설정: 하단 되돌리기/적용/확인",
               page.evaluate("()=>!!document.querySelector('#set-revert') && !!document.querySelector('#set-apply')"
                             " && !!document.querySelector('#set-save')") is True)
         page.click('#set-tabs [data-set-tab="f8"]')
-        page.wait_for_timeout(200)
+        page.wait_for_timeout(700)
         page.fill("#set-f8-dir", "D:/Temp")
         page.click("#set-reset-all")
         page.wait_for_timeout(250)
-        check("v2.2.2 설정: 설정 초기화는 화면만",
+        check("v2.2.3 설정: 설정 초기화는 화면만",
               page.evaluate("()=>document.getElementById('set-f8-dir').value") == ""
               and page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='save_settings').length") == 0)
-        check("v2.2.2 설정: 오류 없음", not errors, str(errors[:1]))
-        page.screenshot(path=str(SHOTS / "v222-settings.png"))
+        check("v2.2.3 설정: 오류 없음", not errors, str(errors[:1]))
+        page.evaluate("()=>document.getElementById('settings-mask').classList.remove('show')")
+        page.wait_for_timeout(150)
+        page.evaluate("()=>AL.openSettings()")
+        page.wait_for_timeout(500)
+        page.screenshot(path=str(SHOTS / "v223-settings.png"))
+        browser.close()
+
+
+def test_v223_modal_keeps_ads() -> None:
+    """v2.2.3 — 어떤 큰 모달도 오른쪽 세로 배너 · 하단 배너 2칸을 덮지 않는다 (보이고 눌린다)."""
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    errors: list[str] = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1440, "height": 880})
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(800)
+        page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+
+        def probe(label: str) -> None:
+            info = page.evaluate("""()=>{
+                const rail=document.querySelector('#ad-rail-slot .ad-card');
+                const bots=[...document.querySelectorAll('#ad-bottom-slot .ad-card')];
+                const shown=[...document.querySelectorAll('.mask.show .modal')];
+                const m=shown.length?shown[shown.length-1].getBoundingClientRect():null;
+                const r=rail.getBoundingClientRect();
+                const hit=(el)=>{const q=el.getBoundingClientRect();
+                  const n=document.elementFromPoint(q.x+q.width/2, q.y+q.height/2);
+                  return !!n && (n===el || el.contains(n));};
+                return {modal:m?[Math.round(m.left),Math.round(m.top),Math.round(m.right),Math.round(m.bottom)]:null,
+                        rail:[Math.round(r.left),Math.round(r.top),Math.round(r.right),Math.round(r.bottom)],
+                        bottom:bots.map(el=>{const q=el.getBoundingClientRect();
+                          return [Math.round(q.left),Math.round(q.top),Math.round(q.right),Math.round(q.bottom)];}),
+                        railHit:hit(rail), bottomHit:bots.map(hit)};}""")
+            m = info["modal"]
+            ok = bool(m) and m[2] <= info["rail"][0] and m[3] <= info["bottom"][0][1]
+            check(f"v2.2.3 모달({label}): 오른쪽·아래 광고를 덮지 않음", ok,
+                  f"modal={m} rail={info['rail']} bottom={info['bottom']}")
+            check(f"v2.2.3 모달({label}): 세로 배너가 그대로 눌린다", info["railHit"] is True, str(info["railHit"]))
+            check(f"v2.2.3 모달({label}): 하단 배너 2칸이 그대로 눌린다",
+                  info["bottomHit"] == [True, True], str(info["bottomHit"]))
+
+        page.evaluate("()=>AL.openSettings()")
+        page.wait_for_timeout(600)
+        probe("설정창")
+        page.evaluate("()=>document.getElementById('settings-mask').classList.remove('show')")
+        page.wait_for_timeout(150)
+
+        page.evaluate("{document.querySelector('.nav-item[data-screen=\"utils\"]')?.click();}")
+        page.wait_for_timeout(500)
+        page.evaluate("()=>document.getElementById('util-balance')?.click()")
+        page.wait_for_timeout(1200)
+        check("v2.2.3 모달: 내전 팀짜기 열림",
+              page.evaluate("()=>document.getElementById('balance-mask').classList.contains('show')") is True)
+        probe("내전 팀짜기")
+        page.screenshot(path=str(SHOTS / "v223-balance.png"))
+        page.evaluate("()=>document.getElementById('balance-mask').classList.remove('show')")
+        page.wait_for_timeout(150)
+
+        # 스카우팅·듀오처럼 큰 기능 모달도 같은 규칙
+        page.evaluate("()=>AL.openDuoBetween('상대에이스','상대스나')")
+        page.wait_for_timeout(900)
+        probe("듀오 시너지")
+        page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+        page.wait_for_timeout(150)
+
+        # PRO(광고 숨김)면 모달이 창 전체를 쓸 수 있다
+        page.evaluate("()=>AL.openSettings()")
+        page.wait_for_timeout(400)
+        free = page.evaluate("""()=>{document.body.classList.add('ad-off');
+            const m=document.querySelector('.mask.show').getBoundingClientRect();
+            document.body.classList.remove('ad-off');
+            return {right:Math.round(m.right), bottom:Math.round(m.bottom), vw:innerWidth, vh:innerHeight};}""")
+        page.evaluate("()=>document.getElementById('settings-mask').classList.remove('show')")
+        page.wait_for_timeout(120)
+        check("v2.2.3 모달: PRO(광고 없음)면 창 끝까지",
+              free["right"] >= free["vw"] - 2 and free["bottom"] >= free["vh"] - 2, str(free))
+        check("v2.2.3 모달: 오류 없음", not errors, str(errors[:2]))
         browser.close()
 
 
@@ -4377,7 +4524,7 @@ def main() -> int:
             traceback.print_exc()
             check(f"{fn.__name__} 실행", False, str(exc))
     for fn in (test_v222_matchboard_fit, test_v222_ace, test_v222_nick_input,
-               test_v222_ui_settings, test_v222_ui_ace):
+               test_v223_ui_settings, test_v223_modal_keeps_ads, test_v222_ui_ace):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

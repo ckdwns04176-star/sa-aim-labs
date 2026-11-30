@@ -81,12 +81,12 @@ def capture(scale: int = 100, theme: str = "coral") -> list[str]:
             page.query_selector("#s-utils").screenshot(path=str(path))
             produced.append(str(path))
             # 설정 5개 탭
-            page.evaluate("()=>document.getElementById('settings-mask')?.classList.add('show')")
-            page.wait_for_timeout(250)
-            for tab in ("api", "overlay", "run", "cloud", "more"):
-                page.evaluate("""(tab)=>{document.querySelectorAll('#set-tabs [data-set-tab]').forEach(b=>b.classList.toggle('on',b.dataset.setTab===tab));
-                  document.querySelectorAll('#set-panes .set-pane').forEach(p=>p.classList.toggle('on',p.dataset.pane===tab));}""", tab)
-                page.wait_for_timeout(220)
+            page.evaluate("()=>window.AL && AL.openSettings && AL.openSettings()")
+            page.wait_for_timeout(400)
+            # v2.2.3 — 설정은 1페이지.  메뉴는 섹션 앵커로 건너뛴다.
+            for tab in ("api", "cloud", "f8", "run", "more"):
+                page.click(f'#set-tabs [data-set-tab="{tab}"]')
+                page.wait_for_timeout(500)
                 path = SHOTS / f"v2-100-settings-{tab}.png"
                 page.query_selector("#settings-mask .modal").screenshot(path=str(path))
                 produced.append(str(path))

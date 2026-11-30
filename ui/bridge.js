@@ -1263,43 +1263,100 @@
   function setNote(html) {
     return `<div class="set-note-line">${html}</div>`;
   }
-  /* 카테고리 이름 — 왼쪽 메뉴·crumbs 가 같이 쓴다 */
+  /* v2.2.3 — 1페이지 설정의 섹션 머리.  왼쪽 메뉴가 이 머리로 앵커 점프한다. */
+  function secHd(key, title, desc) {
+    return `<div class="set-sec-hd" id="sec-${key}" data-sec="${key}">`
+      + `<i class="ic"></i><b>${title}</b>${desc ? `<span>${desc}</span>` : ''}</div>`;
+  }
+  /* 카테고리 이름 — 왼쪽 메뉴·crumb 이 같이 쓴다 */
   const SET_TABS = {
-    api: { group: '계정 · 연결', name: '서든어택 계정', pane: 'api' },
-    cloud: { group: '계정 · 연결', name: '클라우드 · 백업', pane: 'cloud' },
-    f8: { group: 'F8 스크린샷', name: '폴더 · 감지', pane: 'f8' },
-    ocr: { group: 'F8 스크린샷', name: '글자 인식 OCR', pane: 'f8', focus: 'set-ocr-item' },
-    run: { group: '전적 · 알림', name: '전적 최신화 · 알림', pane: 'run' },
-    more: { group: '앱 · 시스템', name: '앱 · 데이터', pane: 'more' },
+    api: { group: '계정 · 연결', name: '서든어택 계정', pane: 'api', nav: 'api' },
+    cloud: { group: '계정 · 연결', name: '클라우드 · 백업', pane: 'cloud', nav: 'cloud' },
+    f8: { group: 'F8 스크린샷', name: '폴더 · 감지 · 글자 인식', pane: 'f8', nav: 'f8' },
+    /* v2.2.3 — OCR 은 따로 탭을 두지 않고 F8 섹션 안 '글자 인식 엔진' 으로 합쳤다.
+       예전 이름(setTab('ocr'))으로 부르면 F8 섹션의 그 줄로 건너뛰고 강조한다. */
+    ocr: { group: 'F8 스크린샷', name: '글자 인식 엔진', pane: 'f8', nav: 'f8', focus: 'set-ocr-item' },
+    run: { group: '전적 · 목표', name: '전적 최신화 · 목표', pane: 'run', nav: 'run' },
+    more: { group: '앱 · 시스템', name: '앱 · 데이터', pane: 'more', nav: 'more' },
   };
   let SET_CUR = 'api';
+  let spyLockUntil = 0;
 
-  function setTab(tab, opts) {
-    const key = SET_TABS[tab] ? tab : 'api';
-    SET_CUR = key;
-    const info = SET_TABS[key];
-    $$('#set-tabs [data-set-tab]').forEach((b) => b.classList.toggle('on', b.dataset.setTab === key));
-    $$('#set-panes .set-pane').forEach((p) => p.classList.toggle('on', p.dataset.pane === info.pane));
+  /* 왼쪽 메뉴 하이라이트 + crumb 만 바꾼다 (스크롤은 건드리지 않음) */
+  function setActiveNav(key) {
+    const info = SET_TABS[key] || SET_TABS.api;
+    const navKey = info.nav || info.pane || 'api';
+    SET_CUR = navKey;
+    $$('#set-tabs [data-set-tab]').forEach((b) => b.classList.toggle('on', b.dataset.setTab === navKey));
     const crumb = $('#set-crumb');
     if (crumb) crumb.textContent = `${info.group} / ${info.name}`;
+    return navKey;
+  }
+
+  /* v2.2.3 — 한 페이지 설정: 메뉴를 누르면 그 섹션 머리가 스크롤 영역 맨 위로 온다. */
+  function setTab(tab, opts) {
+    const o = opts || {};
+    const key = SET_TABS[tab] ? tab : 'api';
+    const info = SET_TABS[key];
+    setActiveNav(key);
+    const box = $('#set-panes');
+    const sec = document.getElementById('sec-' + info.pane);
+    if (box && sec && !o.keepScroll) {
+      /* 바닥 근처 섹션도 머리까지 올라올 수 있게, 모자란 만큼만 밑에 여유를 둔다 */
+      box.style.paddingBottom = '';
+      let top = sec.getBoundingClientRect().top - box.getBoundingClientRect().top;
+      const need = top - (box.scrollHeight - box.clientHeight - box.scrollTop);
+      if (need > 0) {
+        const cur = parseFloat(getComputedStyle(box).paddingBottom) || 0;
+        box.style.paddingBottom = `${cur + need + 2}px`;
+        top = sec.getBoundingClientRect().top - box.getBoundingClientRect().top;
+      }
+      if (Math.abs(top) > 1) {
+        /* 메뉴로 건너뛸 때는 그 섹션을 계속 켜 둔다 (마지막 섹션은 끝까지 구를 수밖에 없다) */
+        spyLockUntil = Date.now() + 900;
+        try { sec.scrollIntoView({ behavior: o.instant ? 'auto' : 'smooth', block: 'start' }); }
+        catch (e) { box.scrollTop = Math.max(0, box.scrollTop + top); }
+      }
+    }
     if (info.focus) {
       const el = $('#' + info.focus);
       if (el) {
-        try { el.scrollIntoView({ block: 'center' }); } catch (e) { /* 미리보기 환경 */ }
         el.classList.add('hl');
-        setTimeout(() => el.classList.remove('hl'), 900);
+        setTimeout(() => el.classList.remove('hl'), 1200);
       }
-    } else if (!(opts || {}).keepScroll) {
-      const box = $('#set-panes');
-      if (box) box.scrollTop = 0;
     }
     setFilter($('#set-search') ? $('#set-search').value : '');
   }
 
-  /* 설정 검색 — 지금 고른 카테고리 안에서 실시간으로 걸러 낸다 (없으면 다른 카테고리로) */
+  /* v2.2.3 — 스크롤을 따라 왼쪽 메뉴 하이라이트가 움직인다 (지금 보고 있는 섹션) */
+  function bindSetSpy() {
+    const box = $('#set-panes');
+    if (!box || box.dataset.spyBound) return;
+    box.dataset.spyBound = '1';
+    let raf = 0;
+    box.addEventListener('scroll', () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (Date.now() < spyLockUntil) return;
+        const panes = $$('#set-panes .set-pane').filter((p) => !p.classList.contains('hide'));
+        if (!panes.length) return;
+        const top = box.getBoundingClientRect().top;
+        let active = panes[0];
+        panes.forEach((p) => {
+          const h = p.querySelector('.set-sec-hd');
+          if (h && h.getBoundingClientRect().top - top <= 16) active = p;
+        });
+        if (box.scrollTop + box.clientHeight >= box.scrollHeight - 3) active = panes[panes.length - 1];
+        const key = active.dataset.pane;
+        if (key && SET_TABS[key] && SET_TABS[key].nav !== SET_CUR) setActiveNav(key);
+      });
+    }, { passive: true });
+  }
+
+  /* 설정 검색 — 1페이지 전체에서 맞는 줄만 남기고, 한 줄도 없는 섹션은 통째로 접는다 */
   function setFilter(query) {
     const q = String(query || '').trim().toLowerCase();
-    let hits = 0;
     let total = 0;
     $$('#set-panes .set-pane').forEach((pane) => {
       let paneHits = 0;
@@ -1310,22 +1367,13 @@
         if (ok) paneHits += 1;
       });
       total += paneHits;
-      if (pane.dataset.pane === (SET_TABS[SET_CUR] || {}).pane) hits = paneHits;
+      pane.classList.toggle('hide', !!q && paneHits === 0);
     });
+    const box = $('#set-panes');
+    if (box && q) box.scrollTop = 0;
     const none = $('#set-none');
     if (none) none.hidden = !(q && total === 0);
-    if (q && hits === 0 && total > 0) {
-      const first = $$('#set-panes .set-pane').find((p) => $$('.set-item:not(.hide)', p).length);
-      if (first) {
-        const key = Object.keys(SET_TABS).find((k) => SET_TABS[k].pane === first.dataset.pane) || 'api';
-        SET_CUR = key;
-        $$('#set-tabs [data-set-tab]').forEach((b) => b.classList.toggle('on', b.dataset.setTab === key));
-        $$('#set-panes .set-pane').forEach((p) => p.classList.toggle('on', p === first));
-        const crumb = $('#set-crumb');
-        if (crumb) crumb.textContent = `${SET_TABS[key].group} / ${SET_TABS[key].name}`;
-      }
-    }
-    return { hits, total };
+    return total;
   }
 
   function renderSettings(st) {
@@ -1338,7 +1386,6 @@
     const plan = account.plan || {};
     /* v2.1.0 — F8 스크린샷 감시 상태 (state.f8) */
     const f8 = (st && st.f8) || {};
-    const presets = (st && st.party_presets) || [];
     /* v2.2.0 — 글자 인식 엔진(PaddleOCR / Windows OCR) */
     const ocr = (st && st.ocr) || {};
     const ocrEngine = ocr.engine || 'auto';
@@ -1349,23 +1396,18 @@
     const api = $('#set-api');
     if (api) {
       api.innerHTML = [
+        secHd('api', '서든어택 계정', '닉네임 · 테마'),
         setItem('서든어택 닉네임',
           '닉네임 또는 <b>병영수첩 주소</b>(barracks.sa.nexon.com/…)를 그대로 붙여넣어도 됩니다',
           `${setInp('set-nick', set.nickname || '', { maxlength: 120, placeholder: '닉네임 또는 병영수첩 주소' })}
            <button class="btn btn-primary" data-act="save-nick">저장 · 조회</button>`),
-        setItem('계정 전환', '한 PC 에서 여러 서든 계정을 오가며 봅니다', '<div class="acct-bar" id="set-accounts"></div>'),
         setItem('테마', '앱 전체 포인트 색을 고릅니다',
           `<div class="pill-seg" id="set-theme">
              ${(st.themes || []).map((t) => `<button type="button" data-theme-key="${t.key}" class="${st.theme === t.key ? 'on' : ''}"><i style="background:${t.hex || '#8B96A8'}"></i>${t.name}</button>`).join('')}
              <span class="pill-thumb"></span>
            </div>`),
-        setItem('전적 최신화', '지금 병영수첩을 새로 읽어 최근 100판을 받아 옵니다',
-          `<button class="btn btn-ghost" data-act="refresh-now">지금 최신화</button>`),
-        setNote(`마지막 병영수첩 최신화 <b>${nexon.last_barracks_at ? String(nexon.last_barracks_at).replace('T', ' ').slice(0, 16) : '—'}</b> · 출처 Data based on NEXON Open API`)
       ].join('');
       requestAnimationFrame(() => syncPill($('#set-theme')));
-      const setAcct = $('#set-accounts');
-      if (setAcct) setAcct.innerHTML = acctBarHTML(st, false);
     }
 
     /* ---------- F8 스크린샷 / 폴더 · 감지 + 글자 인식 OCR ---------- */
@@ -1377,6 +1419,7 @@
       const enabled = f8.running !== false;
       const supported = f8.supported !== false;
       f8pane.innerHTML = [
+        secHd('f8', 'F8 스크린샷', '감지 · 폴더 · 글자 인식 엔진'),
         setItem('F8 스크린샷 자동 감지',
           '인게임 <b>F8</b> 캡처 파일이 새로 생기면 대기실 5인 · 10인 매치 보드를 자동으로 띄웁니다 (게임 창은 건드리지 않음)',
           setSwitch('f8_watch_enabled', enabled)),
@@ -1386,8 +1429,6 @@
            <button class="btn btn-ghost" data-act="f8-save">저장</button>
            <button class="btn btn-ghost" data-act="f8-folder">열기</button>
            <button class="btn btn-ghost" data-act="f8-default">기본</button>`),
-        setItem('지금 분석', '폴더에서 가장 최근 스크린샷 한 장을 바로 읽습니다',
-          `<button class="btn btn-ghost" data-act="f8-now">지금 분석</button>`),
         setItem('글자 인식 엔진',
           '기본은 <b>자동(PaddleOCR 우선)</b> 입니다 — 한국어 인식 모델로 먼저 읽고, 실패하면 Windows OCR 로 넘어갑니다',
           `<select id="set-ocr-engine">
@@ -1399,26 +1440,16 @@
           + (last ? `<br>마지막 분석 · <b>${esc(last.label || last.screen || '—')}</b> ${lastAt} · ${esc(last.message || '')}` : '<br>아직 분석한 스크린샷이 없습니다 · 서든에서 F8 을 한 번 눌러 보세요')
           + (f8.exists === false ? '<br>폴더가 아직 없습니다 · F8 을 누르면 서든이 폴더를 만듭니다' : '')
           + (supported ? '' : '<br>F8 분석은 Windows 에서만 동작합니다')),
-        setItem('고정 5인 파티 프리셋',
-          '매치 보드에서 읽은 5명을 이름 붙여 저장하고 한 번에 불러옵니다',
-          `${setInp('ov-preset-name', '', { maxlength: 20, placeholder: '프리셋 이름 (예: 새벽 고정팟)' })}
-           <button class="btn btn-ghost" data-act="preset-save">현재 5명 저장</button>`),
-        `<div class="set-item col"><div class="ctl" style="flex-direction:column;align-items:stretch;gap:4px">
-           ${presets.length ? presets.map((p) => `<div class="preset-line"><b>${esc(p.name)}</b><span class="mini">${p.count}명 · ${esc((p.members || []).join(', '))}</span><span class="sp"></span>
-             <button class="btn btn-ghost" data-preset-load="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">불러오기</button>
-             <button class="btn btn-ghost" data-preset-del="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">삭제</button></div>`).join('')
-             : '<div class="preset-line"><span class="mini">저장된 프리셋이 없습니다 · 매치 보드에서 5명을 읽은 뒤 저장하면 그대로 담깁니다</span></div>'}
-         </div></div>`,
-        setNote('스크린샷은 <b>파일 한 장</b>만 읽습니다 · 화면 캡처·후킹·키보드 가로채기 없음 · 앱 창을 최상단으로 올리지 않아 게임 전체화면을 방해하지 않습니다.'),
         setItem('버그 · 기능 건의', '불편한 점을 보내 주시면 다음 버전에 반영합니다',
           `<button class="btn btn-ghost" data-act="feedback">건의하기</button>`),
       ].join('');
     }
 
-    /* ---------- 전적 · 알림 ---------- */
+    /* ---------- 전적 최신화 · 목표 ---------- */
     const run = $('#set-run');
     if (run) {
       run.innerHTML = [
+        secHd('run', '전적 최신화 · 목표', '새로 읽는 주기 · 목표 달성도'),
         setItem('전적 최신화', `최근 전적을 <b>${n0((st.match_refresh || {}).interval || 65)}초</b>마다 새로 읽습니다 · 마지막 확인 ${((st.match_refresh || {}).at ? String(st.match_refresh.at).replace('T', ' ').slice(5, 16) : '—')}${(st.match_refresh || {}).paused ? ' · 트레이에 숨겨진 동안은 멈춤' : ''}`,
           `<button class="btn btn-ghost" data-act="refresh-now">지금 최신화</button>`),
         setItem('목표', '홈 상태 카드에 목표 대비 달성도를 보여 줍니다',
@@ -1427,10 +1458,6 @@
            <span class="lbl">딜량</span><input id="set-goal-dmg" class="inp goal" type="number" value="${goals.dmg != null ? goals.dmg : 1400}">
            <span class="lbl">솔로 RP</span><input id="set-goal-rp" class="inp goal" type="number" value="${goals.rp != null ? goals.rp : 4000}">
            <button class="btn btn-primary" data-act="save-goals">목표 저장</button>`, { cls: 'col' }),
-        setItem('연패 브레이크 알림', '2~3연패면 잠깐 쉬라는 알림을 띄웁니다', setSwitch('tilt_watch', set.tilt_watch !== false)),
-        setItem('알림 확인 주기', '연패를 몇 초마다 확인할지 (60~1800초)',
-          `<input id="set-tilt-int" class="inp goal" type="number" min="60" max="1800" value="${Number(set.tilt_interval || 240)}"><span class="lbl">초</span>`),
-        setItem('트레이 알림', '백그라운드에서 새 소식을 알려 줍니다', setSwitch('notify', set.notify !== false)),
       ].join('');
     }
 
@@ -1438,6 +1465,7 @@
     const cl = $('#set-cloud');
     if (cl) {
       cl.innerHTML = [
+        secHd('cloud', '클라우드 · 백업', '로그인 · 자동 백업 · 수동 백업'),
         setItem('로그인 상태',
           cloud.signed_in
             ? `<b>${esc(cloud.email || account.email || '')}</b> · ${plan.plan === 'pro' ? `PRO (${plan.pro_until_local || '기간제'})` : '무료'} · 지금은 무료 운영 기간이라 모든 기능을 제한 없이 씁니다`
@@ -1448,7 +1476,6 @@
         setItem('자동 백업', '로그인 상태면 전적을 불러올 때마다 클라우드에 백업합니다', setSwitch('auto_cloud', set.auto_cloud !== false)),
         setItem('수동 백업', '지금 바로 올리거나 내려받습니다',
           `<button class="btn btn-ghost" data-act="cloud-push">지금 올리기</button><button class="btn btn-ghost" data-act="cloud-pull">내려받기</button>`),
-        setNote(`마지막 동기화 <b>${cloud.last_sync ? String(cloud.last_sync).replace('T', ' ').slice(0, 16) : '—'}</b> · PC방처럼 여러 PC 를 오가도 기록이 덮어써지지 않게 첫 동기화는 클라우드를 먼저 확인합니다`),
       ].join('');
     }
 
@@ -1456,20 +1483,18 @@
     const more = $('#set-more');
     if (more) {
       more.innerHTML = [
+        secHd('more', '앱 · 데이터', '저장 위치 · 백업 · 단축키'),
         setItem('데이터 폴더', `<b style="word-break:break-all">${esc(meta.data_dir || '')}</b>`,
           `<button class="btn btn-ghost" data-act="open-folder">폴더 열기</button>`),
         setItem('백업 · 복원', '설정 · 순위표 · 병영수첩 캐시 · 파티 프리셋 · 플레이 잔디를 한 파일로 저장합니다 (API 키 · 토큰은 빠짐)',
           `<button class="btn btn-ghost" data-act="backup">백업 저장</button><button class="btn btn-ghost" data-act="restore">백업 복원</button>`),
         setItem('단축키', '앱 창 숨기기 / 다시 열기', `<span class="lbl">Ctrl + Shift + A</span>${setSwitch('hotkey_enabled', set.hotkey_enabled !== false)}`),
-        setItem('지금 백업', '위험한 설정을 바꾸기 전에 한 번 저장해 두세요', `<button class="btn btn-ghost" data-act="backup">지금 백업</button>`),
-        setNote(`버전 <b>v${meta.version || '2.2.2'}</b> · ${esc(meta.platform || '')} · 순위표 ${n0((st.leaderboard || []).length)}명`),
+        setNote(`버전 <b>v${meta.version || '2.2.2'}</b> · ${esc(meta.platform || '')}`),
       ].join('');
     }
 
     const metaLine = $('#set-meta-line');
-    if (metaLine) metaLine.textContent = `v${meta.version || '2.2.2'} · 순위표 ${n0((st.leaderboard || []).length)}명`;
-    const cur = $('#set-crumb');
-    if (cur) cur.textContent = `${(SET_TABS[SET_CUR] || SET_TABS.api).group} / ${(SET_TABS[SET_CUR] || SET_TABS.api).name}`;
+    if (metaLine) metaLine.textContent = `v${meta.version || '2.2.2'}`;
     setTab(SET_CUR, { keepScroll: true });
   }
 
@@ -3679,6 +3704,7 @@
     const settings = $('#settings-mask') || $('#s-settings');
     if (settings) {
       const box = $('#settings-mask') || settings;
+      bindSetSpy();
       box.addEventListener('click', async (e) => {
         const tabBtn = e.target.closest('#set-tabs [data-set-tab]');
         if (tabBtn) { setTab(tabBtn.dataset.setTab); return; }
@@ -3877,11 +3903,9 @@
         if (e.target.closest('#set-reset-all')) {
           /* 화면의 입력값만 기본값으로 — 저장은 [적용]/[확인] 을 눌러야 반영된다 */
           const d = { nickname: '', f8_watch_dir: '', ocr_engine: 'auto', goals: {},
-                      tilt_watch: true, notify: true, auto_cloud: true, hotkey_enabled: true,
-                      f8_watch_enabled: true, tilt_interval: 240 };
+                      auto_cloud: true, hotkey_enabled: true, f8_watch_enabled: true };
           const setVal = (id, v) => { const el = $('#' + id); if (el) el.value = v == null ? '' : v; };
           setVal('set-f8-dir', d.f8_watch_dir);
-          setVal('set-tilt-int', d.tilt_interval);
           ['win', 'kd', 'dmg', 'rp'].forEach((k, i) => setVal('set-goal-' + k, [55, 60, 1400, 4000][i]));
           const ocrSel = $('#set-ocr-engine'); if (ocrSel) ocrSel.value = d.ocr_engine;
           $$('#set-panes [data-switch]').forEach((el) => {
@@ -4049,11 +4073,16 @@
       if (typeof compactGrayNotes === 'function') compactGrayNotes();
       const mask = $('#settings-mask');
       if (mask) mask.classList.add('show');
-      /* v2.2.2 — 모달이 보인 뒤 테마 pill 위치를 다시 잡는다 (숨은 상태에서 그리면 어긋난다) */
-      requestAnimationFrame(() => syncPill($('#set-theme')));
+      /* v2.2.3 — 열 때는 늘 1페이지 맨 위(서든어택 계정)부터 본다 */
+      setActiveNav('api');
+      const paneBox = $('#set-panes');
+      if (paneBox) { paneBox.scrollTop = 0; paneBox.style.paddingBottom = ''; }
       const srch = $('#set-search');
       if (srch) srch.value = '';
       setFilter('');
+      bindSetSpy();
+      /* v2.2.2 — 모달이 보인 뒤 테마 pill 위치를 다시 잡는다 (숨은 상태에서 그리면 어긋난다) */
+      requestAnimationFrame(() => syncPill($('#set-theme')));
     };
     AL.ackDigest = async function () {
       if (!AL.real) return;
