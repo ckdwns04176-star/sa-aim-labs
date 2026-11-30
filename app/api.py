@@ -22,7 +22,9 @@ from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from . import audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, f8watch, insights, netopt, nexon, nvidia, party_lobby, paths, scouting, supabase_sync, tilt, tray, updates, v140, v150, winutil
+from . import (audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, cloudmerge,
+               f8watch, insights, netopt, nexon, nvidia, party_lobby, paths, scouting, supabase_sync,
+               tilt, tray, updates, v140, v150, winutil)
 from .store import Store, now_iso, scrub_secrets as store_scrub, today_str
 
 # v1.0.1 (#12) — 내 전적 자동 최신화 주기 = 1분 5초
@@ -1006,7 +1008,8 @@ class Api:
             "url": s.get("url") or cfg["url"],
             "email": cloud.get("email"),
             "user_id": cloud.get("user_id"),
-            "signed_in": bool(cloud.get("access_token") or cloud.get("refresh_token")),
+            "signed_in": self.store.cloud_signed_in(),
+            "keep": self.store.cloud_keep_login(),
             "last_sync": cloud.get("last_sync"),
         }
 
@@ -1344,7 +1347,7 @@ class Api:
         if not self.store.settings.get("auto_cloud", True):
             return {"ok": False, "skipped": "자동 백업이 꺼져 있습니다"}
         state = self._cloud_state()
-        if not state.get("signed_in") and not (self.store.cloud().get("refresh_token")):
+        if not state.get("signed_in"):
             return {"ok": False, "skipped": "클라우드 로그인이 필요합니다"}
         import threading as _threading
 
@@ -1899,14 +1902,27 @@ class Api:
                 return {"ok": False, "skipped": "자동 백업이 꺼져 있습니다"}
             if not self._cloud_state().get("signed_in"):
                 return {"ok": False, "skipped": "클라우드 로그인이 필요합니다"}
-            result = self.cloud_push()
-            state = self.store.cloud_auto()
-            state["last_at"] = now_iso()
-            state["last_reason"] = reason
-            self.store.save()
-            return {"ok": bool(result.get("ok")), "reason": reason,
-                    "message": result.get("message") or result.get("message", ""),
-                    "at": state["last_at"]}
+            with self._cloud_lock():
+                # v2.1.5 — 이번 실행의 첫 동기화가 끝나기 전에는 올리지 않는다
+                first: dict[str, Any] | None = None
+                if not self._cloud_synced().is_set():
+                    first = self.cloud_first_sync(reason)
+                    if not first.get("ok"):
+                        return {"ok": False, "reason": reason,
+                                "skipped": first.get("message") or "클라우드 기록 확인에 실패해 올리지 않았습니다",
+                                "check": first}
+                if first is not None and first.get("mode") == "pull":
+                    result = {"ok": True, "message": first.get("message") or "☁️ 클라우드 기록을 내려받았습니다"}
+                else:
+                    result = self.cloud_push()
+                state = self.store.cloud_auto()
+                state["last_at"] = now_iso()
+                state["last_reason"] = reason
+                self.store.save()
+                return {"ok": bool(result.get("ok")), "reason": reason,
+                        "message": result.get("message") or "",
+                        "skipped": result.get("skipped"),
+                        "at": state["last_at"]}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
@@ -1958,6 +1974,12 @@ class Api:
             self._match_stop.set()
         except Exception:  # noqa: BLE001
             pass
+        # v2.1.5 — 종료 백업을 마친 뒤, '로그인 유지' 가 꺼져 있으면 토큰을 메모리에서도 지운다
+        if not self.store.cloud_keep_login():
+            try:
+                self.store.clear_cloud_tokens()
+            except Exception:  # noqa: BLE001
+                pass
         return out
 
     shutdown._serializable = False  # type: ignore[attr-defined]
@@ -2176,13 +2198,14 @@ class Api:
         return result[0] if isinstance(result, (list, tuple)) else str(result)
 
     # ------------------------------------------------------------ cloud sync
-    def cloud_signup(self, email: str, password: str) -> dict[str, Any]:
-        return self._cloud_auth("signup", email, password)
+    def cloud_signup(self, email: str, password: str, keep: bool | None = None) -> dict[str, Any]:
+        return self._cloud_auth("signup", email, password, keep=keep)
 
-    def cloud_signin(self, email: str, password: str) -> dict[str, Any]:
-        return self._cloud_auth("signin", email, password)
+    def cloud_signin(self, email: str, password: str, keep: bool | None = None) -> dict[str, Any]:
+        return self._cloud_auth("signin", email, password, keep=keep)
 
-    def _cloud_auth(self, action: str, email: str, password: str) -> dict[str, Any]:
+    def _cloud_auth(self, action: str, email: str, password: str,
+                    keep: bool | None = None) -> dict[str, Any]:
         try:
             url, key = self._cloud_credentials()
             client = supabase_sync.SupabaseClient(url, key)
@@ -2197,18 +2220,19 @@ class Api:
             cloud.update({
                 "email": session.get("email") or email,
                 "user_id": session.get("user_id"),
-                "access_token": session.get("access_token"),
-                "refresh_token": session.get("refresh_token"),
             })
+            # v2.1.5 — '이 PC에서 로그인 유지' 가 꺼져 있으면 토큰을 저장하지 않는다(메모리에만)
+            self.store.set_cloud_tokens(session.get("access_token"), session.get("refresh_token"),
+                                        keep=keep)
             self.store.update_settings({"cloud_email": email})
-            self.store.save()
-            # 로그인 직후 백업 1회 — 첫 백업이 30분 뒤로 밀리지 않게 (v1.0.1)
-            try:
-                self._queue_cloud_backup("signin")
-            except Exception:  # noqa: BLE001
-                log.debug("first cloud backup after signin failed", exc_info=True)
+            # v2.1.5 — 로그인 직후에는 **먼저 클라우드 기록을 확인**한다.
+            #  (예전에는 바로 백업해서 빈 PC 의 빈 기록이 클라우드를 덮어썼다)
+            sync = self.cloud_first_sync("signin")
+            message = "클라우드 로그인 완료" if action == "signin" else "회원가입 완료 · 로그인되었습니다"
+            if sync.get("ok") and sync.get("message"):
+                message = f"{message} · {sync['message']}"
             return {"ok": True, "session": {k: session.get(k) for k in ("email", "user_id", "expires_in")},
-                    "message": "클라우드 로그인 완료" if action == "signin" else "회원가입 완료 · 로그인되었습니다",
+                    "message": message, "sync": sync,
                     "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -2217,59 +2241,182 @@ class Api:
         cloud = self.store.cloud()
         try:
             url, key = self._cloud_credentials()
-            if cloud.get("access_token"):
-                supabase_sync.SupabaseClient(url, key).sign_out(cloud["access_token"])
+            token = self.store.cloud_tokens().get("access_token")
+            if token:
+                supabase_sync.SupabaseClient(url, key).sign_out(token)
         except Exception:  # noqa: BLE001
             pass
-        cloud.update({"access_token": None, "refresh_token": None, "user_id": None})
+        self.store.clear_cloud_tokens()
+        cloud.update({"user_id": None})
         self.store.save()
         return {"ok": True, "message": "클라우드 로그아웃 완료", "state": self._build_state()}
 
-    def cloud_push(self) -> dict[str, Any]:
+    # ----------------------------------------------------- 클라우드 동기화 (v2.1.5)
+    def _cloud_lock(self):
+        """첫 동기화·백업·종료가 겹치지 않게 하는 락 (재진입 허용)."""
+        import threading as _threading
+
+        lock = getattr(self, "_cloud_sync_lock", None)
+        if lock is None:
+            lock = self._cloud_sync_lock = _threading.RLock()
+        return lock
+
+    def _cloud_synced(self):
+        """이번 실행에서 클라우드 기록을 **확인한 뒤에만** 자동 백업이 올리게 하는 표시."""
+        event = getattr(self, "_cloud_synced_event", None)
+        if event is None:
+            import threading as _threading
+
+            event = self._cloud_synced_event = _threading.Event()
+        return event
+
+    def _cloud_payload(self) -> dict[str, Any]:
+        """올릴 payload — v2.0.0 백업과 **같은 범위**(비밀 제외 · 에임 기록 없음)."""
+        clean = store_scrub(self.store.data)
+        return {
+            "settings": {k: v for k, v in (clean.get("settings") or {}).items()},
+            "leaderboard": nexon.leaderboard_payload(self.store.leaderboard()),
+            "barracks": clean.get("barracks") or {},
+            "barracks_ids": clean.get("barracks_ids") or {},
+            "barracks_history": clean.get("barracks_history") or [],
+            "play_days": clean.get("play_days") or {},
+            "party_presets": clean.get("party_presets") or [],
+            "memos": clean.get("memos") or {},
+            "exported_at": now_iso(),
+            "app_version": paths.APP_VERSION,
+        }
+
+    def _apply_cloud_payload(self, payload: dict[str, Any]) -> None:
+        """클라우드 payload 를 로컬 저장소에 반영한다(기기 설정은 로컬 유지)."""
+        self.store.data = cloudmerge.apply_payload_to_store(payload or {}, self.store.data)
+        self.store.save()
+
+    def _cloud_push_payload(self, url: str, key: str, token: str, user_id: str,
+                            payload: dict[str, Any]) -> None:
+        client = supabase_sync.SupabaseClient(url, key)
+        try:
+            client.upsert_profile(token, user_id, payload)
+        except supabase_sync.SupabaseError as exc:
+            # v1.0.1 — 1시간짜리 액세스 토큰이 만료되면 401 이 나고, 예전에는
+            # 재시작 전까지 계속 실패했다.  한 번 토큰을 새로 받아 재시도한다.
+            if int(getattr(exc, "status", 0) or 0) not in (401, 403):
+                raise
+            refreshed = supabase_sync.SupabaseClient(url, key).refresh(
+                self.store.cloud_tokens().get("refresh_token") or "")
+            token = refreshed.get("access_token")
+            if not token:
+                self.store.set_cloud_tokens(None, None, keep=self.store.cloud_keep_login())
+                raise ValueError("클라우드 로그인이 만료되었습니다 · 다시 로그인해 주세요") from exc
+            self.store.set_cloud_tokens(token, refreshed.get("refresh_token"),
+                                        keep=self.store.cloud_keep_login())
+            client.upsert_profile(token, user_id, payload)
+
+    def _cloud_guard(self, url: str, key: str, token: str, user_id: str,
+                     payload: dict[str, Any]) -> dict[str, Any] | None:
+        """명백히 작은 payload 로 클라우드를 덮어쓰지 않는다.
+
+        시작·주기·종료 자동 백업과 수동 올리기에 모두 적용된다.
+        """
+        remote = getattr(self, "_cloud_remote_payload", None)
+        if remote is None:
+            if cloudmerge.record_items(payload) > 0:
+                return None          # 올릴 기록이 있으면 굳이 한 번 더 읽지 않는다
+            try:
+                row = supabase_sync.SupabaseClient(url, key).get_profile(token, user_id)
+            except Exception:  # noqa: BLE001 - 확인 실패는 기존 동작대로 진행
+                return None
+            remote = (row or {}).get("payload") or {}
+            self._cloud_remote_payload = remote
+        if cloudmerge.obviously_smaller(payload, remote):
+            skipped = (f"로컬 기록이 비어 있어 올리지 않았습니다 · 클라우드 기록 "
+                       f"{cloudmerge.record_items(remote)}건을 보호했습니다")
+            log.warning("cloud_push 차단: %s", skipped)
+            return {"ok": False, "skipped": skipped, "message": skipped, "guarded": True}
+        return None
+
+    def _cloud_push_now(self, reason: str = "periodic") -> dict[str, Any]:
+        """실제 올리기 — 첫 동기화를 마친 뒤에만 부른다."""
         try:
             url, key = self._cloud_credentials()
             cloud = self.store.cloud()
             token, user_id = self._cloud_token(cloud, url, key)
             if not token or not user_id:
                 raise ValueError("클라우드 로그인이 필요합니다")
-            # v2.0.0 — 백업과 **같은 범위**만 올린다 (비밀 제외 · 에임 기록 없음)
-            clean = store_scrub(self.store.data)
-            payload = {
-                "settings": {k: v for k, v in (clean.get("settings") or {}).items()},
-                "leaderboard": nexon.leaderboard_payload(self.store.leaderboard()),
-                "barracks": clean.get("barracks") or {},
-                "barracks_ids": clean.get("barracks_ids") or {},
-                "barracks_history": clean.get("barracks_history") or [],
-                "play_days": clean.get("play_days") or {},
-                "party_presets": clean.get("party_presets") or [],
-                "memos": clean.get("memos") or {},
-                "exported_at": now_iso(),
-                "app_version": paths.APP_VERSION,
-            }
-            client = supabase_sync.SupabaseClient(url, key)
-            try:
-                client.upsert_profile(token, user_id, payload)
-            except supabase_sync.SupabaseError as exc:
-                # v1.0.1 — 1시간짜리 액세스 토큰이 만료되면 401 이 나고, 예전에는
-                # 재시작 전까지 계속 실패했다.  한 번 토큰을 새로 받아 재시도한다.
-                if int(getattr(exc, "status", 0) or 0) not in (401, 403):
-                    raise
-                refreshed = supabase_sync.SupabaseClient(url, key).refresh(cloud.get("refresh_token") or "")
-                token = refreshed.get("access_token")
-                if not token:
-                    cloud.update({"access_token": None})
-                    self.store.save()
-                    raise ValueError("클라우드 로그인이 만료되었습니다 · 다시 로그인해 주세요") from exc
-                cloud.update({"access_token": token, "refresh_token": refreshed.get("refresh_token")})
-                client.upsert_profile(token, user_id, payload)
+            payload = self._cloud_payload()
+            guarded = self._cloud_guard(url, key, token, user_id, payload)
+            if guarded:
+                return {**guarded, "state": self._build_state()}
+            self._cloud_push_payload(url, key, token, user_id, payload)
+            self._cloud_remote_payload = payload
             cloud["last_sync"] = now_iso()
             self.store.save()
+            self._cloud_synced().set()
             return {"ok": True, "message": "☁️ 클라우드에 전적·설정을 올렸습니다",
                     "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
+    def cloud_first_sync(self, reason: str = "login") -> dict[str, Any]:
+        """로그인·앱 시작 뒤 **첫 동기화** — 올리기 전에 클라우드를 먼저 확인한다 (v2.1.5).
+
+        · 클라우드 기록 없음        → 로컬을 올린다(이때만)
+        · 클라우드만 기록 있음      → 내려받는다
+        · 둘 다 기록 있음           → 섹션별로 합친 뒤 올린다
+        """
+        with self._cloud_lock():
+            if self._cloud_synced().is_set():
+                return {"ok": True, "skipped": "이미 첫 동기화를 마쳤습니다", "reason": reason}
+            try:
+                url, key = self._cloud_credentials()
+                cloud = self.store.cloud()
+                token, user_id = self._cloud_token(cloud, url, key)
+                if not token or not user_id:
+                    raise ValueError("클라우드 로그인이 필요합니다")
+                row = supabase_sync.SupabaseClient(url, key).get_profile(token, user_id)
+                remote = (row or {}).get("payload") or {}
+                self._cloud_remote_payload = remote
+                local = self._cloud_payload()
+                if not cloudmerge.has_records(remote):
+                    self._cloud_push_payload(url, key, token, user_id, local)
+                    self._cloud_remote_payload = local
+                    mode = "push"
+                    message = "☁️ 클라우드에 기록을 처음 올렸습니다"
+                elif not cloudmerge.has_records(local):
+                    self._apply_cloud_payload(remote)
+                    mode = "pull"
+                    message = ("☁️ 클라우드 기록을 내려받았습니다 · "
+                               f"순위표 {len(remote.get('leaderboard') or [])}명")
+                else:
+                    merged = cloudmerge.merge_payload(local, remote)
+                    self._apply_cloud_payload(merged)
+                    self._cloud_push_payload(url, key, token, user_id, merged)
+                    self._cloud_remote_payload = merged
+                    mode = "merge"
+                    message = ("☁️ 클라우드 기록과 합쳤습니다 · "
+                               f"순위표 {len(merged.get('leaderboard') or [])}명")
+                self._cloud_synced().set()
+                cloud["last_sync"] = now_iso()
+                self.store.save()
+                return {"ok": True, "mode": mode, "reason": reason, "message": message,
+                        "sync": {"mode": mode, "local": cloudmerge.record_items(local),
+                                 "remote": cloudmerge.record_items(remote)},
+                        "state": self._build_state()}
+            except Exception as exc:  # noqa: BLE001
+                log.warning("첫 클라우드 동기화 실패(%s): %s", reason, exc)
+                return self._err(exc)
+
+    def cloud_push(self) -> dict[str, Any]:
+        """올리기(수동·자동 공통) — 첫 동기화(내려받기·병합)를 먼저 거친다."""
+        with self._cloud_lock():
+            if not self._cloud_synced().is_set():
+                first = self.cloud_first_sync("push")
+                if first.get("ok"):
+                    return first
+                return {**first, "state": self._build_state()}
+            return self._cloud_push_now("push")
+
     def cloud_pull(self) -> dict[str, Any]:
+        """내려받기(수동) — 클라우드 기록으로 덮어쓴다. 이전 상태는 백업 파일로 보관."""
         try:
             url, key = self._cloud_credentials()
             cloud = self.store.cloud()
@@ -2281,24 +2428,15 @@ class Api:
                 raise ValueError("클라우드에 저장된 기록이 없습니다 · 먼저 올리기를 실행해 주세요")
             payload = row.get("payload") or {}
             backup = self.store.export_backup()
-            self.store.import_backup_from_payload(payload) if hasattr(self.store, "import_backup_from_payload") else None
-            if not hasattr(self.store, "import_backup_from_payload"):
-                data = self.store.data
-                for section in ("leaderboard", "barracks_history", "party_presets"):
-                    if isinstance(payload.get(section), list):
-                        data[section] = payload[section]
-                if isinstance(payload.get("barracks"), dict):
-                    data["barracks"] = payload["barracks"]
-                if isinstance(payload.get("play_days"), dict):
-                    data["play_days"] = payload["play_days"]
-                self.store.save()
+            self._apply_cloud_payload(payload)
+            self._cloud_remote_payload = payload
+            self._cloud_synced().set()
             cloud["last_sync"] = now_iso()
             self.store.save()
             return {"ok": True, "message": f"☁️ 클라우드 기록을 내려받았습니다 · 이전 상태는 {backup.name} 에 보관",
                     "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
-
     def _cloud_credentials(self) -> tuple[str, str]:
         cfg = supabase_sync.load_config()
         s = self.store.settings.get("supabase") or {}
@@ -2309,32 +2447,35 @@ class Api:
         return url, key
 
     def _cloud_token(self, cloud: dict[str, Any], url: str, key: str) -> tuple[str | None, str | None]:
-        token = cloud.get("access_token")
-        refresh = cloud.get("refresh_token")
+        tokens = self.store.cloud_tokens()
+        token = tokens.get("access_token")
+        refresh = tokens.get("refresh_token")
         if not token and refresh:
             session = supabase_sync.SupabaseClient(url, key).refresh(refresh)
-            cloud.update({"access_token": session.get("access_token"), "refresh_token": session.get("refresh_token"),
-                          "user_id": session.get("user_id") or cloud.get("user_id")})
-            self.store.save()
-            token = cloud.get("access_token")
+            cloud.update({"user_id": session.get("user_id") or cloud.get("user_id")})
+            self.store.set_cloud_tokens(session.get("access_token"), session.get("refresh_token"),
+                                        keep=self.store.cloud_keep_login())
+            token = self.store.cloud_tokens().get("access_token")
         return token, cloud.get("user_id")
 
     def cloud_status(self) -> dict[str, Any]:
         return {"ok": True, "cloud": self._cloud_state(), "state": self._build_state()}
 
     # ------------------------------------------------------------ 회원 · 등급 (v2.0.0)
-    def auth_login(self, email: str = "", password: str = "") -> dict[str, Any]:
+    def auth_login(self, email: str = "", password: str = "",
+                   keep: bool | None = None) -> dict[str, Any]:
         """이메일·비밀번호 로그인 → Supabase 세션 + 등급(plan) 조회."""
         try:
-            result = self.account.sign_in(email, password)
+            result = self.account.sign_in(email, password, keep)
             return {**result, "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc, locked=False)
 
-    def auth_signup(self, email: str = "", password: str = "") -> dict[str, Any]:
+    def auth_signup(self, email: str = "", password: str = "",
+                    keep: bool | None = None) -> dict[str, Any]:
         """회원가입 — 이메일 확인이 켜져 있으면 확인 메일 안내를 돌려준다."""
         try:
-            result = self.account.sign_up(email, password)
+            result = self.account.sign_up(email, password, keep)
             return {**result, "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
