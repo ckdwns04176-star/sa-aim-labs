@@ -31,7 +31,7 @@ DEFAULT_ANON_KEY = "sb_publishable_B_6vCFDiRcNpBfdc0mG3Vw_41b7xL5x"
 
 # v2.0.7 — 비밀번호 재설정 메일의 링크가 돌아올 주소.
 #   Supabase 프로젝트의 Redirect URLs 에 이 주소가 등록돼 있어야 메일 링크가 열린다.
-RECOVER_REDIRECT = "https://sa-aim-labs.pages.dev"
+RECOVER_REDIRECT = "https://sa-labs.pages.dev"
 
 
 class SupabaseError(RuntimeError):

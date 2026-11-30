@@ -1468,7 +1468,7 @@ def test_v207_recover() -> None:
     """비밀번호 찾기 — redirect_to · 429/422/네트워크를 실제 안내로."""
     from app import supabase_sync
 
-    check("v2.0.7: 재설정 링크는 홈페이지", supabase_sync.RECOVER_REDIRECT == "https://sa-aim-labs.pages.dev")
+    check("v2.0.7: 재설정 링크는 홈페이지", supabase_sync.RECOVER_REDIRECT == "https://sa-labs.pages.dev")
     msg429 = supabase_sync._http_message(
         429, "For security purposes, you can only request this after 58 seconds.",
         {"error_code": "over_email_send_rate_limit"})
