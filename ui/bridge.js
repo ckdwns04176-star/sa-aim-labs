@@ -3037,7 +3037,7 @@
         return;
       }
       if (e.target.closest && e.target.closest('#partner-open')) {
-        const url = 'https://sa-aim-labs.pages.dev/#partner';
+        const url = 'https://sa-labs.pages.dev/#partner';
         if (AL.real) call('open_external', url);
         toast('홈페이지 문의 페이지를 엽니다', true);
         return;
