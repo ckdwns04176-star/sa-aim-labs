@@ -132,6 +132,41 @@ python tools/ocr_train/eval_onnx.py --data tools/ocr_train/data/synth --split va
 출력: **완전 일치율 · 글자 정확도 · 틀린 예시 20개**.
 `--split train` 은 과적합 확인, `--split all` 은 전체.
 
+### C-3 결과 (실제 스크린샷 76칸 + 합성 400장)
+
+C-2 에서 라벨링한 실기 스크린샷 9장(10인 7장 · 대기실 2장)의 85칸 중
+**닉네임 76칸**(10인 66 + 대기실 이름 10)을 썼다. 클랜 9칸은 닉네임이 아니라 뺐고,
+`★`·`|` 바코드로만 보이는 이름 3칸(`lllll` 처럼 잘못 적히는 칸)도 뺐다.
+
+```bash
+# C-1 가중치에서 이어서: 실제 76칸 ×4 반복 + 합성 400장 혼합
+python tools/ocr_train/finetune_cpu.py \
+    --data tools/ocr_train/data/mix --ppocr .ppocr \
+    --pretrained tools/ocr_train/out/synth/shard6/latest.pdparams \
+    --out tools/ocr_train/out/real --shards 8 --batch 4 --lr 0.0001 --warmup 0 --epochs 2
+
+python tools/ocr_train/export_onnx.py --ppocr .ppocr \
+    --config tools/ocr_train/out/real/shard8/train_config.yml \
+    --weights tools/ocr_train/out/real/shard8/latest.pdparams \
+    --out tools/ocr_train/out/real.onnx
+
+python tools/ocr_train/quantize_onnx.py \
+    --src tools/ocr_train/out/real.onnx --out tools/ocr_train/out/real_int8.onnx
+```
+
+평가는 **학습에 쓰지 않은 실기 스크린샷 3장 30칸**(10인 20 + 대기실 이름 5 + 클랜 5)으로 했다.
+
+| 모델 | 완전 일치 | 글자 정확도 | 이름 | 클랜 |
+|---|---|---|---|---|
+| 내장 int8 (C-1) | 14/30 (46.7%) | 76.32% | 9/25 | 5/5 |
+| C-3 fp32 | 20/30 (66.7%) | 85.33% | 15/25 | 5/5 |
+| C-3 int8 (내장) | 20/30 (66.7%) | 85.33% | 15/25 | 5/5 |
+
+* int8 양자화로 잃는 정확도는 없었다(30칸 예측이 fp32 와 완전히 같음).
+* 합성 평가 200장도 55.5% → 63.5% 로 올라 잊어버림이 없었다.
+* 크기 13.45MB → **8.53MB** (실행 파일 49.5MB 유지).
+* 2코어 CPU · 8조각 × 2에폭 ≈ 25분 · int8 로 실기 30칸 20/30.
+
 ### C-1 한 바퀴 결과 (합성 1,000장 · 평가 200장)
 
 | 모델 | 완전 일치 | 글자 정확도 |
