@@ -269,6 +269,11 @@ class NexonClient:
         self._lock = threading.Lock()
         self._last = 0.0
         self.calls = 0
+        # v2.2.4 — 마지막 경기 목록 조회가 실패해 **옛 캐시**로 대신했는지.
+        #   fresh=True 인데 서버 오류면 예전에는 조용히 디스크 캐시를 돌려줘, 호출부
+        #   (65초 자동 최신화)가 그걸 "최신"으로 보고했다.
+        self.last_list_stale = False
+        self.last_list_stale_error = ""
         cache_root = str(cache_dir or paths.cache_dir())
         os.makedirs(cache_root, exist_ok=True)
         self._cache_api = _DiskCache(os.path.join(cache_root, "nexon_api.json"), 600)
@@ -434,11 +439,15 @@ class NexonClient:
         """
         key = f"match:{ouid}:{match_type}"
         params = {"ouid": ouid, "match_mode": MATCH_MODE, "match_type": match_type}
+        self.last_list_stale = False
         if fresh:
             try:
                 body = self._request("/suddenattack/v1/match", params)
-            except NexonError:
+            except NexonError as exc:
                 body = self._cache_api.get(key) or {}
+                # 서버에서 받지 못했다 — 캐시로 대신했든 비었든 호출부에 알린다
+                self.last_list_stale = True
+                self.last_list_stale_error = str(exc)
             else:
                 self._cache_api.put(key, body, ttl)
                 _mem_put(self._mem_key("/suddenattack/v1/match", params), body)
@@ -450,11 +459,20 @@ class NexonClient:
     def recent_matches(self, ouid: str, limit: int = RECENT_N,
                        fresh: bool = False) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
+        stale = False
+        stale_error = ""
         for mtype in MATCH_TYPES:
             try:
                 rows.extend(self.matches(ouid, mtype, fresh=fresh))
-            except NexonError:
+                if self.last_list_stale:
+                    stale = True
+                    stale_error = stale_error or self.last_list_stale_error
+            except NexonError as exc:
+                stale = bool(fresh)
+                stale_error = stale_error or str(exc)
                 continue
+        self.last_list_stale = stale
+        self.last_list_stale_error = stale_error
         rows.sort(key=match_time, reverse=True)
         return rows[:limit]
 

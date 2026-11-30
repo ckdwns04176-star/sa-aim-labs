@@ -708,7 +708,7 @@ def _refine_team(path: str, rows: Sequence[dict[str, Any]], size: tuple[int, int
         rect = (max(0, x - pad_x), max(0, y - pad_y),
                 min(width - 1, w + pad_x * 2), min(height - 1, h + pad_y * 2))
         pairs.append((row, capture.crop_job(rect, scale=5, variants=capture.VARIANTS,
-                                            label=f"r{row.get('slot')}")))
+                                            label=f"r{row.get('team', '')}{row.get('slot')}")))
     got = capture.ocr_crops_batch(path, [job for _row, job in pairs], timeout=capture.PS_TIMEOUT + 25)
     by_id = {str(item.get("id") or ""): item for item in got}
     out: list[dict[str, Any]] = []
@@ -828,7 +828,10 @@ def _read_lobby(path: str, size: tuple[int, int] | None, *, known: Iterable[str]
     """대기실 행 + 실제로 쓴 엔진 + 비고.  새 엔진 오류·빈 결과면 Windows OCR 로 넘어간다."""
     rects = [pad_rect(rect, size) for rect in lobby_slot_rects(size)]
     note = ""
-    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
+    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE and not ocr_rects.ratio_ok(size):
+        # v2.2.4 — 16:10·울트라와이드·창모드는 고정 좌표가 밀린다 → Windows OCR
+        note = "PaddleOCR 고정 좌표와 맞지 않는 화면 비율 · Windows OCR 사용"
+    elif engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
         try:
             rows = paddle_lobby_rows(path, size, known=known)
             if any(row.get("name") or row.get("clan") for row in rows):
@@ -849,7 +852,9 @@ def _read_match10(path: str, size: tuple[int, int] | None, *, known: Iterable[st
                   engine: Any = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, str]:
     """10인 (상단, 하단) 행 + 엔진 + 비고 — 새 엔진이 비면 Windows OCR 로 되돌린다."""
     note = ""
-    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
+    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE and not ocr_rects.ratio_ok(size):
+        note = "PaddleOCR 고정 좌표와 맞지 않는 화면 비율 · Windows OCR 사용"
+    elif engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
         try:
             top, bottom = paddle_match10_rows(path, size, known=known)
             if any(row.get("name") for row in top + bottom):
@@ -941,17 +946,24 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
     size = capture.image_size(target)
     head = capture.ocr_image(target, scale=1, min_lines=0, timeout=capture.PS_TIMEOUT)
     lines = list(head.get("lines") or [])
+    head_hint = ""
     if not lines and not head.get("ok"):
         # v2.1.4 — PC방 보안 정책(PowerShell 차단)·한국어 언어팩 없음은
         #   "대기실·10인 화면을 알아보지 못했습니다" 대신 원인과 해결책을 알려 준다.
         hint = capture.failure_hint(str(head.get("message") or ""))
         if hint:
             log.warning("f8 analyze 환경 문제 · %s", head.get("message"))
-            return {"ok": False, "screen": None, "label": "", "path": target,
-                    "size": list(size) if size else None, "ocr_lines": 0,
-                    "names": [], "rows": [], "message": hint, "engine": use_engine,
-                    "reason": str(head.get("message") or "")[:200],
-                    "elapsed": round(time.monotonic() - started, 2)}
+            if use_engine != paddle_ocr.ENGINE_PADDLE:
+                return {"ok": False, "screen": None, "label": "", "path": target,
+                        "size": list(size) if size else None, "ocr_lines": 0,
+                        "names": [], "rows": [], "message": hint, "engine": use_engine,
+                        "reason": str(head.get("message") or "")[:200],
+                        "elapsed": round(time.monotonic() - started, 2)}
+            # v2.2.4 — Windows OCR 이 막힌 PC(PC방·언어팩 없음)에서도 PaddleOCR 모델이
+            #   준비돼 있으면 화면 분류·이름 읽기를 **Paddle 경로로 계속**한다.
+            #   예전에는 바로 실패를 돌려줘 모델이 멀쩡한데도 F8 분석 전체가 막혔다.
+            #   (한국어 문구는 아래 실패 메시지에 그대로 실어 보낸다)
+            head_hint = hint
     screen = classify(lines)
     by = "ocr" if screen else ""
     if screen is None:
@@ -971,7 +983,9 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
         "classify_by": by, "message": "", "elapsed": 0.0,
     }
     if screen is None:
-        out["message"] = "대기실·10인 화면을 알아보지 못했습니다"
+        out["message"] = head_hint or "대기실·10인 화면을 알아보지 못했습니다"
+        if head_hint:
+            out["reason"] = "Windows OCR 실패 · PaddleOCR 로도 화면을 알아보지 못했습니다"
         out["elapsed"] = round(time.monotonic() - started, 2)
         return out
 
@@ -1180,8 +1194,16 @@ class ScreenshotWatcher:
             items = [p for p in folder.iterdir() if p.is_file() and is_image(p)]
         except OSError:
             return []
-        items.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
-        return items[:MAX_FILES]
+        # v2.2.4 — 목록을 만든 뒤 서든·백신이 오래된 스샷을 지우면 p.stat() 이
+        #   OSError 를 올려 스캔 1회가 통째로 실패했다. 지워진 파일은 목록에서 뺀다.
+        stamped: list[tuple[float, Path]] = []
+        for path in items:
+            try:
+                stamped.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        stamped.sort(key=lambda pair: pair[0], reverse=True)
+        return [path for _mtime, path in stamped[:MAX_FILES]]
 
     def _scan_once(self, force: bool = False) -> dict[str, Any]:
         # v2.1.3 2-4 — 감시 루프와 rescan 이 동시에 훑으면 같은 파일을 두 번 분석한다.

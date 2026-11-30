@@ -239,6 +239,17 @@ class Store:
                     except OSError:
                         pass
                     data = {}
+            if not isinstance(data, dict):
+                # v2.2.4 — `[]`·`"x"`·`42` 처럼 JSON 은 맞지만 객체가 아닌 파일.
+                #   예전에는 _deep_merge(DEFAULTS, data) 가 AttributeError 로 터져
+                #   앱 시작 자체가 실패했다.  손상 파일로 보관하고 기본값으로 시작한다.
+                self.load_error = ("data.json 형식이 올바르지 않습니다 "
+                                   f"({type(data).__name__}) · 기본 설정으로 시작합니다")
+                try:
+                    shutil.copy2(self.path, self.path.with_suffix(".corrupt.json"))
+                except OSError:
+                    pass
+                data = {}
             self._migrate_scan_cache(data)
             self.data = _deep_merge(DEFAULTS, data)
             # v1 백업/데이터에 남아 있던 에임 연습 구역은 더 이상 쓰지 않는다.

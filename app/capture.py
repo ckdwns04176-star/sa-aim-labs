@@ -426,7 +426,16 @@ def _run(script: str, timeout: float = PS_TIMEOUT) -> dict[str, Any]:
     if not raw:
         err = (proc.stderr or b"").decode("utf-8", "replace").strip()
         return {"ok": False, "message": err[-300:] or "OCR 응답이 비어 있습니다", "lines": []}
-    line = raw.splitlines()[-1].strip()
+    # v2.2.4 — PowerShell 5.1 이 경고를 stdout 에 남기면 JSON 이 마지막 줄이 아니게 된다.
+    #   뒤에서부터 `{` 로 시작하는 줄을 찾아 파싱한다.
+    rows = [row.strip() for row in raw.splitlines() if row.strip()]
+    line = ""
+    for candidate in reversed(rows):
+        if candidate.startswith("{"):
+            line = candidate
+            break
+    if not line:
+        line = rows[-1] if rows else ""
     try:
         data = json.loads(line)
     except ValueError:

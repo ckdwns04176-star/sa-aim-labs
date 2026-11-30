@@ -181,6 +181,9 @@ MB_MIN_MAP_GAMES = 3
 # 10명을 넘길 때는 14초까지 기다린다.
 F8_SCOUT_BUDGET = 12.0
 F8_SCOUT_BUDGET_MANY = 14.0
+# v2.2.4 — _f8_verify 가 "없는 닉네임"을 기억하는 시간(초). 오인식 후보가 매
+# 스크린샷마다 프록시 호출을 다시 내보내지 않게 한다.
+F8_MISSING_TTL = 30 * 60
 # 선택 재조회(체크한 칸만) 예산 — 최대 10칸이지만 보통 1~3칸이다.
 MB_REQUERY_BUDGET = 10.0
 _MB_MAP_SUFFIX = re.compile(
@@ -398,6 +401,8 @@ class Api:
         self._f8: f8watch.ScreenshotWatcher | None = None
         self._f8_board: dict[str, Any] | None = None
         self._f8_lock = __import__("threading").Lock()
+        # v2.2.4 — 없는 닉네임(오인식 후보) 30분 기억 — 매 스크린샷 재조회 방지
+        self._f8_missing_cache: dict[str, float] = {}
         self._cache_cleanup: dict[str, Any] | None = None
         # v1.0.1 — 내 전적 65초 자동 최신화 상태
         self._match_refresh: dict[str, Any] = {"checked": False, "at": None, "newest": None,
@@ -1337,7 +1342,9 @@ class Api:
                 "stats": state.get("stats")}
 
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        allowed = {"nickname", "auto_sync", "hotkey_enabled", "goals", "cloud_email",
+        # v2.2.4 — 예전에는 `api_key` 가 allowed 에 없어서 아래 elif 분기가 절대 실행되지
+        #   않는 죽은 코드였다(브리지가 보내는 개인 키 저장도 늘 버려졌다).
+        allowed = {"nickname", "api_key", "auto_sync", "hotkey_enabled", "goals", "cloud_email",
                    "onboarded", "auto_cloud",
                    "theme", "ui_scale", "ui_scale_auto",
                    "f8_watch_enabled", "f8_watch_dir", "ocr_engine",
@@ -1534,6 +1541,12 @@ class Api:
             self.store.save()
             member = self._member_from_barracks(barracks)
             self._upsert_member(member)
+            # v2.2.4 — 설정 문구("전적을 불러올 때마다 클라우드에 백업")와 실제 동작을 맞춘다.
+            #   예전에는 디바운스 함수만 있고 아무도 부르지 않아 시작·30분·종료 때만 올라았다.
+            try:
+                self._queue_cloud_backup("barracks")
+            except Exception:  # noqa: BLE001 - 백업 예약이 최신화를 막지 않는다
+                log.debug("cloud backup after barracks failed", exc_info=True)
             # v1.5.0 — 병영수첩 실제 주소(user_nexon_sn·클랜 ID·프로필 사진)도 함께 연결.
             # 사이트가 막혀 있으면 조용히 넘어간다 (최신화 자체는 성공).
             try:
@@ -2421,6 +2434,33 @@ class Api:
                                         keep=self.store.cloud_keep_login())
             client.upsert_profile(token, user_id, payload)
 
+    def _cloud_get_profile(self, url: str, key: str, token: str, user_id: str,
+                           cloud: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """내 클라우드 행 읽기 — 액세스 토큰(1시간)이 만료됐으면 한 번 갱신해 재시도한다.
+
+        v2.2.4 — 예전에는 ``_cloud_push_payload`` 만 401 재시도를 갖고 있어서, 앱을
+        한 시간 넘게 켜 두었다 다시 켜면 첫 동기화·자동 백업·수동 내려받기가 세션
+        내내 401 로 죽었다(화면은 로그인됨으로 보인다).  401/403 이면 refresh token
+        으로 새 세션을 받아 **같은 요청을 한 번 더** 보낸다.
+        """
+        client = supabase_sync.SupabaseClient(url, key)
+        try:
+            return client.get_profile(token, user_id)
+        except supabase_sync.SupabaseError as exc:
+            if int(getattr(exc, "status", 0) or 0) not in (401, 403):
+                raise
+            refreshed = supabase_sync.SupabaseClient(url, key).refresh(
+                self.store.cloud_tokens().get("refresh_token") or "")
+            new_token = refreshed.get("access_token")
+            if not new_token:
+                self.store.set_cloud_tokens(None, None, keep=self.store.cloud_keep_login())
+                raise ValueError("클라우드 로그인이 만료되었습니다 · 다시 로그인해 주세요") from exc
+            self.store.set_cloud_tokens(new_token, refreshed.get("refresh_token"),
+                                        keep=self.store.cloud_keep_login())
+            if cloud is not None and refreshed.get("user_id"):
+                cloud["user_id"] = refreshed.get("user_id")
+            return supabase_sync.SupabaseClient(url, key).get_profile(new_token, user_id)
+
     def _cloud_guard(self, url: str, key: str, token: str, user_id: str,
                      payload: dict[str, Any]) -> dict[str, Any] | None:
         """명백히 작은 payload 로 클라우드를 덮어쓰지 않는다.
@@ -2432,7 +2472,7 @@ class Api:
             if cloudmerge.record_items(payload) > 0:
                 return None          # 올릴 기록이 있으면 굳이 한 번 더 읽지 않는다
             try:
-                row = supabase_sync.SupabaseClient(url, key).get_profile(token, user_id)
+                row = self._cloud_get_profile(url, key, token, user_id)
             except Exception:  # noqa: BLE001 - 확인 실패는 기존 동작대로 진행
                 return None
             remote = (row or {}).get("payload") or {}
@@ -2482,7 +2522,7 @@ class Api:
                 token, user_id = self._cloud_token(cloud, url, key)
                 if not token or not user_id:
                     raise ValueError("클라우드 로그인이 필요합니다")
-                row = supabase_sync.SupabaseClient(url, key).get_profile(token, user_id)
+                row = self._cloud_get_profile(url, key, token, user_id, cloud)
                 remote = (row or {}).get("payload") or {}
                 self._cloud_remote_payload = remote
                 local = self._cloud_payload()
@@ -2526,27 +2566,33 @@ class Api:
             return self._cloud_push_now("push")
 
     def cloud_pull(self) -> dict[str, Any]:
-        """내려받기(수동) — 클라우드 기록으로 덮어쓴다. 이전 상태는 백업 파일로 보관."""
-        try:
-            url, key = self._cloud_credentials()
-            cloud = self.store.cloud()
-            token, user_id = self._cloud_token(cloud, url, key)
-            if not token or not user_id:
-                raise ValueError("클라우드 로그인이 필요합니다")
-            row = supabase_sync.SupabaseClient(url, key).get_profile(token, user_id)
-            if not row:
-                raise ValueError("클라우드에 저장된 기록이 없습니다 · 먼저 올리기를 실행해 주세요")
-            payload = row.get("payload") or {}
-            backup = self.store.export_backup()
-            self._apply_cloud_payload(payload)
-            self._cloud_remote_payload = payload
-            self._cloud_synced().set()
-            cloud["last_sync"] = now_iso()
-            self.store.save()
-            return {"ok": True, "message": f"☁️ 클라우드 기록을 내려받았습니다 · 이전 상태는 {backup.name} 에 보관",
-                    "state": self._build_state()}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+        """내려받기(수동) — 클라우드 기록으로 덮어쓴다. 이전 상태는 백업 파일로 보관.
+
+        v2.2.4 — 첫 동기화·올리기와 **같은클라우드 락** 안에서 돈다.  예전에는 락이
+        없어 30분 자동 백업이 도는 사이에 누르면, 내려받은 직후 올리기 스레드가
+        이전 payload 를 올려 클라우드가 옛 상태로 되돌아갈 수 있었다.
+        """
+        with self._cloud_lock():
+            try:
+                url, key = self._cloud_credentials()
+                cloud = self.store.cloud()
+                token, user_id = self._cloud_token(cloud, url, key)
+                if not token or not user_id:
+                    raise ValueError("클라우드 로그인이 필요합니다")
+                row = self._cloud_get_profile(url, key, token, user_id, cloud)
+                if not row:
+                    raise ValueError("클라우드에 저장된 기록이 없습니다 · 먼저 올리기를 실행해 주세요")
+                payload = row.get("payload") or {}
+                backup = self.store.export_backup()
+                self._apply_cloud_payload(payload)
+                self._cloud_remote_payload = payload
+                self._cloud_synced().set()
+                cloud["last_sync"] = now_iso()
+                self.store.save()
+                return {"ok": True, "message": f"☁️ 클라우드 기록을 내려받았습니다 · 이전 상태는 {backup.name} 에 보관",
+                        "state": self._build_state()}
+            except Exception as exc:  # noqa: BLE001
+                return self._err(exc)
     def _cloud_credentials(self) -> tuple[str, str]:
         cfg = supabase_sync.load_config()
         s = self.store.settings.get("supabase") or {}
@@ -2645,7 +2691,14 @@ class Api:
     # 업데이트 · 전원/게임 모드 · 트레이
     def check_update(self, force: bool = True) -> dict[str, Any]:
         try:
-            return updates.check(paths.APP_VERSION, force=bool(force))
+            result = updates.check(paths.APP_VERSION, force=bool(force))
+            # v2.2.4 — 지난번 자동 교체가 실패했으면 그 사실을 알린다(한 번만).
+            failed = updates.read_install_failure()
+            if failed:
+                result = {**result, "install_failed": failed,
+                          "message": (result.get("message") or "") +
+                                     f" · 지난 업데이트를 적용하지 못했습니다({failed}) · 다시 시도해 주세요"}
+            return result
         except Exception as exc:  # noqa: BLE001 - 확인 실패는 조용히
             return {"ok": False, "newer": False, "current": paths.APP_VERSION, "message": str(exc)}
 
@@ -3157,6 +3210,28 @@ class Api:
             return self._err(exc)
 
     # ------------------------------------------------------------ 트레이 · 단축키
+    def attach_tray(self, tray_icon: Any = None) -> dict[str, Any]:
+        """main.py 가 만든 트레이 아이콘을 API 에 연결한다 (v2.2.4).
+
+        예전에는 모듈 함수 ``attach_tray()`` 만 있고 ``Api`` 메서드가 없어, main.py 의
+        ``getattr(api, "attach_tray", None)`` 이 늘 None 이었다.  그래서 트레이
+        아이콘이 붙지 않은 채로 남아 설정의 '단축키' 스위치(``_apply_hotkey``)와
+        ``_tray_state`` 가 실제 아이콘을 몰랐다(저장만 되고 RegisterHotKey 는 호출되지 않음).
+        """
+        global _TRAY_REF
+        _TRAY_REF = tray_icon
+        try:
+            if tray_icon is not None:
+                tray_icon.set_hotkey(bool(self.store.settings.get("hotkey_enabled", True)))
+        except Exception:  # noqa: BLE001 - 단축키 동기화 실패가 시작을 막지 않는다
+            log.debug("tray hotkey sync failed", exc_info=True)
+        try:
+            return self._tray_state()
+        except Exception:  # noqa: BLE001
+            return {"supported": tray.available(), "icon": bool(tray_icon)}
+
+    attach_tray._serializable = False  # type: ignore[attr-defined]
+
     def _tray_state(self) -> dict[str, Any]:
         set_ = self.store.settings
         icon = tray_ref()
@@ -3295,10 +3370,14 @@ class Api:
             return {"ok": False, "message": nexon.friendly_error(str(exc))}
         newest = str((rows[0] or {}).get("match_id") or "") if rows else ""
         seen = self._match_refresh.get("newest") or self._newest_stored_match(nick)
+        stale = bool(getattr(client, "last_list_stale", False))
         self._match_refresh.update({"at": now_iso(), "newest": newest or seen, "checked": True,
-                                    "error": None})
+                                    "error": None, "stale": stale})
         if not newest or (newest == seen and not force):
-            return {"ok": True, "changed": False, "newest": newest}
+            out = {"ok": True, "changed": False, "newest": newest, "stale": stale}
+            if stale:
+                out["message"] = ("목록을 새로 받지 못했습니다 · 저장된 기록으로 확인했습니다")
+            return out
         try:
             barracks = nexon.build_barracks(self._client(force=True), nick, progress=None)
             self.store.barracks_cache()[barracks["nickname"]] = barracks
@@ -3309,11 +3388,18 @@ class Api:
                 log.debug("play days merge failed after refresh", exc_info=True)
             self.store.save()
             self._upsert_member(self._member_from_barracks(barracks))
+            try:
+                self._queue_cloud_backup("matches")
+            except Exception:  # noqa: BLE001 - 백업 예약이 최신화를 막지 않는다
+                log.debug("cloud backup after matches failed", exc_info=True)
             self._match_refresh["newest"] = newest
             self._match_refresh["updated"] = now_iso()
             self._push_state()
-            return {"ok": True, "changed": True, "newest": newest,
-                    "message": f"{barracks['nickname']} 전적 최신화 · {barracks['stats'].get('games')}판"}
+            message = f"{barracks['nickname']} 전적 최신화 · {barracks['stats'].get('games')}판"
+            if stale:
+                message += " · 목록을 새로 받지 못해 저장된 기록 기준"
+            return {"ok": True, "changed": True, "newest": newest, "stale": stale,
+                    "message": message}
         except Exception as exc:  # noqa: BLE001
             self._match_refresh["error"] = str(exc)
             return {"ok": False, "message": nexon.friendly_error(str(exc))}
@@ -3497,6 +3583,12 @@ class Api:
             used: list[dict[str, Any]] = []
             for name in wanted[:(MB_SLOTS if mode == "lobby" else MB_SLOTS * 2)]:
                 barracks = cache.get(name)
+                if not barracks:
+                    # v2.2.4 — OCR·입력 표기가 저장된 키와 대소문자가 달라도 찾는다
+                    low = str(name).lower()
+                    barracks = next((b for b in cache.values()
+                                     if isinstance(b, dict)
+                                     and str(b.get("nickname") or "").lower() == low), None)
                 if barracks:
                     used.append(barracks)
                     players.append(_mb_player_from_barracks(name, barracks, me))
@@ -3730,8 +3822,18 @@ class Api:
         `디드` vs `메드` 같은 한 글자 오인식을 API 로 가린다.  후보는 슬롯당 3개씩
         최대 24건이고 병렬로 2.5초 안에 끝낸다.  실패·한도 초과는 조용히 무시하고
         OCR 투표 결과를 그대로 쓴다(분석을 막지 않는다).
+
+        v2.2.4 — `nexon.resolve_ouid` 는 **성공만** 캐시하므로, 존재하지 않는 오인식
+        후보는 매 스크린샷마다 프록시 호출을 다시 냈다.  없는 이름은 30분 기억해 건넌다.
         """
         wanted = [str(name).strip() for name in (names or []) if str(name or "").strip()][:24]
+        if len(wanted) <= 1:
+            return set()
+        now = time.time()
+        missing_cache = self._f8_missing_cache
+        for key in [k for k, until in missing_cache.items() if until <= now]:
+            missing_cache.pop(key, None)
+        wanted = [name for name in wanted if name.lower() not in missing_cache]
         if len(wanted) <= 1:
             return set()
         try:
@@ -3743,7 +3845,10 @@ class Api:
             try:
                 client.resolve_ouid(name)
                 return name
-            except Exception:  # noqa: BLE001 - 없는 닉네임·오류는 '미확인'
+            except Exception as exc:  # noqa: BLE001 - 없는 닉네임·오류는 '미확인'
+                # '없는 닉네임'만 기억한다 — 한도·네트워크 오류로 멀쩡한 이름을 막지 않는다
+                if "찾지 못했습니다" in str(exc):
+                    missing_cache[name.lower()] = time.time() + F8_MISSING_TTL
                 return ""
 
         found: set[str] = set()
@@ -3859,6 +3964,11 @@ class Api:
                     row = _mb_player_from_barracks(name, None, me)
                     row["error"] = nexon.friendly_error(str(exc))
                     cards[name] = row
+        # v2.2.4 — live=False(저장된 캐시만)일 때도 빠진 이름을 빈 카드로 채운다.
+        #   예전에는 cards[name] 에서 KeyError 로 실패했다(브리지에 공개된 메서드).
+        for name in flat:
+            if name not in cards:
+                cards[name] = _mb_player_from_barracks(name, None, me)
         ours = [cards[name] for name in wanted["ours"]]
         theirs = [cards[name] for name in wanted["theirs"]]
         players = ours + theirs

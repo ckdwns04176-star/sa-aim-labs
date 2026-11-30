@@ -1029,8 +1029,19 @@
       ${(res.pairs || []).length ? `<div class="duo-pairs">${res.pairs.map((p) => `<div class="row"><span>${esc(p.date || '')}</span><span class="map">${esc(p.map || '')}</span><b class="${p.result === '승' ? 'up' : 'down'}">${esc(p.result || '')}</b><span>${p.a.k}/${p.a.d} · ${p.b.k}/${p.b.d}</span></div>`).join('')}</div>` : ''}`;
   }
 
-  async function runDuoBetween() {
-    const left = $('#cmp-left'), right = $('#cmp-right');
+  /* v2.2.4 — 입력칸·버튼이 전술 카드와 모달에 한 벌씩 있는데 id 가 같아서,
+     $('#cmp-left') 가 문서 순서상 앞의(카드) 칸을 잡았다.  모달 버튼에는 리스너도
+     붙지 않아 모달에서 이름을 넣고 눌러도 아무 일이 없었다.  모달은 cmp2-* 로
+     분리하고, 부른 쪽(scope)의 칸을 읽는다. */
+  function duoPair(scope) {
+    const root = (scope && scope.querySelector) ? scope : document;
+    const left = root.querySelector('#cmp2-left') || root.querySelector('#cmp-left');
+    const right = root.querySelector('#cmp2-right') || root.querySelector('#cmp-right');
+    return [left, right];
+  }
+
+  async function runDuoBetween(scope) {
+    const [left, right] = duoPair(scope);
     const a = left ? String(left.value || '').trim() : '';
     const b = right ? String(right.value || '').trim() : '';
     if (!a || !b) { toast('두 사람의 닉네임을 모두 입력해 주세요', false); return; }
@@ -1040,13 +1051,26 @@
     busy(false);
     renderDuoBetween(res);
   }
+
+  /* 카드의 [시너지 확인] — 값을 모달로 옮기고 모달에서 결과를 보여 준다 */
+  function duoFromCard() {
+    const mask = $('#compare-mask');
+    const left = $('#cmp-left'), right = $('#cmp-right');
+    const mLeft = $('#cmp2-left'), mRight = $('#cmp2-right');
+    const a = left ? String(left.value || '').trim() : '';
+    const b = right ? String(right.value || '').trim() : '';
+    if (mLeft && a) mLeft.value = a;
+    if (mRight && b) mRight.value = b;
+    if (mask) mask.classList.add('show');
+    runDuoBetween(mask);
+  }
   AL.openDuoBetween = function (a, b) {
     const mask = $('#compare-mask');
     if (mask) mask.classList.add('show');
-    const left = $('#cmp-left'), right = $('#cmp-right');
+    const left = $('#cmp2-left'), right = $('#cmp2-right');
     if (left && a) left.value = a;
     if (right && b) right.value = b;
-    if (a && b) runDuoBetween();
+    if (a && b) runDuoBetween(mask);
   };
   AL.renderDuoBetween = renderDuoBetween;
 
@@ -1208,7 +1232,7 @@
       <thead><tr><th class="l" style="width:74px">일시</th><th class="l">맵</th><th>구분</th><th>결과</th><th>K</th><th>D</th><th>K/D</th><th>딜량</th></tr></thead>
       <tbody>${rows.map((m) => `
         <tr>
-          <td class="l">${m.date.slice(5)} ${m.time}</td>
+          <td class="l">${m.date ? String(m.date).slice(5) : '—'} ${m.time || ''}</td>
           <td class="l map"><span class="map-cell">${(function(){const src=(window.mapImg?window.mapImg(m.map):'');
             return src?`<span class="mthumb"><img src="${src}" alt=""></span>`:`<span class="mthumb"><svg viewBox="0 0 24 24"><use href="#i-map"/></svg></span>`;})()}${esc(m.map)}</span></td>
           <td>${esc(m.type)}</td>
@@ -1415,6 +1439,11 @@
       const last = f8.last || null;
       const lastAt = last && last.at ? String(last.at).replace('T', ' ').slice(5, 16) : '';
       const folder = f8.folder || '';
+      /* v2.2.4 — 입력칸에는 **저장된 설정값**(빈 값 허용)을 넣는다. 예전에는 해석된
+         절대경로(f8.folder)를 넣어, '저장'만 눌러도 f8_watch_dir 가
+         C:\Users\…\ScreenShot 로 굳었다(내 문서 위치가 바뀌어도 따라가지 않음).
+         지금 읽는 폴더는 안내 문구로 보여 준다. */
+      const folderSet = String(set.f8_watch_dir || '');
       const enabled = f8.running !== false;
       const supported = f8.supported !== false;
       f8pane.innerHTML = [
@@ -1423,8 +1452,9 @@
           '인게임 <b>F8</b> 캡처 파일이 새로 생기면 대기실 5인 · 10인 매치 보드를 자동으로 띄웁니다 (게임 창은 건드리지 않음)',
           setSwitch('f8_watch_enabled', enabled)),
         setItem('감시 폴더',
-          '비워 두면 <b>내 문서\\SuddenAttack\\ScreenShot</b> 을 씁니다',
-          `${setInp('set-f8-dir', folder, { placeholder: '내 문서\\SuddenAttack\\ScreenShot' })}
+          '비워 두면 <b>내 문서\\SuddenAttack\\ScreenShot</b> 을 씁니다'
+          + (folder ? `<br>지금 읽는 폴더 · <b>${esc(folder)}</b>` : ''),
+          `${setInp('set-f8-dir', folderSet, { placeholder: folder || '내 문서\\SuddenAttack\\ScreenShot' })}
            <button class="btn btn-ghost" data-act="f8-save">저장</button>
            <button class="btn btn-ghost" data-act="f8-folder">열기</button>
            <button class="btn btn-ghost" data-act="f8-default">기본</button>`),
@@ -1523,7 +1553,10 @@
     const themeBtn = document.querySelector('#set-theme button.on');
     if (themeBtn) patch.theme = themeBtn.dataset.themeKey;
     /* v2.0.7 — 화면 배율은 100% 고정 (설정 UI 숨김) */
-    const f8dir = read('set-f8-dir'); if (f8dir !== undefined) patch.f8_watch_dir = f8dir;
+    /* v2.2.4 — 감시 폴더는 입력칸이 있을 때만 보낸다. read() 는 칸이 없으면 '' 를
+       돌려주므로, 다른 패널에서 '저장'할 때 저장된 절대경로를 지워 버렸다. */
+    const f8dirEl = $('#set-f8-dir');
+    if (f8dirEl) patch.f8_watch_dir = String(f8dirEl.value || '').trim();
     const goals = {};
     ['win', 'kd', 'dmg', 'rp'].forEach((k) => {
       const v = num('set-goal-' + k);
@@ -2731,8 +2764,11 @@
     const ob = (st && st.onboarding) || {};
     if (!ob.needed) return;
     onbShown = true;
-    onbPick.weapon = ob.weapon || (weapon || 'sniper');
-    onbPick.game = ob.game || (game || 'kovak');
+    /* v2.2.4 — 예전 전역 `weapon`·`game` 은 에임 연습 제거(v2.0.0) 때 함께 사라져
+       여기서 ReferenceError 가 나고, safeRender 가 이를 삼켜 온보딩이 안 떴다.
+       (그 상태에서는 로그인·닉네임 안내도 서로를 건너뛰어 신규 사용자가 아무 안내도 못 봤다) */
+    onbPick.weapon = ob.weapon || 'sniper';
+    onbPick.game = ob.game || 'kovak';
     onbStep = 0;
     const nick = $('#onb-nick');
     if (nick) nick.value = (st.nexon || {}).nickname || '';
@@ -3168,10 +3204,16 @@
       if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAuth(); } });
     });
     const cmpRun = $('#cmp-run');
-    if (cmpRun) cmpRun.addEventListener('click', runDuoBetween);
+    if (cmpRun) cmpRun.addEventListener('click', duoFromCard);
+    const cmp2Run = $('#cmp2-run');
+    if (cmp2Run) cmp2Run.addEventListener('click', () => runDuoBetween($('#compare-mask')));
     ['#cmp-left', '#cmp-right'].forEach((sel) => {
       const el = $(sel);
-      if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runDuoBetween(); } });
+      if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); duoFromCard(); } });
+    });
+    ['#cmp2-left', '#cmp2-right'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runDuoBetween($('#compare-mask')); } });
     });
 
     /* ---------- v2.0.1 · 왼쪽 레일 · 설정 · 닫기 팝업 (누락된 리스너 복구) ---------- */
@@ -4311,14 +4353,23 @@
     return toast('미리보기 화면입니다 · .exe 로 실행하면 전적을 불러옵니다', false);
   }
 
-  document.addEventListener('DOMContentLoaded', () => {
+  /* v2.2.4 — DOMContentLoaded 와 readyState 검사가 둘 다 bind() 를 부르면(defer·캐시
+     실행으로 readyState 가 interactive) 토스트·클릭 리스너가 두 번 붙는다. 한 번만. */
+  let bindDone = false;
+  function bindOnce() {
+    if (bindDone) return;
+    bindDone = true;
     bind();
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    bindOnce();
     if (bridgeUp()) boot();
     else watchBridge();
   });
   window.addEventListener('pywebviewready', () => boot());
   if (document.readyState !== 'loading') {
-    bind();
+    bindOnce();
     if (bridgeUp()) boot();
     else watchBridge();
   }

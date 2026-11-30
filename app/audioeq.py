@@ -325,6 +325,7 @@ def restore_loudness(reg: Any = None, path: str | os.PathLike[str] | None = None
     except (OSError, ValueError) as exc:
         return {"ok": False, "message": f"백업 파일을 읽지 못했습니다 · {exc}"}
     restored = 0
+    errors: list[str] = []
     for device in payload.get("devices") or []:
         base = f"{RENDER_KEY}\\{device.get('guid')}\\FxProperties"
         original = decode_fx(device.get("fx"))
@@ -335,20 +336,25 @@ def restore_loudness(reg: Any = None, path: str | os.PathLike[str] | None = None
             if name.startswith(FX_PREFIX):
                 try:
                     reg.delete(HKLM, base, name)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    errors.append(f"{name} · {exc}")
         for name, value in original.items():
             try:
                 reg.set(HKLM, base, name, value, kind_for(value))
                 restored += 1
-            except OSError:
-                pass
-    try:
-        target.unlink()
-    except OSError:
-        pass
-    return {"ok": True, "restored": restored, "state": loudness_state(reg),
-            "message": "↩ 음량 이퀄라이제이션 값을 원래대로 되돌렸습니다"}
+            except OSError as exc:
+                errors.append(f"{name} · {exc}")
+    if not errors:
+        # v2.2.4 — 일부를 되돌리지 못했는데 복구 지점을 지우면 다시 시도할 수없다
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    return {"ok": not errors, "restored": restored, "errors": errors,
+            "backup": str(target) if errors else None,
+            "state": loudness_state(reg),
+            "message": ("↩ 음량 이퀄라이제이션 값을 원래대로 되돌렸습니다" if not errors
+                        else f"일부 값을 되돌리지 못했습니다 · {len(errors)}건 · 복구 지점을 남겨 두었습니다")}
 
 
 # ---------------------------------------------------------------- 종합 상태·적용

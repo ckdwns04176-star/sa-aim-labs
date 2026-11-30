@@ -32,6 +32,8 @@ RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
 #   같은 릴리스의 다른 .exe 자산을 그대로 받아 자기 파일 자리에 덮어쓰므로 그대로 동작한다.
 EXE_NAME = "SA_Labs.exe"
 LEGACY_EXE_NAMES = ("SA_Aim_Labs.exe",)
+# v2.2.4 — 교체 배치가 실패를 남기는 파일 이름 (exe 옆에 생겼다가 다음 실행 때 지워진다)
+FAILURE_MARKER = "SA_Labs_update_failed.txt"
 
 log = logging.getLogger("updates")
 
@@ -377,6 +379,32 @@ def paths_version() -> str:
     return paths.APP_VERSION
 
 
+def failure_marker_path(exe_path: str | os.PathLike[str] | None = None) -> str:
+    """교체 실패 사유를 남기는 파일 — exe 옆(같은 폴더)."""
+    base = os.path.dirname(os.path.abspath(str(exe_path or sys.executable)))
+    return os.path.join(base, FAILURE_MARKER)
+
+
+def read_install_failure(exe_path: str | os.PathLike[str] | None = None) -> str | None:
+    """지난번 교체가 실패했는지 — 읽고 지운다(한 번만 알린다).
+
+    ``prepare_install``·``run_install`` 은 앱이 종료된 뒤 배치에서 돌기 때문에
+    실패를 직접 돌려줄 수 없다.  배치가 남긴 표시를 다음 실행 때 읽어 사용자에게
+    "업데이트가 적용되지 않았습니다"를 보여 줄 수 있게 한다.
+    """
+    path = failure_marker_path(exe_path)
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            reason = fh.read().strip()
+    except OSError:
+        return None
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return reason or "unknown"
+
+
 def swap_script(exe_path: str, new_exe: str, *, pid: int | None = None) -> str:
     """앱을 닫은 뒤 새 .exe 로 교체하고 다시 실행하는 배치 내용.
 
@@ -391,6 +419,7 @@ def swap_script(exe_path: str, new_exe: str, *, pid: int | None = None) -> str:
             exe_path = beside
             exe = EXE_NAME
     pid = int(pid or os.getpid())
+    marker = failure_marker_path(exe_path)
     lines = [
         "@echo off",
         "chcp 65001 >nul",
@@ -403,8 +432,23 @@ def swap_script(exe_path: str, new_exe: str, *, pid: int | None = None) -> str:
         "  goto wait",
         ")",
         f'copy /y \"{exe_path}\" \"{exe_path}.bak\" >nul',
+        # v2.2.4 — 백업/교체가 실패했는데도 그대로 진행하면 구버전이 계속 돌아가고
+        #   사용자는 "교체 후 재시작" 안내만 보게 된다.  errorlevel 을 보고
+        #   실패면 .bak 으로 되돌린 뒤 이전 버전을 실행하고 사유를 남긴다.
+        "if errorlevel 1 (",
+        f'  echo backup-failed>\"{marker}\"',
+        f'  start \"\" \"{exe_path}\"',
+        "  goto done",
+        ")",
         f'move /y \"{new_exe}\" \"{exe_path}\" >nul',
+        "if errorlevel 1 (",
+        f'  copy /y \"{exe_path}.bak\" \"{exe_path}\" >nul',
+        f'  echo move-failed>\"{marker}\"',
+        f'  start \"\" \"{exe_path}\"',
+        "  goto done",
+        ")",
         f'start \"\" \"{exe_path}\"',
+        ":done",
         'del \"%~f0\" >nul 2>&1',
     ]
     return "\r\n".join(lines) + "\r\n"

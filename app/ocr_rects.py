@@ -86,6 +86,27 @@ def detect_layout(size: Sequence[int] | None) -> str:
     return LAYOUT_4_3 if abs(ratio - 4 / 3) <= abs(ratio - 16 / 9) else LAYOUT_16_9
 
 
+# 고정 좌표를 믿을 수 있는 비율 허용 폭 (±3%)
+RATIO_TOLERANCE = 0.03
+LAYOUT_RATIOS = ((LAYOUT_4_3, 4 / 3), (LAYOUT_16_9, 16 / 9))
+
+
+def ratio_ok(size: Sequence[int] | None) -> bool:
+    """화면 비율이 4:3·16:9 중 하나에서 ±3% 안에 있는지 (v2.2.4).
+
+    고정 좌표(PaddleOCR 경로)는 기준 화면의 칸 좌표를 가로·세로로 **따로** 늘린다.
+    16:10 노트북(1920x1200)·울트라와이드(3440x1440)·창모드처럼 어중간한 비율에서는
+    sx 와 sy 가 달라져 칸이 좌우로 밀린다.  그런 화면은 고정 좌표를 쓰지 않고
+    비율 밴드로 자르는 Windows OCR 경로로 보낸다.
+    """
+    width, height = _size(size)
+    ratio = width / float(height)
+    for _layout, base in LAYOUT_RATIOS:
+        if abs(ratio - base) / base <= RATIO_TOLERANCE:
+            return True
+    return False
+
+
 def scaled(rect: Sequence[int], size: Sequence[int] | None, ref: Sequence[int]) -> Rect:
     """기준 해상도 좌표를 현재 해상도로 늘린다 (가로·세로 따로)."""
     width, height = _size(size)

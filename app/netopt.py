@@ -325,6 +325,12 @@ def apply(reg: Any = None, path: str | os.PathLike[str] | None = None) -> dict[s
         except OSError as exc:
             errors.append(f"{row['label']} · {exc}")
     state_after = state(reg)
+    if not changes and not errors:
+        # v2.2.4 — 이미 모두 적용된 상태에서 '적용'을 누른 경우.  예전에는 ok=False
+        #   인데도 완료 문구가 나와 화면은 빨간 토스트 + "완료"를 같이 띄웠다.
+        return {"ok": True, "changes": [], "errors": [], "backup": str(target),
+                "state": state_after, "needs_reboot": False, "already": True,
+                "message": "이미 적용되어 있습니다"}
     ok = bool(changes) and not errors
     if changes and errors:
         ok = True   # 일부만 적용돼도 화면에는 진행 상황을 보여 준다
@@ -360,14 +366,21 @@ def restore(reg: Any = None, path: str | os.PathLike[str] | None = None) -> dict
             restored += 1
         except OSError as exc:
             errors.append(f"{row.get('name')} · {exc}")
-    try:
-        target.unlink()
-    except OSError:
-        pass
-    return {"ok": restored > 0, "restored": restored, "errors": errors,
-            "state": state(reg),
-            "message": ("↩ 네트워크 설정을 원래대로 되돌렸습니다" if restored
-                        else "되돌릴 값이 없었습니다")}
+    if not errors:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    if errors:
+        message = (f"일부 값을 되돌리지 못했습니다 · {len(errors)}건 · "
+                   "복구 지점을 남겨 두었습니다 · 관리자 권한으로 다시 시도해 주세요")
+    elif restored:
+        message = "↩ 네트워크 설정을 원래대로 되돌렸습니다"
+    else:
+        message = "되돌릴 값이 없었습니다"
+    return {"ok": restored > 0 and not errors, "restored": restored, "errors": errors,
+            "backup": str(target) if errors else None, "state": state(reg),
+            "message": message}
 
 
 # ---------------------------------------------------------------- 관리자 권한

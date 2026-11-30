@@ -229,6 +229,9 @@ def normalize_payload(payload: Any) -> dict[str, list[dict[str, Any]]] | None:
 class BannerService:
     """배너 상태·카운터·원격 갱신을 한곳에서 관리한다."""
 
+    # v2.2.4 — Api.account 와 같은 이유로 JS 브리지에 노출하지 않는다.
+    _serializable = False
+
     def __init__(self, store: Any = None, *, opener: Callable[[str, float], Any] | None = None,
                  data_dir: Path | None = None):
         self.store = store

@@ -3973,10 +3973,10 @@ body.ad-off .mask{right:0;bottom:0}
       </div>
       <div class="modal-bd" id="cmp-body">
         <div class="cmp-open">
-          <input id="cmp-left" placeholder="첫 번째 닉네임 또는 병영수첩 주소" autocomplete="off" spellcheck="false">
+          <input id="cmp2-left" placeholder="첫 번째 닉네임 또는 병영수첩 주소" autocomplete="off" spellcheck="false">
           <span class="vs">+</span>
-          <input id="cmp-right" placeholder="두 번째 닉네임 또는 병영수첩 주소" autocomplete="off" spellcheck="false">
-          <button class="btn btn-primary" id="cmp-run">시너지 확인</button>
+          <input id="cmp2-right" placeholder="두 번째 닉네임 또는 병영수첩 주소" autocomplete="off" spellcheck="false">
+          <button class="btn btn-primary" id="cmp2-run">시너지 확인</button>
         </div>
         <div class="mnote">최근 경기에서 두 사람이 <b>같은 match_id</b> 로 뛴 판만 셉니다 · 2판 미만이면 표본 부족으로 안내합니다</div>
         <div id="cmp-result" style="display:flex;flex-direction:column;gap:8px"></div>
@@ -4602,13 +4602,16 @@ function drawMaps(){
   const rows=MAPS||[];
   const chip=$('#maps-count-chip');
   if(chip) chip.textContent=`${rows.length}맵`;
+  /* v2.2.4 — 요소가 하나 없으면(레이아웃 변경·다른 화면 호출) TypeError 로 drawMaps
+     전체가 멈춰 #map-table 도 갱신되지 않았다. 각 대상은 있을 때만 건드린다. */
+  const weakList=$('#weak-list'), mapTable=$('#map-table');
   if(!rows.length){
-    $('#weak-list').innerHTML='<div class="empty">병영수첩 <b>전적 불러오기</b>를 실행하면<br>맵별 약점이 표시됩니다</div>';
-    $('#map-table').innerHTML='';
+    if(weakList) weakList.innerHTML='<div class="empty">병영수첩 <b>전적 불러오기</b>를 실행하면<br>맵별 약점이 표시됩니다</div>';
+    if(mapTable) mapTable.innerHTML='';
     return;
   }
   const weak=rows.slice().sort((a,b)=>Number(b.weak)-Number(a.weak)).slice(0,3);
-  $('#weak-list').innerHTML=weak.map((m,i)=>{
+  if(weakList) weakList.innerHTML=weak.map((m,i)=>{
     const guide=MAP_GUIDES[m.map];
     const hasGuide=!!guide;
     const tip=(guide&&guide.tips&&guide.tips[0])||'전적을 더 쌓으면 이 맵의 승률·K/D 흐름으로 조언이 정확해집니다.';
@@ -4630,8 +4633,9 @@ function drawMaps(){
     </div>`;
   }).join('');
 
+  const topWeak=weak[0]?weak[0].map:'';
   const body=sortedMapRows().map((m,idx)=>`
-    <tr class="${m.map===weak[0].map?'cur':''}" data-map="${escAttr(m.map)}" title="${escAttr(m.map)} · 클릭하면 이 맵 최근 경기 전적">
+    <tr class="${m.map===topWeak?'cur':''}" data-map="${escAttr(m.map)}" title="${escAttr(m.map)} · 클릭하면 이 맵 최근 경기 전적">
       <td class="rk">${idx+1}</td>
       <td class="l map"><span class="map-cell">${mapChip(m.map)}${m.map}</span></td>
       <td>${m.games}판</td>
@@ -4640,7 +4644,7 @@ function drawMaps(){
       <td>${Math.round(m.dmg).toLocaleString()}</td>
       <td class="l"><span class="wbar"><i style="width:${Math.min(100,m.weak)}%"></i></span>${Number(m.weak).toFixed(1)}</td>
     </tr>`).join('');
-  $('#map-table').innerHTML=`
+  if(mapTable) mapTable.innerHTML=`
     <thead><tr>
       <th class="l sortable" style="width:18px">#</th>
       ${MAP_COLS.map(c=>`<th class="sortable ${c.left?'l':''} ${MAP_SORT.key===c.key?'on':''}" data-sort="${c.key}">${c.label}${mapSortArrow(c.key)}</th>`).join('')}

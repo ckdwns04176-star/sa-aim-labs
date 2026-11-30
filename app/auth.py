@@ -94,6 +94,12 @@ def limit_state(plan: dict[str, Any] | None, used: int, *, enforce: bool = ENFOR
 class AccountService:
     """Supabase Auth 세션 + 등급을 로컬 저장소와 함께 관리한다."""
 
+    # v2.2.4 — pywebview 의 JS 브리지 탐색에서 제외한다(getattr(attr,'_serializable',True)).
+    #   Api.account 같은 내부 서비스가 window.pywebview.api.account.* 로 그대로
+    #   노출되면 화면 JS 가 로그인·세션을 직접 만질 수 있다.  화면은 Api 의
+    #   auth_* 메서드만 쓴다.
+    _serializable = False
+
     def __init__(self, store: Any, *, client_factory: Callable[[], supabase_sync.SupabaseClient] | None = None):
         self.store = store
         self._client_factory = client_factory
