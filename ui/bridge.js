@@ -1249,6 +1249,11 @@
     /* v2.1.0 — F8 스크린샷 감시 상태 (state.f8) */
     const f8 = (st && st.f8) || {};
     const presets = (st && st.party_presets) || [];
+    /* v2.2.0 — 글자 인식 엔진(PaddleOCR / Windows OCR) */
+    const ocr = (st && st.ocr) || {};
+    const ocrEngine = ocr.engine || 'auto';
+    const ocrChoices = ocr.choices || [{ value: 'auto', label: '자동(PaddleOCR 우선)' },
+                                       { value: 'windows', label: 'Windows OCR' }];
 
     /* ---------- 계정 · 화면 ---------- */
     const api = $('#set-api');
@@ -1300,8 +1305,19 @@
             <input id="set-f8-dir" class="key-input" style="width:100%" placeholder="내 문서\\SuddenAttack\\ScreenShot" value="${escAttr(folder)}">
             <div class="set-note">비워 두면 <b>내 문서\\SuddenAttack\\ScreenShot</b> 을 씁니다 · 서든어택 기본 스크린샷 폴더</div>
           </div>
+          <div class="field"><label>글자 인식 엔진</label>
+            <select id="set-ocr-engine" class="key-input" style="width:100%">
+              ${ocrChoices.map((c) => `<option value="${escAttr(c.value)}" ${c.value === ocrEngine ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+            </select>
+            <div class="set-note">
+              <b>자동</b>은 PaddleOCR(한국어 인식 모델 내장)로 먼저 읽고, 오류가 나면 Windows OCR 로 넘어갑니다.
+              · PaddleOCR: ${ocr.paddle_available ? `<b>사용 가능</b> (모델 ${ocr.model_mb || 0}MB)` : '모델 없음'}
+              · Windows OCR: ${ocr.windows_available ? '사용 가능' : '미지원 환경'}
+            </div>
+          </div>
           <div class="set-actions" style="margin:0">
-            <button class="btn btn-primary" data-act="f8-save">폴더 저장</button>
+            <button class="btn btn-primary" data-act="ocr-engine-save">엔진 저장</button>
+            <button class="btn btn-ghost" data-act="f8-save">폴더 저장</button>
             <button class="btn btn-ghost" data-act="f8-now">지금 분석</button>
             <button class="btn btn-ghost" data-act="f8-folder">폴더 열기</button>
             <button class="btn btn-ghost" data-act="f8-default">기본 폴더</button>
@@ -3647,6 +3663,15 @@
             const result = await call('save_settings', { goals });
             if (result && result.state) applyState(result.state);
             return toast('🎯 목표를 저장했습니다', true);
+          }
+          if (key === 'ocr-engine-save') {
+            if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
+            const el = $('#set-ocr-engine');
+            const value = el ? el.value : 'auto';
+            const saved = await call('save_settings', { ocr_engine: value });
+            if (!saved || !saved.ok) return fail(saved, '엔진 설정을 저장하지 못했습니다');
+            if (saved.state) applyState(saved.state);
+            return toast('🔤 글자 인식 엔진을 저장했습니다', true);
           }
           if (key === 'f8-save') {
             if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);

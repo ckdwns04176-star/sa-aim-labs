@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from . import capture, party_lobby, paths
+from . import capture, ocr_rects, paddle_ocr, party_lobby, paths
 
 log = logging.getLogger("f8watch")
 
@@ -638,6 +638,118 @@ def _match10_rows(path: str, size: tuple[int, int] | None,
     return top, bottom, note
 
 
+# ---------------------------------------------------------------- PaddleOCR 경로 (v2.2.0 C-1)
+def paddle_lobby_rows(path: str | os.PathLike[str], size: tuple[int, int] | None,
+                      *, known: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """대기실 5칸을 **고정 좌표(PaddleOCR rec)** 로 읽는다 — 이름 5 + 클랜 5.
+
+    기존 ``_lobby_from_batch`` 와 같은 모양의 행을 돌려준다(투표·보정·NEXON 확인은
+    호출부가 그대로 재사용).  엔진이 실패하면 예외를 올려 Windows OCR 로 넘긴다.
+    """
+    boxes = ocr_rects.slot_boxes(ocr_rects.SCREEN_LOBBY, size)
+    result = paddle_ocr.recognize(path, boxes)
+    if not result.get("ok"):
+        raise RuntimeError(result.get("message") or "PaddleOCR 결과 없음")
+    found = {str(slot.get("id")): slot for slot in (result.get("slots") or [])}
+    rows: list[dict[str, Any]] = []
+    for index in range(LOBBY_SLOTS):
+        name_slot = found.get(f"name{index}") or {}
+        clan_slot = found.get(f"clan{index}") or {}
+        name = party_lobby.clean_ocr_text(str(name_slot.get("text") or ""))
+        clan = party_lobby.clean_ocr_text(str(clan_slot.get("text") or ""))
+        if is_noise(name):
+            name = ""
+        if is_noise(clan):
+            clan = ""
+        variants = {"paddle": [name]} if name else {}
+        ranked, _cleaned = party_lobby.rank_variants(variants, known)
+        rows.append({"slot": index, "name": ranked[0][0] if ranked else "", "clan": clan,
+                     "ocr_raw": name, "raw": name[:40] or clan[:40],
+                     "confidence": float(name_slot.get("confidence") or 0.0),
+                     "candidates": [candidate for candidate, _score in ranked],
+                     "ranked": ranked})
+    return rows
+
+
+def paddle_match10_rows(path: str | os.PathLike[str], size: tuple[int, int] | None,
+                        *, known: Iterable[str] = ()) -> tuple[list[dict[str, Any]],
+                                                                list[dict[str, Any]]]:
+    """10인 화면 10칸을 **고정 좌표**로 읽는다 → (상단=Red, 하단=Blue) 행."""
+    boxes = ocr_rects.slot_boxes(ocr_rects.SCREEN_MATCH10, size)
+    result = paddle_ocr.recognize(path, boxes)
+    if not result.get("ok"):
+        raise RuntimeError(result.get("message") or "PaddleOCR 결과 없음")
+    found = {str(slot.get("id")): slot for slot in (result.get("slots") or [])}
+    top: list[dict[str, Any]] = []
+    bottom: list[dict[str, Any]] = []
+    for box in boxes:
+        slot_id = str(box.get("id"))
+        found_slot = found.get(slot_id) or {}
+        raw = party_lobby.clean_ocr_text(str(found_slot.get("text") or ""))
+        name = "" if is_noise(raw) else raw
+        variants = {"paddle": [name]} if name else {}
+        ranked, _cleaned = party_lobby.rank_variants(variants, known)
+        team = "top" if box.get("team") == "red" else "bottom"
+        row = {"slot": int(box.get("slot") or 0), "team": team,
+               "x": int(box["rect"][0]), "y": int(box["rect"][1]),
+               "w": int(box["rect"][2]), "h": int(box["rect"][3]),
+               "name": ranked[0][0] if ranked else "", "ocr_raw": name,
+               "raw": name[:40], "confidence": float(found_slot.get("confidence") or 0.0),
+               "candidates": [candidate for candidate, _score in ranked], "ranked": ranked}
+        (top if team == "top" else bottom).append(row)
+    return top, bottom
+
+
+def engine_of(setting: Any) -> str:
+    """설정값 → 이번에 쓸 엔진.  ``None`` 은 옛 경로(Windows OCR) — 기존 호출부·테스트 호환.
+
+    앱은 항상 설정값(기본 ``auto``)을 넘긴다.  ``auto`` 는 PaddleOCR 이 준비됐을 때만
+    새 엔진을 고르고, 준비가 안 됐으면 Windows OCR 을 쓴다.
+    """
+    if setting is None:
+        return paddle_ocr.ENGINE_WINDOWS
+    return paddle_ocr.resolve_engine(setting)
+
+
+def _read_lobby(path: str, size: tuple[int, int] | None, *, known: Iterable[str] = (),
+                engine: Any = None) -> tuple[list[dict[str, Any]], str, str]:
+    """대기실 행 + 실제로 쓴 엔진 + 비고.  새 엔진 오류·빈 결과면 Windows OCR 로 넘어간다."""
+    rects = [pad_rect(rect, size) for rect in lobby_slot_rects(size)]
+    note = ""
+    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
+        try:
+            rows = paddle_lobby_rows(path, size, known=known)
+            if any(row.get("name") or row.get("clan") for row in rows):
+                return rows, paddle_ocr.ENGINE_PADDLE, ""
+            note = "PaddleOCR 결과 없음"
+        except Exception as exc:  # noqa: BLE001 - 새 엔진 오류는 폴백 신호다
+            log.debug("paddle lobby failed · %s", exc)
+            note = f"PaddleOCR 실패 · {exc}"
+    entries = _lobby_from_batch(path, size, rects, known=known)
+    if not any(row.get("name") or row.get("clan") for row in entries):
+        fallback = _lobby_one_by_one(path, size, rects, known=known)
+        if any(row.get("name") for row in fallback):
+            entries = fallback
+    return entries, paddle_ocr.ENGINE_WINDOWS, note
+
+
+def _read_match10(path: str, size: tuple[int, int] | None, *, known: Iterable[str] = (),
+                  engine: Any = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, str]:
+    """10인 (상단, 하단) 행 + 엔진 + 비고 — 새 엔진이 비면 Windows OCR 로 되돌린다."""
+    note = ""
+    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
+        try:
+            top, bottom = paddle_match10_rows(path, size, known=known)
+            if any(row.get("name") for row in top + bottom):
+                return top, bottom, paddle_ocr.ENGINE_PADDLE, ""
+            note = "PaddleOCR 결과 없음"
+        except Exception as exc:  # noqa: BLE001 - 새 엔진 오류는 폴백 신호다
+            log.debug("paddle match10 failed · %s", exc)
+            note = f"PaddleOCR 실패 · {exc}"
+    top, bottom, windows_note = _match10_rows(path, size, known=known)
+    return top, bottom, paddle_ocr.ENGINE_WINDOWS, note or windows_note
+
+
 def _ask_confirm(verify: Callable[[Sequence[str]], Iterable[str]] | None,
                  ranked_by_key: dict[Any, Sequence[tuple[str, float]]],
                  *, top_n: int = 3) -> set[str]:
@@ -694,19 +806,26 @@ def _confirm_targets(rows: Sequence[dict[str, Any]], known: Iterable[str]) \
 
 def analyze(path: str | os.PathLike[str], *, logged: bool = False,
             verify: Callable[[Sequence[str]], Iterable[str]] | None = None,
-            known: Iterable[str] = ()) -> dict[str, Any]:
+            known: Iterable[str] = (), engine: Any = None) -> dict[str, Any]:
     """스크린샷 한 장 → 화면 종류 + 닉네임.  OCR 실패는 실패로 돌려준다.
 
     ``verify`` = 닉네임 후보 목록을 받아 **실제 존재하는 것만** 돌려주는 함수
     (앱은 NEXON API, 테스트는 가짜 함수).  없으면 투표 결과만 쓴다.
     ``known`` = 저장된 닉네임(순위표 · 최근 파티원 · 프리셋 · 내 닉네임).  투표
     동률 처리에 쓰고, 투표 1위와 한 글자 차이인 이름은 NEXON 확인 후보에 더한다.
+    ``engine`` = ``auto``(기본 설정) / ``windows``.  생략(None)하면 옛 Windows 경로를
+    쓴다 — 앱은 항상 설정값을 넘긴다.  ``auto`` 는 PaddleOCR 우선, 실패하면 Windows.
     """
     started = time.monotonic()
     target = os.fspath(path)
-    if not capture.available():
+    use_engine = engine_of(engine)
+    if not capture.available() and use_engine != paddle_ocr.ENGINE_PADDLE:
         return {"ok": False, "screen": None, "names": [], "path": target,
                 "message": "스크린샷 분석은 Windows 에서만 동작합니다"}
+    if not capture.available() and not paddle_ocr.available():
+        return {"ok": False, "screen": None, "names": [], "path": target,
+                "engine": use_engine,
+                "message": "글자 인식 엔진을 쓸 수 없습니다 · Windows OCR 없음 · PaddleOCR 모델 없음"}
     size = capture.image_size(target)
     head = capture.ocr_image(target, scale=1, min_lines=0, timeout=capture.PS_TIMEOUT)
     lines = list(head.get("lines") or [])
@@ -718,7 +837,7 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
     out: dict[str, Any] = {
         "ok": False, "screen": screen, "label": SCREEN_LABEL.get(screen or "", ""),
         "path": target, "size": list(size) if size else None,
-        "ocr_lines": len(lines), "names": [], "rows": [],
+        "ocr_lines": len(lines), "names": [], "rows": [], "engine": "",
         "message": "", "elapsed": 0.0,
     }
     if screen is None:
@@ -727,7 +846,8 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
         return out
 
     if screen == "match10":
-        top_rows, bottom_rows, note = _match10_rows(target, size, known=known)
+        top_rows, bottom_rows, used, note = _read_match10(target, size, known=known, engine=engine)
+        out["engine"] = used
         rows = top_rows + bottom_rows
         requested, extras = _confirm_targets(rows, known)
         confirmed = _ask_confirm(verify, requested, top_n=4)
@@ -744,12 +864,8 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
                     "message": f"상단 {len(top)}명 · 하단 {len(bottom)}명 인식"
                                + (f" · {note}" if note and not (top or bottom) else "")})
     else:
-        rects = [pad_rect(rect, size) for rect in lobby_slot_rects(size)]
-        entries = _lobby_from_batch(target, size, rects, known=known)
-        if not any(row.get("name") or row.get("clan") for row in entries):
-            fallback = _lobby_one_by_one(target, size, rects, known=known)
-            if any(row.get("name") for row in fallback):
-                entries = fallback
+        entries, used, note = _read_lobby(target, size, known=known, engine=engine)
+        out["engine"] = used
         requested, extras = _confirm_targets(entries, known)
         confirmed = _ask_confirm(verify, requested, top_n=4)
         for index, row in enumerate(entries):
@@ -759,7 +875,8 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
             row.pop("ranked", None)
         names = [row["name"] for row in entries if row.get("name")]
         out.update({"names": names, "rows": entries, "ok": bool(names),
-                    "message": f"{len(names)}/{LOBBY_SLOTS}명 인식"})
+                    "message": f"{len(names)}/{LOBBY_SLOTS}명 인식"
+                               + (f" · {note}" if note and not names else "")})
     out["label"] = SCREEN_LABEL.get(out["screen"] or "", "")
     out["elapsed"] = round(time.monotonic() - started, 2)
     if logged:

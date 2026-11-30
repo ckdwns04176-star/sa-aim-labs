@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from . import audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, f8watch, insights, netopt, nexon, nvidia, party_lobby, paths, scouting, supabase_sync, tilt, tray, updates, v140, v150, winutil
+from . import audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, f8watch, insights, netopt, nexon, nvidia, paddle_ocr, party_lobby, paths, scouting, supabase_sync, tilt, tray, updates, v140, v150, winutil
 from .store import Store, now_iso, scrub_secrets as store_scrub, today_str
 
 # v1.0.1 (#12) — 내 전적 자동 최신화 주기 = 1분 5초
@@ -875,6 +875,7 @@ class Api:
                 "mode": "suddenattack",
             },
             "settings": settings,
+            "ocr": paddle_ocr.status(settings.get("ocr_engine")),
             "accounts": accounts_payload,
             "banners": banners_payload,
             "netopt": net_payload,
@@ -1274,7 +1275,7 @@ class Api:
         allowed = {"nickname", "auto_sync", "notify", "hotkey_enabled", "goals", "cloud_email",
                    "tilt_watch", "tilt_interval", "onboarded", "auto_cloud",
                    "theme", "ui_scale", "ui_scale_auto",
-                   "f8_watch_enabled", "f8_watch_dir",
+                   "f8_watch_enabled", "f8_watch_dir", "ocr_engine",
                    "banner_enabled", "banner_hide_pro", "banner_source", "banner_json_url",
                    "banner_stats", "banner_stats_url"}
         clean: dict[str, Any] = {}
@@ -1300,6 +1301,8 @@ class Api:
                 value = str(value or "").strip()[:400]
             elif key == "f8_watch_enabled":
                 value = bool(value)
+            elif key == "ocr_engine":
+                value = paddle_ocr.normalize_engine(value)
             elif isinstance(value, bool):
                 value = bool(value)
             clean[key] = value
@@ -3514,7 +3517,8 @@ class Api:
             if target is None:
                 return self._err("스크린샷이 없습니다")
             result = f8watch.analyze(str(target), verify=self._f8_verify,
-                                     known=self._known_names())
+                                     known=self._known_names(),
+                                     engine=self.store.settings.get("ocr_engine"))
             return self._f8_build(result, live=live)
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -3533,7 +3537,8 @@ class Api:
 
     def _f8_analyze(self, path: str) -> dict[str, Any]:
         """감시 스레드가 부르는 분석 — OCR + NEXON 존재 확인(짧게), 스카우팅은 따로."""
-        result = f8watch.analyze(path, verify=self._f8_verify, known=self._known_names())
+        result = f8watch.analyze(path, verify=self._f8_verify, known=self._known_names(),
+                                 engine=self.store.settings.get("ocr_engine"))
         if result.get("ok") and result.get("names"):
             rows = [{"slot": i, "name": name, "status": "ocr"}
                     for i, name in enumerate(result.get("names") or [])]
