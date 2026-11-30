@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import net, paths
 
 TABLE = "user_profiles"
 SUBSCRIPTION_TABLE = "subscriptions"   # plan(free/pro) · pro_until
@@ -31,7 +31,7 @@ DEFAULT_ANON_KEY = "sb_publishable_B_6vCFDiRcNpBfdc0mG3Vw_41b7xL5x"
 
 # v2.0.7 — 비밀번호 재설정 메일의 링크가 돌아올 주소.
 #   Supabase 프로젝트의 Redirect URLs 에 이 주소가 등록돼 있어야 메일 링크가 열린다.
-RECOVER_REDIRECT = "https://sa-aim-labs.pages.dev"
+RECOVER_REDIRECT = "https://sa-labs.pages.dev"
 
 
 class SupabaseError(RuntimeError):
@@ -138,7 +138,8 @@ class SupabaseClient:
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         self.calls += 1
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            # v2.1.4 — 공용 컨텍스트(Windows 인증서 저장소)로 요청한다.
+            with net.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8", "replace")
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
@@ -160,10 +161,13 @@ class SupabaseClient:
             raise SupabaseError("응답이 없습니다(시간 초과) · 인터넷 연결을 확인하고 다시 시도해 주세요",
                                 network=True) from exc
         except urllib.error.URLError as exc:
-            raise SupabaseError(f"네트워크 오류 · 서버에 연결하지 못했습니다 ({exc.reason})",
-                                network=True) from exc
+            # v2.1.4 — SSL 오류(PC방·백신 HTTPS 검사)는 영어 원문 대신 안내 문구로.
+            raise SupabaseError(
+                net.error_message(exc, f"네트워크 오류 · 서버에 연결하지 못했습니다 ({exc.reason})"),
+                network=True) from exc
         except OSError as exc:
-            raise SupabaseError(f"네트워크 오류 · {exc}", network=True) from exc
+            raise SupabaseError(net.error_message(exc, f"네트워크 오류 · {exc}"),
+                                network=True) from exc
 
     # ------------------------------------------------------------ auth
     @staticmethod

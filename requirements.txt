@@ -1,2 +1,7 @@
 pywebview>=5.0
 requests>=2.31
+# v2.1.4 — Windows 인증서 저장소로 HTTPS 를 검증한다.
+#   PC방·백신의 HTTPS 검사(SSL 가로채기)가 설치한 루트 인증서를 그대로 신뢰하므로
+#   로그인·클라우드 동기화가 CERTIFICATE_VERIFY_FAILED 로 실패하지 않는다.
+#   app/net.py 가 Windows 에서만 쓰고, 없거나 실패하면 기본 컨텍스트로 떨어진다.
+truststore>=0.10

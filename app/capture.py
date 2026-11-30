@@ -379,6 +379,28 @@ def _powershell() -> str:
     return "powershell.exe" if os.name == "nt" else "pwsh"
 
 
+# v2.1.4 — PC방에서 흔한 실패 두 가지는 원인과 해결책을 그대로 알려 준다.
+PS_BLOCKED_HINT = (
+    "Windows OCR(PowerShell)을 실행하지 못했습니다 · PC방 보안 정책이 PowerShell 을 "
+    "막고 있을 수 있습니다 · 앱을 관리자 권한으로 실행하거나, 백신·보안 프로그램의 "
+    "예외에 SA Labs 를 추가해 주세요")
+LANG_PACK_HINT = (
+    "Windows 한국어 OCR 언어팩이 없습니다 · 설정 → 시간 및 언어 → 언어 및 지역에서 "
+    "한국어를 추가한 뒤 다시 시도해 주세요")
+_PS_BLOCK_MARKERS = ("실행 실패", "winerror 2", "winerror 5", "액세스가 거부",
+                     "액세스 거부", "access is denied", "cannot find", "not recognized")
+
+
+def failure_hint(message: str) -> str:
+    """OCR 실패 메시지 → PC방에서 쓸 수 있는 안내 문구 (모르는 실패면 빈 문자열)."""
+    low = str(message or "").lower()
+    if "언어팩" in low or "language pack" in low or "ocr language" in low:
+        return LANG_PACK_HINT
+    if any(marker in low for marker in _PS_BLOCK_MARKERS):
+        return PS_BLOCKED_HINT
+    return ""
+
+
 def _fill(script: str, **values: str) -> str:
     out = script.replace("__CS__", _CS_HELPER).replace("__AWAIT__", _AWAIT)
     for key, value in values.items():

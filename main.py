@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app import paths  # noqa: E402  (path setup must come first)
+from app import net, paths  # noqa: E402  (path setup must come first)
 from app import tray, winutil  # noqa: E402
 
 
@@ -506,6 +506,9 @@ def main(argv: list[str] | None = None) -> int:
 
     log.info("starting %s %s · ui=%s · log=%s · data=%s", paths.APP_TITLE, paths.APP_VERSION,
              url, log_file, paths.data_file())
+    # v2.1.4 — PC방 SSL 문제를 현장에서 바로 알 수 있게 어떤 인증서 저장소를 쓰는지 남긴다.
+    log.info("https 검증 · %s 컨텍스트 (truststore=%s)", net.context_source(),
+             net.truststore_available())
 
     try:
         webview.start(gui=gui, debug=bool(args.debug), private_mode=False,
