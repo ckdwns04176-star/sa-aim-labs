@@ -2942,6 +2942,381 @@ def test_v210_ui_matchboard() -> None:
         browser.close()
 
 
+# ======================================================================
+# v2.2.0 C-1 — PaddleOCR 엔진 · 칸 좌표 · 합성 데이터 · 라벨링 도구
+# ======================================================================
+def _v220_font() -> str | None:
+    sys.path.insert(0, str(ROOT / "tools" / "ocr_train"))
+    try:
+        import synth  # noqa: WPS433 - 테스트에서만 쓴다
+        return synth.find_font()
+    except SystemExit:
+        return None
+
+
+def _v220_shot(path: Path, size: tuple[int, int], names: list[str], *,
+               screen: str = "match10", clan: str = "마교") -> Path:
+    """닉네임을 칸 좌표에 그려 만든 가짜 스크린샷 (실제 게임 화면 대신)."""
+    from PIL import Image, ImageDraw, ImageFont
+    from app import ocr_rects
+
+    width, height = size
+    image = Image.new("RGB", (width, height), (18, 20, 26))
+    draw = ImageDraw.Draw(image)
+    font_path = _v220_font()
+    boxes = ocr_rects.slot_boxes(screen, size)
+    name_boxes = [box for box in boxes if box["kind"] == "name"]
+    for index, box in enumerate(name_boxes):
+        x, y, w, h = box["rect"]
+        text = names[index] if index < len(names) else ""
+        if not text:
+            continue
+        font = ImageFont.truetype(font_path, max(10, int(h * 0.72))) if font_path else None
+        draw.text((x + 3, y + max(0, (h - int(h * 0.8)) // 2)), text, font=font,
+                  fill=(246, 247, 250))
+    if screen == "lobby":
+        for box in boxes:
+            if box["kind"] != "clan":
+                continue
+            x, y, w, h = box["rect"]
+            font = ImageFont.truetype(font_path, max(10, int(h * 0.6))) if font_path else None
+            draw.text((x + 3, y + 1), clan, font=font, fill=(170, 200, 225))
+    image.save(path, "PNG")
+    return path
+
+
+def test_v220_ocr_rects() -> None:
+    """칸 좌표 — 4:3 · 16:9 실측값, 비율 확대, 안쪽 여백, 화면 밖 이탈 없음."""
+    from app import ocr_rects as R
+
+    g43 = R.match10_rects((1024, 768), inset=False)
+    check("v220 좌표: 1024x768 은 4:3", g43["layout"] == "4:3", g43["layout"])
+    check("v220 좌표: 4:3 Red 5칸 y 300~325",
+          [r[1] for r in g43["red"]] == [300] * 5 and all(r[3] == 25 for r in g43["red"]),
+          str(g43["red"][:1]))
+    check("v220 좌표: 4:3 Red x 198/352/508/664/820",
+          [r[0] for r in g43["red"]] == [198, 352, 508, 664, 820], str([r[0] for r in g43["red"]]))
+    check("v220 좌표: 4:3 Blue y 643 · x 205~828",
+          [r[1] for r in g43["blue"]] == [643] * 5
+          and [r[0] for r in g43["blue"]] == [205, 360, 515, 672, 828],
+          str(g43["blue"][:1]))
+    check("v220 좌표: 4:3 칸 너비 140", all(r[2] == 140 for r in g43["red"] + g43["blue"]))
+
+    g = R.match10_rects((1280, 720), inset=False)
+    check("v220 좌표: 1280x720 은 16:9", g["layout"] == "16:9", g["layout"])
+    check("v220 좌표: 16:9 Red y 263~290 · x 275/455/635/817/997",
+          [r[1] for r in g["red"]] == [263] * 5
+          and [r[0] for r in g["red"]] == [275, 455, 635, 817, 997], str(g["red"][:2]))
+    check("v220 좌표: 16:9 Blue y 653~682 · x 287~1005",
+          [r[1] for r in g["blue"]] == [653] * 5
+          and [r[0] for r in g["blue"]] == [287, 467, 646, 826, 1005], str(g["blue"][:2]))
+    check("v220 좌표: 16:9 칸 너비 160", all(r[2] == 160 for r in g["red"]))
+
+    big = R.match10_rects((1920, 1080), inset=False)
+    scaled = [(int(round(r[0] * 1.5)), int(round(r[1] * 1.5)), int(round(r[2] * 1.5)),
+               int(round(r[3] * 1.5))) for r in g["red"] + g["blue"]]
+    check("v220 좌표: 1920x1080 = 1280x720 ×1.5", big["red"] + big["blue"] == scaled,
+          str(big["red"][0]))
+
+    check("v220 좌표: Red 가 Blue 위", all(r[1] + r[3] < b[1] for r, b in
+                                     zip(big["red"], big["blue"])))
+    check("v220 좌표: 칸끼리 겹치지 않음",
+          not any(R.overlaps(a, b) for a, b in zip(big["red"], big["red"][1:]))
+          and not any(R.overlaps(a, b) for a, b in zip(big["blue"], big["blue"][1:])))
+    gaps = [b[0] - a[0] for a, b in zip(big["red"], big["red"][1:])]
+    check("v220 좌표: 칸 간격이 일정(±5px)", max(gaps) - min(gaps) <= 5, str(gaps))
+
+    inset = R.match10_rects((1920, 1080))
+    check("v220 좌표: 안쪽 여백으로 테두리 제외",
+          all(i[0] > o[0] and i[1] > o[1] and i[2] < o[2] for i, o in
+              zip(inset["red"], big["red"])) and inset["red"][0][2] >= 200,
+          f"{inset['red'][0]} vs {big['red'][0]}")
+
+    lobby = R.lobby_rects((1920, 1080), inset=False)
+    check("v220 좌표: 대기실 이름 y 506~544 · x 229/594/959/1324/1689",
+          [r[1] for r in lobby["names"]] == [506] * 5
+          and [r[0] for r in lobby["names"]] == [229, 594, 959, 1324, 1689],
+          str(lobby["names"][:2]))
+    check("v220 좌표: 대기실 클랜 y 544~578", [r[1] for r in lobby["clans"]] == [544] * 5)
+    check("v220 좌표: 대기실 이름·클랜이 겹치지 않음",
+          all(n[1] + n[3] <= c[1] for n, c in zip(lobby["names"], lobby["clans"])))
+    half = R.lobby_rects((1280, 720), inset=False)
+    check("v220 좌표: 1280x720 대기실 = 절반 비율",
+          half["names"][0] == (153, 337, 207, 25), str(half["names"][0]))
+
+    for size in ((1024, 768), (1280, 720), (1366, 768), (1920, 1080)):
+        boxes = R.slot_boxes("match10", size) + R.slot_boxes("lobby", size)
+        inside = all(b["rect"][0] + b["rect"][2] <= size[0]
+                     and b["rect"][1] + b["rect"][3] <= size[1] for b in boxes)
+        check(f"v220 좌표: {size[0]}x{size[1]} 모든 칸이 화면 안", inside)
+    check("v220 좌표: 10인 칸 id red0~blue4",
+          [b["id"] for b in R.slot_boxes("match10", (1280, 720))]
+          == [f"{t}{i}" for t in ("red", "blue") for i in range(5)])
+    check("v220 좌표: 대기실 칸 id name0~clan4",
+          [b["id"] for b in R.slot_boxes("lobby", (1920, 1080))]
+          == [f"name{i}" for i in range(5)] + [f"clan{i}" for i in range(5)])
+    check("v220 좌표: 1366x768 은 16:9 로 판정", R.detect_layout((1366, 768)) == "16:9")
+
+
+def test_v220_paddle_ocr() -> None:
+    """PaddleOCR rec 모듈 — 사전·전처리·CTC 디코딩·모델 교체·오류 처리."""
+    from app import paddle_ocr as P
+
+    check("v220 엔진: 모델 내장", P.available(), str(P.model_path()))
+    check("v220 엔진: 기본 설정 auto", P.normalize_engine(None) == "auto"
+          and P.normalize_engine("AUTO") == "auto" and P.normalize_engine("이상한값") == "auto")
+    check("v220 엔진: 설정 선택지 2개", [c["value"] for c in P.engine_labels()] == ["auto", "windows"],
+          str(P.engine_labels()))
+    check("v220 엔진: 자동 = PaddleOCR 우선", P.resolve_engine("auto") == "paddle")
+    check("v220 엔진: Windows 고정", P.resolve_engine("windows") == "windows")
+    status = P.status("auto")
+    check("v220 엔진: 상태 — 모델 크기·가용성",
+          status["paddle_available"] and status["model_mb"] > 5 and status["resolved"] == "paddle",
+          str(status)[:120])
+
+    chars = P.load_dict()
+    check("v220 엔진: 사전 11,947 클래스 (blank + 글자 + 공백)", len(chars) == 11947, str(len(chars)))
+    check("v220 엔진: blank 는 0번·공백은 마지막", chars[0] == "<blank>" and chars[-1] == " ")
+
+    info = P.model_info()
+    check("v220 엔진: 입력 3x48xW", info["input"]["shape"][1:3] == [3, 48], str(info["input"]))
+    check("v220 엔진: 출력 클래스 수 = 사전", info["classes"] == 11947, str(info["classes"]))
+
+    import numpy as np
+    probs = np.zeros((6, 5), dtype=np.float32)
+    for step, index in enumerate([0, 2, 2, 0, 3, 0]):
+        probs[step, index] = 0.9
+        probs[step, 0 if index else 1] = 0.1
+    text, conf = P.decode(probs, ["<blank>", "가", "나", "다", " "])
+    check("v220 엔진: CTC 반복·blank 병합", text == "나다", repr(text))
+    check("v220 엔진: 신뢰도 = 살아남은 글자 평균", abs(conf - 0.9) < 1e-6, str(conf))
+
+    from PIL import Image
+    crop = Image.new("RGB", (120, 40), (18, 20, 26))
+    batch = P.batch_input([crop, Image.new("RGB", (60, 20), (0, 0, 0))])
+    check("v220 엔진: 전처리 — 높이 48 · 8의 배수 · 최소 320",
+          batch.shape[1:] == (3, 48, 320) and len(batch) == 2, str(batch.shape))
+    check("v220 엔진: 전처리 정규화 범위 (-1~1)",
+          float(batch.max()) <= 1.0 and float(batch.min()) >= -1.0,
+          f"{float(batch.min()):.2f}~{float(batch.max()):.2f}")
+
+    font_path = _v220_font()
+    result = P.recognize(crop, [(0, 0, 120, 40)])
+    check("v220 엔진: 빈 칸도 ok=True 로 돌려준다", result.get("ok") is True, str(result)[:80])
+    check("v220 엔진: 빈 칸 텍스트 없음", (result["slots"][0]["text"] or "") == "")
+
+    if font_path:
+        from PIL import ImageDraw, ImageFont
+        picture = Image.new("RGB", (240, 42), (18, 20, 26))
+        ImageDraw.Draw(picture).text((4, 4), "휴가중", font=ImageFont.truetype(font_path, 26),
+                                     fill=(246, 247, 250))
+        found = P.recognize(picture, [{"id": "name", "rect": (0, 0, 240, 42)}])
+        slot = (found.get("slots") or [{}])[0]
+        check("v220 엔진: 그린 글자를 그대로 읽는다", slot.get("text") == "휴가중",
+              repr(slot.get("text")))
+        check("v220 엔진: 신뢰도 0.9 이상", float(slot.get("confidence") or 0) > 0.9,
+              str(slot.get("confidence")))
+        lines = P.text_lines(found)
+        check("v220 엔진: 인식 결과를 기존 줄 모양으로", lines and lines[0]["text"] == "휴가중"
+              and {"x", "y", "w", "h", "conf"} <= set(lines[0]), str(lines[:1]))
+        check("v220 엔진: 변형 딕셔너리로도", list(P.as_variants(found)) == ["paddle"])
+
+    missing = P.recognize(crop, [(0, 0, 10, 10)], model=ROOT / "tests" / "없는모델.onnx")
+    check("v220 엔진: 모델이 없으면 ok=False", missing.get("ok") is False
+          and "모델" in str(missing.get("message")), str(missing)[:80])
+    broken = ROOT / "tests" / "shots" / "v220_broken.onnx"
+    broken.write_text("not a model", encoding="utf-8")
+    bad = P.recognize(crop, [(0, 0, 10, 10)], model=broken)
+    check("v220 엔진: 깨진 모델은 예외 대신 ok=False", bad.get("ok") is False, str(bad)[:80])
+    broken.unlink(missing_ok=True)
+    check("v220 엔진: 없는 파일도 예외 없이 실패", P.recognize(ROOT / "tests" / "없는샷.png",
+                                                     [(0, 0, 5, 5)]).get("ok") is False)
+
+
+def test_v220_engine_wiring() -> None:
+    """설정·폴백 연결 — 자동=새 엔진, 오류 나면 Windows OCR, 앱 상태에 노출."""
+    from app import api as api_mod, capture, f8watch, paddle_ocr
+    from app import store as store_mod
+    from app.store import Store
+
+    check("v220 연결: 설정 기본값 auto", store_mod.DEFAULTS["settings"]["ocr_engine"] == "auto",
+          str(store_mod.DEFAULTS["settings"].get("ocr_engine")))
+    check("v220 연결: 인자 생략은 옛 Windows 경로", f8watch.engine_of(None) == "windows")
+    check("v220 연결: auto → paddle", f8watch.engine_of("auto") == "paddle")
+    check("v220 연결: windows 고정", f8watch.engine_of("windows") == "windows")
+
+    padded = {name: getattr(f8watch, name) for name in ("paddle_lobby_rows", "paddle_match10_rows")}
+    saved = {name: getattr(capture, name) for name in ("available", "ocr_crops_batch")}
+    try:
+        capture.available = lambda: True
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("모델 로딩 실패")
+
+        f8watch.paddle_lobby_rows = boom
+        calls: list[str] = []
+
+        def batch(path, jobs, **kwargs):
+            calls.append(path)
+            rows = []
+            for job in jobs:
+                rows.append({"ok": True, "id": job["id"], "variants": {"raw": []},
+                             "lines": [], "count": 0, "crop": {}})
+            return rows
+
+        capture.ocr_crops_batch = batch
+        shot = ROOT / "tests" / "shots" / "v220_lobby_fallback.png"
+        _v220_shot(shot, (1920, 1080), ["가나다"], screen="lobby")
+        rows, used, note = f8watch._read_lobby(str(shot), (1920, 1080), known=[],
+                                               engine="auto")
+        check("v220 연결: 새 엔진 오류 → Windows OCR", used == "windows" and calls,
+              f"{used} / {note}")
+        check("v220 연결: 폴백 사유를 남긴다", "PaddleOCR" in note, note)
+        check("v220 연결: 폴백도 5칸을 돌려준다", len(rows) == 5, str(len(rows)))
+    finally:
+        for name, value in saved.items():
+            setattr(capture, name, value)
+        for name, value in padded.items():
+            setattr(f8watch, name, value)
+
+    font_path = _v220_font()
+    if font_path:
+        shot = ROOT / "tests" / "shots" / "v220_match10.png"
+        _v220_shot(shot, (1280, 720), ["휴가중", "사냥꾼", "스나이퍼"], screen="match10")
+        top, bottom, used, note = f8watch._read_match10(str(shot), (1280, 720), known=[],
+                                                        engine="auto")
+        names = [row["name"] for row in top + bottom]
+        check("v220 연결: 자동이면 PaddleOCR 로 읽는다", used == "paddle" and not note,
+              f"{used} / {note}")
+        check("v220 연결: 10인 10칸 모두 행으로", len(top) == 5 and len(bottom) == 5,
+              f"{len(top)}/{len(bottom)}")
+        check("v220 연결: 그린 이름을 읽는다", "휴가중" in names, str(names))
+
+        # analyze() 까지 — 화면 판별만 Windows OCR 로 흉내 내고 칸은 새 엔진이 읽는다
+        saved2 = {name: getattr(capture, name) for name in ("available", "ocr_image")}
+        try:
+            capture.available = lambda: True
+            capture.ocr_image = lambda path, **kwargs: {
+                "ok": True, "lines": [{"text": "Red Team", "x": 300, "y": 40, "w": 90, "h": 18},
+                                      {"text": "Blue Team", "x": 300, "y": 640, "w": 95, "h": 18}],
+                "message": ""}
+            result = f8watch.analyze(str(shot), engine="auto", known=[])
+            check("v220 연결: analyze() 가 새 엔진을 쓴다", result.get("engine") == "paddle",
+                  str(result.get("engine")))
+            check("v220 연결: analyze() 결과에 이름", "휴가중" in (result.get("names") or []),
+                  str(result.get("names")))
+        finally:
+            for name, value in saved2.items():
+                setattr(capture, name, value)
+
+    store = Store(Path(tempfile.mkdtemp(prefix="sa_ocr_")) / "data.json")
+    app = api_mod.Api(store=store)
+    state = app.get_state()
+    check("v220 앱: 상태에 ocr 블록", isinstance(state.get("state", state).get("ocr"), dict),
+          str(list(state))[:120])
+    saved_state = state.get("state", state)
+    check("v220 앱: 상태 엔진 = auto", saved_state["ocr"]["engine"] == "auto",
+          str(saved_state["ocr"].get("engine")))
+    result = app.save_settings({"ocr_engine": "windows"})
+    check("v220 앱: 엔진 설정 저장", store.settings.get("ocr_engine") == "windows",
+          str(store.settings.get("ocr_engine")))
+    app.save_settings({"ocr_engine": "해킹"})
+    check("v220 앱: 이상한 값은 auto 로", store.settings.get("ocr_engine") == "auto",
+          str(store.settings.get("ocr_engine")))
+
+
+def test_v220_tools() -> None:
+    """합성 데이터 생성기 · 라벨링 HTML · 학습/평가 데이터 변환."""
+    sys.path.insert(0, str(ROOT / "tools" / "ocr_train"))
+    import label as label_mod
+    import synth
+
+    font = _v220_font()
+    check("v220 도구: 글씨체를 찾는다", bool(font), str(font))
+    if not font:
+        return
+    names = [synth.random_nickname(__import__("random").Random(i)) for i in range(30)]
+    check("v220 도구: 닉네임 길이 1~12", all(1 <= len(n) <= 12 for n in names), str(names[:3]))
+    check("v220 도구: 특수문자가 섞인다", any(any(c in synth.SPECIALS for c in n) for n in names),
+          str(names[:5]))
+    check("v220 도구: 한글·영문·숫자가 모두 나온다",
+          any(any("가" <= c <= "힣" for c in n) for n in names)
+          and any(any(c.isdigit() for c in n) for n in names)
+          and any(any(c.isascii() and c.isalpha() for c in n) for n in names), str(names[:5]))
+
+    out = Path(tempfile.mkdtemp(prefix="sa_synth_")) / "set"
+    meta = synth.build(out, count=40, font=font, seed=5, val_ratio=0.25)
+    rows = (out / "label.txt").read_text(encoding="utf-8").splitlines()
+    train = (out / "train_list.txt").read_text(encoding="utf-8").splitlines()
+    val = (out / "val_list.txt").read_text(encoding="utf-8").splitlines()
+    check("v220 도구: 이미지 40장 + label.txt", meta["count"] == 40 and len(rows) == 40,
+          str(meta["count"]))
+    check("v220 도구: 8:2 대신 지정 비율로 나눈다", len(train) == 30 and len(val) == 10,
+          f"{len(train)}/{len(val)}")
+    check("v220 도구: 글자 높이 10~16px", 10 <= meta["height_min"] and meta["height_max"] <= 16,
+          f"{meta['height_min']}~{meta['height_max']}")
+    check("v220 도구: 라벨은 경로\\t텍스트", len(rows[0].split("\t")) == 2, rows[0])
+    from PIL import Image
+    image = Image.open(out / rows[0].split("\t")[0])
+    check("v220 도구: JPEG 로 저장", image.format == "JPEG" and image.height >= 14,
+          f"{image.format} {image.size}")
+
+    # 라벨링 HTML — 가짜 스크린샷 한 장으로 만든다
+    shots = Path(tempfile.mkdtemp(prefix="sa_label_shots_"))
+    _v220_shot(shots / "shot1.png", (1280, 720), ["휴가중", "사냥꾼"], screen="match10")
+    html_path = shots / "label.html"
+    built = label_mod.build_html(shots, "match10", html_path)
+    page = html_path.read_text(encoding="utf-8")
+    check("v220 도구: 라벨링 HTML 한 장", built["shots"] == 1 and built["items"] == 10,
+          str(built["items"]))
+    check("v220 도구: HTML 에 칸 이미지·입력칸", "data:image/jpeg;base64," in page
+          and page.count("<input") <= 1 and "labels.json" in page and "labels.json 저장" in page,
+          str(page.count("data:image/jpeg;base64,")))
+    check("v220 도구: 비개발자용 — 파일 하나로 열린다",
+          "<script>" in page and "http" not in page.split("</style>")[0], "ok")
+
+    payload = json.loads(page.split("const DATA = ")[1].split(";\nconst ITEMS")[0])
+    payload["saved_at"] = "2026-11-30T00:00:00"
+    for shot in payload["shots"]:
+        for item in shot["items"]:
+            item.pop("image", None)
+            if item["kind"] != "name":
+                item["text"] = ""
+            elif item["slot"] == "red0":
+                item["text"] = "휴가중"
+            elif item["slot"] == "red1":
+                item["text"] = "사냥꾼"
+            else:
+                item["text"] = ""
+    labels = shots / "labels.json"
+    labels.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    data_dir = Path(tempfile.mkdtemp(prefix="sa_split_")) / "real"
+    split = label_mod.split(labels, data_dir, shots=str(shots))
+    check("v220 도구: labels.json → 학습 데이터", split["images"] == 2, str(split))
+    check("v220 도구: 이름만 학습(클랜 제외)", split["train"] + split["val"] == 2, str(split))
+    check("v220 도구: split 목록 파일 생성",
+          (data_dir / "train_list.txt").is_file() and (data_dir / "val_list.txt").is_file()
+          and (data_dir / "label.txt").is_file())
+    first = (data_dir / "label.txt").read_text(encoding="utf-8").splitlines()[0]
+    check("v220 도구: 잘라낸 칸을 다시 학습 형식으로", first.endswith("\t휴가중"), first)
+
+    ev = __import__("importlib").import_module("eval_onnx")
+    check("v220 도구: 글자 정확도 계산", ev.char_accuracy("휴가중", "휴가중") == 1.0
+          and abs(ev.char_accuracy("휴가중", "휴가장") - 2 / 3) < 1e-6,
+          str(ev.char_accuracy("휴가중", "휴가장")))
+
+
+def test_v220_ui_ocr() -> None:
+    """설정 화면에 엔진 선택이 실제로 그려지는지 (브리지 소스 + 상태)."""
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    check("v220 UI: 엔진 선택 상자", 'id="set-ocr-engine"' in bridge)
+    check("v220 UI: 자동 / Windows 선택지", "자동(PaddleOCR 우선)" in bridge and "Windows OCR" in bridge)
+    check("v220 UI: 엔진 저장 버튼", 'data-act="ocr-engine-save"' in bridge
+          and "ocr_engine: value" in bridge)
+    check("v220 UI: 엔진 상태 안내", "PaddleOCR" in bridge and "모델" in bridge)
+    check("v220 UI: 자동 설명 문구", "오류가 나면 Windows OCR" in bridge)
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_api,
@@ -2970,6 +3345,14 @@ def main() -> int:
                test_v212_fragment_weight, test_v212_conflict_rule, test_v212_noise_extra,
                test_v210_banner_stats,
                test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
+    for fn in (test_v220_ocr_rects, test_v220_paddle_ocr, test_v220_engine_wiring,
+               test_v220_tools, test_v220_ui_ocr):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
