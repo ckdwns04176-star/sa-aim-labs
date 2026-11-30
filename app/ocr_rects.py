@@ -13,6 +13,10 @@ PaddleOCR 인식(rec)만 쓰기 때문에 "글자가 어디 있는지"는 화면
   - Blue y 653~682 · x 287/467/646/826/1005 · 칸 너비 160
 * 파티 대기실 1920x1080
   - 이름 y 506~544 · 클랜 y 544~578 · x 229/594/959/1324/1689 · 칸 너비 310
+  - 클랜 줄은 칸 왼쪽 128px(`left_trim`)을 잘라 낸다 — 그 자리에 있는 클랜 마크
+    (초록 별 엠블럼, 실측 91~124px)가 글자로 읽혀 "마교"가 "법업마교"처럼
+    되던 문제(v2.2.0 C-1 후속).  마크가 없는 클랜("만월")도 글자는 같은 132px
+    자리에서 시작하므로 128px 을 비우면 두 경우 모두 글자가 잘리지 않는다.
 
 **x 값은 칸의 왼쪽 끝이 아니라 칸 중심이다.**  칸 영역은 ``x - w/2 ~ x + w/2``
 (``y`` 는 위쪽 끝, 높이는 ``y1 - y0``).  이전 구현은 x 를 왼쪽 끝으로 읽어
@@ -50,8 +54,12 @@ MATCH10_REF: dict[str, dict] = {
 LOBBY_REF = {
     "size": (1920, 1080),
     "names": {"y": (506, 544), "x": (229, 594, 959, 1324, 1689), "width": 310},
-    "clans": {"y": (544, 578), "x": (229, 594, 959, 1324, 1689), "width": 310},
+    "clans": {"y": (544, 578), "x": (229, 594, 959, 1324, 1689), "width": 310,
+              "left_trim": 128},
 }
+
+# 클랜 줄 왼쪽에서 잘라 낼 폭(기준 1920px) — 클랜 마크(엠블럼) 자리
+CLAN_LEFT_TRIM = LOBBY_REF["clans"]["left_trim"]
 
 # 칸 테두리·카드 모서리가 글자와 함께 잘리지 않도록 안쪽으로 밀어 넣는 비율
 INSET_X = 0.03
@@ -90,15 +98,23 @@ def scaled(rect: Sequence[int], size: Sequence[int] | None, ref: Sequence[int]) 
 
 def inset_rect(rect: Sequence[int], size: Sequence[int] | None = None, *,
                x_frac: float = INSET_X, y_frac: float = INSET_Y,
+               left_frac: float | None = None,
                min_px: int = INSET_MIN_PX) -> Rect:
-    """칸 안쪽으로 조금 밀어 넣는다 — 카드 테두리가 글자 인식에 섞이지 않게."""
+    """칸 안쪽으로 조금 밀어 넣는다 — 카드 테두리가 글자 인식에 섞이지 않게.
+
+    ``left_frac`` 를 주면 왼쪽 여백만 따로 정한다(오른쪽은 ``x_frac``).  이미
+    왼쪽을 잘라 낸 클랜 칸은 ``left_frac=0`` 으로 왼쪽 여백을 더 주지 않는다
+    — 4px 남짓인 글자 여백을 또 깎으면 첫 글자가 잘린다.
+    """
     x, y, w, h = (int(v) for v in list(rect)[:4])
     dx = max(int(min_px), int(round(w * float(x_frac))))
+    dxl = dx if left_frac is None else max(int(min_px), int(round(w * float(left_frac))))
     dy = max(int(min_px), int(round(h * float(y_frac))))
     dx = min(dx, max(0, (w - 8) // 2))
+    dxl = min(dxl, max(0, w - 8))
     dy = min(dy, max(0, (h - 8) // 2))
-    nx, ny = x + dx, y + dy
-    nw, nh = max(8, w - dx * 2), max(8, h - dy * 2)
+    nx, ny = x + dxl, y + dy
+    nw, nh = max(8, w - dxl - dx), max(8, h - dy * 2)
     if size is not None:
         width, height = _size(size)
         nx = max(0, min(nx, width - 8))
@@ -106,6 +122,20 @@ def inset_rect(rect: Sequence[int], size: Sequence[int] | None = None, *,
         nw = min(nw, width - nx)
         nh = min(nh, height - ny)
     return nx, ny, max(8, nw), max(8, nh)
+
+
+def trim_left(rect: Sequence[int], size: Sequence[int] | None, ref: Sequence[int],
+              px: float) -> Rect:
+    """칸 **왼쪽**을 기준 해상도 ``px`` 만큼 잘라 낸다 — 클랜 마크(엠블럼) 제외용.
+
+    잘라 낸 뒤에도 오른쪽 끝은 그대로라 글자 폭은 줄지 않는다.
+    """
+    width_px = _size(size)[0]
+    ref_w = max(1, int(ref[0]))
+    cut = int(round(float(px) * width_px / float(ref_w)))
+    x, y, w, h = (int(v) for v in list(rect)[:4])
+    cut = max(0, min(cut, w - 8))
+    return x + cut, y, w - cut, h
 
 
 def cell_rect(center_x: float, y0: float, width: float, y1: float,
@@ -147,16 +177,22 @@ def match10_rects(size: Sequence[int] | None, *, inset: bool = True) -> dict:
 def lobby_rects(size: Sequence[int] | None, *, inset: bool = True) -> dict:
     """파티 대기실 5칸 — ``{"names": [5], "clans": [5]}``. 이름 줄·클랜 줄을 따로 준다.
 
-    기준 x 는 칸 중심이다 (``x - 너비/2`` 가 왼쪽).
+    기준 x 는 칸 중심이다 (``x - 너비/2`` 가 왼쪽).  클랜 칸은 왼쪽 ``left_trim``
+    만큼 잘라 클랜 마크가 인식에 섞이지 않게 한다(글자 자리는 그대로 남는다).
     """
     ref_size = LOBBY_REF["size"]
     out: dict = {"layout": "lobby", "names": [], "clans": [], "size": list(_size(size))}
     for key in ("names", "clans"):
         spec = LOBBY_REF[key]
         y0, y1 = spec["y"]
+        trim = float(spec.get("left_trim") or 0)
         for x in spec["x"]:
             rect = cell_rect(x, y0, spec["width"], y1, size, ref_size)
-            out[key].append(inset_rect(rect, size) if inset else rect)
+            if trim:
+                rect = trim_left(rect, size, ref_size, trim)
+            if inset:
+                rect = inset_rect(rect, size, left_frac=0.0) if trim else inset_rect(rect, size)
+            out[key].append(rect)
     return out
 
 

@@ -3047,11 +3047,30 @@ def test_v220_ocr_rects() -> None:
                   zip(lobby["names"], (229, 594, 959, 1324, 1689))),
           str(lobby["names"][:2]))
     check("v220 좌표: 대기실 클랜 y 544~578", [r[1] for r in lobby["clans"]] == [544] * 5)
+    check("v220 좌표: 클랜 칸 왼쪽 경계 = 칸 왼쪽 + 128 (마크 제외)",
+          [r[0] for r in lobby["clans"]] == [202, 567, 932, 1297, 1662]
+          and all(r[2] == 182 for r in lobby["clans"]), str(lobby["clans"][:2]))
+    check("v220 좌표: 클랜 칸 오른쪽 끝은 이름 칸과 같다 (글자 폭 안 줄임)",
+          all(c[0] + c[2] == n[0] + n[2] for n, c in zip(lobby["names"], lobby["clans"])))
+    check("v220 좌표: 클랜 마크(91~124px)가 칸 밖으로",
+          all(r[0] - base >= 125 for r, base in zip(lobby["clans"], (74, 439, 804, 1169, 1534)))
+          and all(r[0] - base <= 131 for r, base in zip(lobby["clans"], (74, 439, 804, 1169, 1534))),
+          str([r[0] - base for r, base in zip(lobby["clans"], (74, 439, 804, 1169, 1534))]))
+    clan_inset = R.lobby_rects((1920, 1080))["clans"]
+    check("v220 좌표: 클랜 칸 안쪽 여백 — 왼쪽은 그대로(3px 여백 유지)·오른쪽·위아래만 깎음",
+          [r[0] for r in clan_inset] == [203, 568, 933, 1298, 1663]
+          and all(r[1] == 546 and r[3] == 30 and r[2] == 176 for r in clan_inset),
+          str(clan_inset[:2]))
+    check("v220 좌표: 클랜 칸은 글자 시작(132px)보다 최소 3px 왼쪽에서 시작",
+          all(132 - (r[0] - base) >= 3 for r, base in zip(clan_inset, (74, 439, 804, 1169, 1534))),
+          str([r[0] - base for r, base in zip(clan_inset, (74, 439, 804, 1169, 1534))]))
     check("v220 좌표: 대기실 이름·클랜이 겹치지 않음",
           all(n[1] + n[3] <= c[1] for n, c in zip(lobby["names"], lobby["clans"])))
     half = R.lobby_rects((1280, 720), inset=False)
     check("v220 좌표: 1280x720 대기실 = 절반 비율",
           half["names"][0] == (49, 337, 207, 25), str(half["names"][0]))
+    check("v220 좌표: 1280x720 클랜 칸도 마크 85px 제외",
+          half["clans"][0] == (134, 363, 122, 23), str(half["clans"][0]))
 
     for size in ((1024, 768), (1280, 720), (1366, 768), (1920, 1080)):
         boxes = R.slot_boxes("match10", size) + R.slot_boxes("lobby", size)
