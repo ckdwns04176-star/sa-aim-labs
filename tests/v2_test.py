@@ -23,7 +23,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from v2_fixtures import build_state, check, mock_js, report, sample_barracks  # noqa: E402
-from v214_net_ssl import test_v214_net_ssl, test_v214_pcbang_hints  # noqa: E402
+from v214_net_ssl import (test_v214_barracks_ssl, test_v214_net_ssl,  # noqa: E402
+                          test_v214_pcbang_hints)
 
 SHOTS = ROOT / "tests" / "shots"
 SHOTS.mkdir(parents=True, exist_ok=True)
@@ -3196,7 +3197,8 @@ def main() -> int:
                test_v206_api_savings, test_v207_accounts,
                test_v207_recover, test_v207_ui_text, test_v208_banners, test_v207_netopt,
                test_v207_audioeq, test_v207_share, test_v208_bytes, test_v209_bridge_json,
-               test_v210_win32_signatures, test_v214_net_ssl, test_v214_pcbang_hints):
+               test_v210_win32_signatures, test_v214_net_ssl, test_v214_pcbang_hints,
+               test_v214_barracks_ssl):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

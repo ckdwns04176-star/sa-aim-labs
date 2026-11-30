@@ -123,7 +123,7 @@ def urlopen(request: Any, timeout: float | None = None, **kwargs: Any):
         return urllib.request.urlopen(request, timeout=limit,
                                       context=ssl_context(), **kwargs)
     except Exception as exc:  # noqa: BLE001 - 약한 키가 아니면 그대로 올린다
-        if not _weak_key_error(exc):
+        if not is_weak_key_error(exc):
             raise
         log.info("약한 인증서 키로 실패 → SECLEVEL=1 로 1회 재시도 · %s", exc)
         return urllib.request.urlopen(request, timeout=limit,
@@ -169,6 +169,11 @@ def _weak_key_error(exc: BaseException | None) -> bool:
         if any(marker in text for marker in _WEAK_MARKERS):
             return True
     return False
+
+
+def is_weak_key_error(exc: BaseException | None) -> bool:
+    """``key too weak`` · ``md too weak`` 인지 — 다른 모듈(requests 어댑터)도 쓴다."""
+    return _weak_key_error(exc)
 
 
 def error_message(exc: BaseException | None, fallback: str = "") -> str:

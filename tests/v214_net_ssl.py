@@ -9,6 +9,8 @@ Linux 에서 **로컬 HTTPS 서버**를 띄우고, 직접 만든 CA · 약한 �
   4. 호스트 이름이 다르면 **실패** (대체 경로로도 성공하지 않는다)
   5. RSA 512 처럼 더 약한 키는 대체 경로(SECLEVEL 1)에서도 **실패**
 
+그리고 병영수첩(`app/barracks.py`)의 requests 도 같은 컨텍스트를 쓰는지,
+약한 키 1회 재시도와 SSL 오류의 친절한 안내를 확인한다.
 
 인증서는 `cryptography` 로 만들고, 없으면 `openssl` 명령으로 만든다.
 두 경로 모두 AKI·SKI·basicConstraints·keyUsage 를 넣어 Python 3.13 의
@@ -21,6 +23,8 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import http.server
+import json
+import logging
 import os
 import ssl
 import subprocess
@@ -41,6 +45,7 @@ from v2_fixtures import check  # noqa: E402
 HOST = "127.0.0.1"
 SAN_GOOD = "DNS:localhost, IP:127.0.0.1"
 SAN_WRONG = "DNS:wrong.example"
+SN_SAMPLE = "96E8A3306F1061D2SA"
 
 
 # ---------------------------------------------------------------- 인증서 만들기
@@ -230,18 +235,36 @@ def _certs_with_openssl(root: Path) -> dict[str, tuple[Path, Path]]:
 
 # ---------------------------------------------------------------- 로컬 HTTPS 서버
 class _Server:
-    """TLS 1.2 로컬 HTTPS 서버 — 받은 TCP 연결 수를 센다(재시도 횟수 확인용)."""
+    """TLS 1.2 로컬 HTTPS 서버 — 받은 TCP 연결 수를 센다(재시도 횟수 확인용).
 
-    def __init__(self, cert: Path, key: Path):
+    ``body`` 로 응답 본문을 바꾸고(병영수첩 JSON), 받은 요청 경로를 ``paths`` 에 남긴다.
+    """
+
+    def __init__(self, cert: Path, key: Path, *, body: bytes = b"ok",
+                 content_type: str = "text/plain; charset=utf-8"):
         outer = self
+        self.body = body
+        self.content_type = content_type
+        self.paths: list[str] = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
-                body = b"ok"
+                self._send()
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                self._send()
+
+            def _send(self) -> None:
+                outer.paths.append(self.path)
+                data = outer.body
                 self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Type", outer.content_type)
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(data)
 
             def log_message(self, *args: Any) -> None:
                 pass
@@ -285,6 +308,7 @@ class _Server:
 
     def reset(self) -> None:
         self.accepts = 0
+        self.paths.clear()
 
 
 def _get(url: str, *, context: Any = None) -> Any:
@@ -589,3 +613,99 @@ def test_v214_pcbang_hints() -> None:
     check("v2.1.4 PC방: SSL 오류는 재시도 대상이 아니다(별도 안내)",
           nexon._permanent_network_error(
               urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))) is False)
+
+
+# ---------------------------------------------------------------- 병영수첩 SSL
+def test_v214_barracks_ssl() -> None:
+    """병영수첩(`app/barracks.py`)도 공용 SSL 기준 — 어댑터·약한 키 재시도·안내."""
+    try:
+        import requests  # noqa: F401 - requirements.txt 의존성
+    except ImportError:
+        print("SKIP v2.1.4 병영수첩: requests 가 없어 건너뜁니다")
+        return
+
+    from app import barracks, net
+
+    root = Path(tempfile.mkdtemp(prefix="sa_v214_barracks_"))
+    certs = _cert_pairs(root)
+    payload = json.dumps({"result": [
+        {"user_nick": "스나이퍼01", "user_nexon_sn": SN_SAMPLE}]}).encode("utf-8")
+    json_type = "application/json; charset=utf-8"
+    env = _Env()
+    saved_base = barracks.BASE
+    try:
+        # 1) 공용 컨텍스트를 쓰는 어댑터 · PC방 자체 CA 인증서로 검색 성공
+        _trust(env, certs["ca"][0])
+        with _Server(*certs["good"], body=payload, content_type=json_type) as srv:
+            barracks.BASE = srv.url.rstrip("/")
+            resolver = barracks.Resolver()
+            adapter = resolver._session().get_adapter(srv.url)
+            ctx = adapter.poolmanager.connection_pool_kw.get("ssl_context")
+            check("v2.1.4 병영수첩: HTTPS 어댑터가 공용 컨텍스트를 쓴다",
+                  ctx is net.ssl_context(), repr(ctx))
+            check("v2.1.4 병영수첩: 어댑터도 검증·호스트 이름 확인 유지",
+                  ctx is not None and ctx.verify_mode == ssl.CERT_REQUIRED
+                  and ctx.check_hostname is True)
+            weak_ctx = (resolver._session(weak_ok=True).get_adapter(srv.url)
+                        .poolmanager.connection_pool_kw.get("ssl_context"))
+            check("v2.1.4 병영수첩: 약한 키용 어댑터는 SECLEVEL=1 컨텍스트",
+                  weak_ctx is net.ssl_context(weak_ok=True))
+            result = resolver.lookup("스나이퍼01")
+            check("v2.1.4 병영수첩: PC방 자체 CA 인증서로 닉네임 검색 성공",
+                  result.get("ok") is True and result.get("sn") == SN_SAMPLE,
+                  str(result)[:160])
+            check("v2.1.4 병영수첩: 검색 API POST 로 조회",
+                  any("/api/Search/GetSearchAll/" in path for path in srv.paths),
+                  str(srv.paths)[:160])
+
+        # 2) 신뢰하지 않는 CA → 친절한 안내 · 원문은 로그 · 경로 가로채기 재시도 없음
+        _trust(env, None)
+        records: list[str] = []
+        handler = logging.Handler()
+        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
+        net_log = logging.getLogger("net")
+        old_level = net_log.level
+        net_log.addHandler(handler)
+        net_log.setLevel(logging.WARNING)
+        try:
+            with _Server(*certs["good"], body=payload, content_type=json_type) as srv:
+                barracks.BASE = srv.url.rstrip("/")
+                failed = barracks.Resolver().lookup("스나이퍼01")
+                reached = list(srv.paths)
+        finally:
+            net_log.removeHandler(handler)
+            net_log.setLevel(old_level)
+        check("v2.1.4 병영수첩: SSL 실패는 친절한 안내 문구로 돌려준다",
+              failed.get("ok") is False and failed.get("reason") == net.SSL_HINT,
+              str(failed)[:160])
+        check("v2.1.4 병영수첩: 원문 오류는 로그에 남긴다",
+              any("certificate_verify_failed" in text.lower()
+                  or "certificate verify failed" in text.lower() or "SSL: " in text
+                  for text in records), str(records)[:200])
+        check("v2.1.4 병영수첩: 신뢰 실패는 요청을 진행시키지 않는다",
+              reached == [], str(reached)[:160])
+
+        # 3) RSA 1024 → 약한 키일 때만 1회 재시도 (요청 2회 · 연결 4회)
+        _trust(env, certs["ca"][0])
+        with _Server(*certs["weak1024"], body=payload, content_type=json_type) as srv:
+            barracks.BASE = srv.url.rstrip("/")
+            resolver = barracks.Resolver()
+            error: Exception | None = None
+            body = b""
+            try:
+                body = resolver._request(
+                    "get", f"{srv.url}api/Profile/GetProfileMain/{SN_SAMPLE}").content
+            except Exception as exc:  # noqa: BLE001
+                error = exc
+            check("v2.1.4 병영수첩: RSA 1024 도 약한 키 재시도로 성공",
+                  error is None and body == payload, "" if error is None else str(error)[:160])
+            check("v2.1.4 병영수첩: 약한 키일 때만 1회 재시도 (연결 4회)",
+                  srv.accepts == 4, f"accepted={srv.accepts}")
+            found = barracks.Resolver().lookup("스나이퍼01")
+            check("v2.1.4 병영수첩: 약한 키 서버에서도 닉네임 검색 성공",
+                  found.get("ok") is True and found.get("sn") == SN_SAMPLE,
+                  str(found)[:160])
+
+    finally:
+        barracks.BASE = saved_base
+        env.undo()
