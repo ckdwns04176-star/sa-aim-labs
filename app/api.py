@@ -3506,7 +3506,8 @@ class Api:
         try:
             target = Path(path) if str(path or "").strip() else self._f8_latest()
             if target is None:
-                return self._err(f"스크린샷이 없습니다 · {self.f8_dir()}")
+                return self._err(f"스크린샷이 없습니다 · {self.f8_dir()} · "
+                                "설정 → F8 탭에서 스크린샷 폴더를 확인해 주세요")
             result = self._f8_watcher().analyze_file(target)
             built = self._f8_build(result, live=True)
             return {"ok": bool(result.get("ok")), "analysis": result, "board": built.get("board"),

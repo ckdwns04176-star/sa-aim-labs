@@ -6,6 +6,11 @@ requests>=2.31
 # 추론 결과는 1.31 과 같다(실기 스크린샷 3장 30칸 예측 동일 — README 참고).
 onnxruntime==1.19.2
 pillow>=10.0
+# v2.1.4 — Windows 인증서 저장소로 HTTPS 를 검증한다.
+#   PC방·백신의 HTTPS 검사(SSL 가로채기)가 설치한 루트 인증서를 그대로 신뢰하므로
+#   로그인·클라우드 동기화가 CERTIFICATE_VERIFY_FAILED 로 실패하지 않는다.
+#   app/net.py 가 Windows 에서만 쓰고, 없거나 실패하면 기본 컨텍스트로 떨어진다.
+truststore>=0.10
 # PyInstaller 훅 (실행 파일 크기 줄이기). build-windows.yml 은 workflows 권한이 없어
 # 고칠 수 없으므로, pyinstaller40 진입점으로 훅 디렉터리를 등록해 끼워 넣는다.
 ./tools/pyi_hooks

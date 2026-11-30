@@ -829,6 +829,17 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
     size = capture.image_size(target)
     head = capture.ocr_image(target, scale=1, min_lines=0, timeout=capture.PS_TIMEOUT)
     lines = list(head.get("lines") or [])
+    if not lines and not head.get("ok"):
+        # v2.1.4 — PC방 보안 정책(PowerShell 차단)·한국어 언어팩 없음은
+        #   "대기실·10인 화면을 알아보지 못했습니다" 대신 원인과 해결책을 알려 준다.
+        hint = capture.failure_hint(str(head.get("message") or ""))
+        if hint:
+            log.warning("f8 analyze 환경 문제 · %s", head.get("message"))
+            return {"ok": False, "screen": None, "label": "", "path": target,
+                    "size": list(size) if size else None, "ocr_lines": 0,
+                    "names": [], "rows": [], "message": hint, "engine": use_engine,
+                    "reason": str(head.get("message") or "")[:200],
+                    "elapsed": round(time.monotonic() - started, 2)}
     screen = classify(lines)
     if screen is None:
         # 전체 읽기에서 확신이 없으면 상단·중앙 띠를 2배 다중 전처리로 다시 읽는다
@@ -1064,7 +1075,10 @@ class ScreenshotWatcher:
                 self._state["exists"] = folder.is_dir()
                 self._state["error"] = None
             if not folder.is_dir():
-                return {"ok": False, "message": "스크린샷 폴더가 없습니다", "handled": 0}
+                return {"ok": False, "handled": 0,
+                        "message": (f"스크린샷 폴더가 없습니다 · {folder} · "
+                                    "설정 → F8 탭에서 서든어택 스크린샷이 저장되는 폴더를 "
+                                    "직접 골라 주세요 (PC방에 따라 바탕화면·다른 드라이브)")}
             for path in self._candidates(folder):
                 key = self._key(path)
                 stamp = self._stamp(path)

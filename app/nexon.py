@@ -23,13 +23,14 @@ import json
 import math
 import os
 import threading
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Iterable, Sequence
 
-from . import insights, paths
+from . import insights, net, paths
 
 BASE_URL = "https://open.api.nexon.com"
 # v1.0.0 — 앱에는 넥슨 키가 들어가지 않는다.  모든 조회는 Cloudflare Workers
@@ -72,6 +73,20 @@ _ERR_KO = {
 }
 QUOTA_CODES = ("OPENAPI00007",)
 MAX_CALLS_HINT = 1000
+
+
+def _permanent_network_error(exc: BaseException) -> bool:
+    """이름 해석 실패·연결 거부 — 몇 초 뒤 다시 해도 그대로 실패하는 오류.
+
+    PC방 방화벽이 ``*.workers.dev`` 를 막으면 DNS 가 NXDOMAIN 으로 끝나는데,
+    예전에는 이런 오류도 0.6·1.2·1.8초씩 쉬며 4번 반복해 조회 한 번에 3.6초,
+    10명 스카우팅에 30초 넘게 '멈춘 것처럼' 보였다.
+    """
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, (socket.gaierror, ConnectionRefusedError)):
+        return True
+    return any(isinstance(item, (socket.gaierror, ConnectionRefusedError))
+               for item in (getattr(exc, "__cause__", None), getattr(exc, "__context__", None)))
 
 
 def friendly_error(message: str) -> str:
@@ -295,7 +310,7 @@ class NexonClient:
             req = urllib.request.Request(url, headers=headers)
             try:
                 self.calls += 1
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with net.urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read().decode("utf-8", "replace")
                 body = json.loads(raw) if raw else {}
                 if isinstance(body, dict) and body.get("error"):
@@ -335,6 +350,16 @@ class NexonClient:
                     continue
                 raise last_error
             except (urllib.error.URLError, TimeoutError) as exc:
+                if net.is_ssl_error(exc):
+                    # v2.1.4 — PC방·백신 HTTPS 검사로 인증서 검증이 막힌 경우.
+                    #  재시도해도 같은 결과이므로 4회 반복하지 않고 바로 안내한다.
+                    raise NexonError(net.error_message(exc)) from exc
+                if _permanent_network_error(exc):
+                    # v2.1.4 — 방화벽이 도메인을 막아 이름 해석·연결이 실패하면 3초씩
+                    #  네 번 기다리지 않고 바로 알려 준다(스콮팅이 '멈춘 것처럼' 보였다).
+                    raise NexonError(
+                        "NEXON 서버에 연결하지 못했습니다 · PC방 방화벽·인터넷 차단일 수 있습니다 "
+                        "(설정 → API 탭에서 연결 확인) · 잠시 후 다시 시도해 주세요") from exc
                 last_error = NexonError(f"네트워크 오류 · {exc}")
                 time.sleep(0.6 * (attempt + 1))
         raise last_error or NexonError("NEXON API 요청 실패")
