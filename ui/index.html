@@ -963,6 +963,12 @@ html,body{width:100%;height:100%}
 .mtabs button{flex:1;height:27px;border-radius:6px;font-size:10px;font-weight:800;color:var(--txt2);
   border:1px solid rgba(255,255,255,0.16);background:rgba(7,11,19,.5)}
 .mtabs button.on{color:#13161F;background:linear-gradient(180deg,#F6F8FC,var(--ac));border-color:transparent}
+/* (v2.1.5) PC방 공용 PC — '이 PC에서 로그인 유지' */
+.keep-row{display:flex;align-items:flex-start;gap:7px;padding:7px 9px;border-radius:7px;
+  background:rgba(7,11,19,.5);border:1px solid rgba(255,255,255,0.14);cursor:pointer}
+.keep-row input{flex:0 0 auto;width:13px;height:13px;margin-top:1px;accent-color:var(--ac)}
+.keep-row span{display:flex;flex-direction:column;gap:2px;font-size:9.5px;font-weight:800;color:var(--txt2)}
+.keep-row span small{font-size:8.5px;font-weight:600;color:#6E7F95;line-height:1.5}
 .mnote{font-size:9px;color:#6E7F95;line-height:1.6}
 .mnote b{color:#A9B9CE}
 /* (v2.0.0) 사용하지 않는 모달 스타일 */
@@ -3845,6 +3851,7 @@ body.ad-off .main{margin-right:0}
         <div class="field"><label>이메일</label><input id="auth-email" class="inp" type="email" autocomplete="username" placeholder="you@example.com"></div>
         <div class="field" id="auth-pw-field"><label>비밀번호</label><input id="auth-password" class="inp" type="password" autocomplete="current-password" placeholder="6자 이상"></div>
         <div class="mnote" id="auth-auto-note" hidden style="color:#FBD48F">처음 실행이라 로그인 안내를 띄웠습니다 · 로그인 없이도 <b>닫기</b>를 누르면 그대로 쓸 수 있습니다</div>
+        <label class="keep-row" id="auth-keep-row"><input type="checkbox" id="auth-keep"><span>이 PC에서 로그인 유지<small>PC방·공용 PC에서는 끄세요 · 켜면 이 Windows 계정으로만 풀리는 암호문으로 저장합니다</small></span></label>
         <div class="mnote" id="auth-note">로그인하면 랭크전 전적·설정이 클라우드에 백업됩니다 · 지금은 무료 운영 기간이라 모든 기능을 제한 없이 씁니다</div>
       </div>
       <div class="modal-ft">
@@ -3886,6 +3893,7 @@ body.ad-off .main{margin-right:0}
         </div>
         <div class="mfield"><label>이메일</label><input id="cloud-email" type="email" placeholder="you@example.com" autocomplete="email"></div>
         <div class="mfield"><label>비밀번호</label><input id="cloud-pw" type="password" placeholder="6자 이상" autocomplete="current-password"></div>
+        <label class="keep-row" id="cloud-keep-row"><input type="checkbox" id="cloud-keep"><span>이 PC에서 로그인 유지<small>PC방·공용 PC에서는 끄세요 · 꺼 두면 앱을 끌 때 로그인이 사라집니다</small></span></label>
         <div class="mnote" id="cloud-note">Supabase 프로젝트에 이메일 가입이 켜져 있어야 합니다 · 인증 메일 확인 후 로그인됩니다.</div>
       </div>
       <div class="modal-ft">
@@ -4143,6 +4151,7 @@ body.ad-off .main{margin-right:0}
           </div>
           <div class="mfield"><label>이메일</label><input id="onb-email" type="email" placeholder="you@example.com" autocomplete="username"></div>
           <div class="mfield" style="margin-top:7px"><label>비밀번호</label><input id="onb-pw" type="password" placeholder="6자 이상" autocomplete="current-password"></div>
+          <label class="keep-row" id="onb-keep-row" style="margin-top:7px"><input type="checkbox" id="onb-keep"><span>이 PC에서 로그인 유지<small>PC방·공용 PC에서는 끄세요 · 기본값은 꺼짐입니다</small></span></label>
           <div style="display:flex;gap:7px;margin-top:9px">
             <button class="btn btn-primary" id="onb-login" style="flex:1;height:32px">로그인</button>
             <button class="btn btn-ghost" id="onb-signup" style="flex:1;height:32px">회원가입</button>

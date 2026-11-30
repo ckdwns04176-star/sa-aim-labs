@@ -109,31 +109,31 @@ class AccountService:
         return supabase_sync.SupabaseClient(url, key)
 
     # ------------------------------------------------------------ session
-    def _remember(self, session: dict[str, Any], email: str) -> None:
+    def _remember(self, session: dict[str, Any], email: str, keep: bool | None = None) -> None:
         cloud = self.store.cloud()
         cloud.update({
             "email": session.get("email") or email or cloud.get("email"),
             "user_id": session.get("user_id") or cloud.get("user_id"),
-            "access_token": session.get("access_token"),
-            "refresh_token": session.get("refresh_token"),
         })
+        # v2.1.5 — 토큰은 '이 PC에서 로그인 유지' 를 켴 때만(그것도 암호화해) 저장한다
+        self.store.set_cloud_tokens(session.get("access_token"), session.get("refresh_token"), keep=keep)
         self.store.update_settings({"cloud_email": email or session.get("email") or ""})
         self.store.save()
 
-    def sign_in(self, email: str, password: str) -> dict[str, Any]:
+    def sign_in(self, email: str, password: str, keep: bool | None = None) -> dict[str, Any]:
         address = str(email or "").strip()
         if "@" not in address:
             raise ValueError("이메일 주소를 확인해 주세요")
         if not password:
             raise ValueError("비밀번호를 입력해 주세요")
         session = self.client().sign_in(address, password)
-        self._remember(session, address)
+        self._remember(session, address, keep)
         plan = self.refresh_plan()
         return {"ok": True, "email": session.get("email") or address,
                 "user_id": session.get("user_id"), "plan": plan,
                 "message": "로그인되었습니다"}
 
-    def sign_up(self, email: str, password: str) -> dict[str, Any]:
+    def sign_up(self, email: str, password: str, keep: bool | None = None) -> dict[str, Any]:
         address = str(email or "").strip()
         if "@" not in address:
             raise ValueError("이메일 주소를 확인해 주세요")
@@ -144,7 +144,7 @@ class AccountService:
             self.store.update_settings({"cloud_email": address})
             return {"ok": True, "needs_confirmation": True,
                     "message": session.get("message") or "가입 확인 메일을 보냈습니다"}
-        self._remember(session, address)
+        self._remember(session, address, keep)
         plan = self.refresh_plan()
         return {"ok": True, "needs_confirmation": False, "email": address, "plan": plan,
                 "message": "회원가입 완료 · 로그인되었습니다"}
@@ -161,11 +161,13 @@ class AccountService:
     def sign_out(self) -> dict[str, Any]:
         cloud = self.store.cloud()
         try:
-            if cloud.get("access_token"):
-                self.client().sign_out(cloud["access_token"])
+            token = self.store.cloud_tokens().get("access_token")
+            if token:
+                self.client().sign_out(token)
         except Exception:  # noqa: BLE001 - 서버 로그아웃 실패가 로컬 세션을 막지 않는다
             pass
-        cloud.update({"access_token": None, "refresh_token": None, "user_id": None})
+        self.store.clear_cloud_tokens()
+        cloud.update({"user_id": None})
         self.store.save()
         self.store.set_account("free", None)
         return {"ok": True, "message": "로그아웃되었습니다"}
@@ -174,20 +176,20 @@ class AccountService:
     def token(self, *, refresh: bool = True) -> tuple[str | None, str | None]:
         """(access_token, user_id) — 액세스 토큰이 만료됐으면 한 번 새로 받는다."""
         cloud = self.store.cloud()
-        token = cloud.get("access_token")
+        tokens = self.store.cloud_tokens()
+        token = tokens.get("access_token")
         user_id = cloud.get("user_id")
-        if (not token) and refresh and cloud.get("refresh_token"):
+        if (not token) and refresh and tokens.get("refresh_token"):
             return self._refresh()
         return token, user_id
 
     def _refresh(self) -> tuple[str | None, str | None]:
         cloud = self.store.cloud()
-        session = self.client().refresh(cloud.get("refresh_token") or "")
-        cloud.update({"access_token": session.get("access_token"),
-                      "refresh_token": session.get("refresh_token"),
-                      "user_id": session.get("user_id") or cloud.get("user_id")})
-        self.store.save()
-        return cloud.get("access_token"), cloud.get("user_id")
+        session = self.client().refresh(self.store.cloud_tokens().get("refresh_token") or "")
+        cloud.update({"user_id": session.get("user_id") or cloud.get("user_id")})
+        self.store.set_cloud_tokens(session.get("access_token"), session.get("refresh_token"),
+                                    keep=self.store.cloud_keep_login())
+        return self.store.cloud_tokens().get("access_token"), cloud.get("user_id")
 
     def refresh_plan(self) -> dict[str, Any]:
         """로그인 상태면 ``public.subscriptions`` 를 읽어 등급을 갱신한다."""
@@ -248,7 +250,7 @@ class AccountService:
         plan = self.plan()
         quota = self.quota()
         return {
-            "signed_in": bool(cloud.get("access_token") or cloud.get("refresh_token")),
+            "signed_in": self.store.cloud_signed_in(),
             "email": cloud.get("email") or (self.store.settings or {}).get("cloud_email") or "",
             "user_id": cloud.get("user_id"),
             "plan": plan,

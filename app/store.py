@@ -22,7 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import paths, secure
 from .supabase_sync import DEFAULT_ANON_KEY, DEFAULT_URL
 
 SCHEMA_VERSION = 2
@@ -32,7 +32,8 @@ BACKUP_MAX_BYTES = 20 * 1024 * 1024
 BACKUP_MAX_DEPTH = 12
 
 # 백업 파일에 절대 들어가면 안 되는 키 (settings 안쪽 이름 기준)
-SECRET_KEYS = ("api_key", "access_token", "refresh_token", "password", "anon_key", "service_key")
+SECRET_KEYS = ("api_key", "access_token", "refresh_token", "token_blob", "password", "anon_key",
+               "service_key")
 
 # 한 사람이 쓰는 서든 계정 — 최대 3개까지 저장하고 원클릭으로 전환한다 (v2.0.4).
 MAX_ACCOUNTS = 3
@@ -78,8 +79,7 @@ DEFAULTS: dict[str, Any] = {
         "last_restore_at": None,
         "last_launch": None,
     },
-    "cloud": {"email": None, "user_id": None, "access_token": None,
-              "refresh_token": None, "last_sync": None},
+    "cloud": {"email": None, "user_id": None, "last_sync": None, "keep": False},
     "cloud_auto": {"last_at": None, "last_reason": None},
     "account": {"plan": "free", "pro_until": None, "checked_at": None, "email": None},
     "usage": {"date": None, "count": 0},
@@ -209,6 +209,7 @@ class Store:
         self.load_error: str | None = None
         self._lock = threading.RLock()
         self.load()
+        self._cloud_vault_init()
 
     # ------------------------------------------------------------ io
     def load(self) -> dict[str, Any]:
@@ -601,6 +602,86 @@ class Store:
         with self._lock:
             return self.data.setdefault("cloud_auto", copy.deepcopy(DEFAULTS["cloud_auto"]))
 
+    # ------------------------------------------------------- 로그인 토큰 (v2.1.5)
+    # PC방 공용 PC 에서 다음 사람이 앞 손님 계정으로 들어가지 않도록, 토큰은
+    #   · '이 PC에서 로그인 유지' 꺼짐 → **메모리에만** 둔다(앱을 끄면 사라진다)
+    #   · 켜짐 → Windows DPAPI(현재 사용자)로 암호화해 ``cloud.token_blob`` 에 저장
+    # 옛 버전이 data.json 에 평문으로 남긴 access/refresh 토큰은 첫 실행에 옮긴다.
+    CLOUD_TOKEN_FIELDS = ("access_token", "refresh_token")
+
+    def _cloud_vault_init(self) -> None:
+        self._cloud_mem: dict[str, str | None] = {"access_token": None, "refresh_token": None}
+        self._cloud_keep = False
+        with self._lock:
+            cloud = self.data.setdefault("cloud", copy.deepcopy(DEFAULTS["cloud"]))
+            blob = cloud.get("token_blob")
+            legacy = {field: cloud.get(field) for field in self.CLOUD_TOKEN_FIELDS}
+            if isinstance(blob, str) and blob:
+                self._cloud_keep = bool(cloud.get("keep", True))
+                self._cloud_mem = self._decrypt_tokens(blob)
+            if legacy["access_token"] or legacy["refresh_token"]:
+                # v2.1.5 이전: data.json 평문 토큰 → 로그인 유지 '켜짐' 으로 보고 암호화해 옮긴다
+                self._cloud_keep = True
+                self._cloud_mem = {field: legacy[field] for field in self.CLOUD_TOKEN_FIELDS}
+                self.set_cloud_tokens(legacy["access_token"], legacy["refresh_token"], keep=True)
+                return
+            for field in self.CLOUD_TOKEN_FIELDS:
+                cloud.pop(field, None)
+
+    @staticmethod
+    def _decrypt_tokens(blob: str) -> dict[str, str | None]:
+        out: dict[str, str | None] = {"access_token": None, "refresh_token": None}
+        try:
+            stored = json.loads(secure.unprotect(blob))
+        except Exception:  # noqa: BLE001 - 다른 PC·다른 사용자면 풀 수 없다
+            return out
+        if isinstance(stored, dict):
+            out["access_token"] = stored.get("access_token")
+            out["refresh_token"] = stored.get("refresh_token")
+        return out
+
+    def cloud_tokens(self) -> dict[str, str | None]:
+        """현재 세션 토큰 — 메모리 값(켜짐이면 암호문에서 푼 값)을 돌려준다."""
+        with self._lock:
+            return {field: self._cloud_mem.get(field) for field in self.CLOUD_TOKEN_FIELDS}
+
+    def set_cloud_tokens(self, access_token: str | None, refresh_token: str | None, *,
+                         keep: bool | None = None) -> None:
+        """로그인 토큰을 보관한다 — keep 이 False 면 저장하지 않는다."""
+        with self._lock:
+            if keep is not None:
+                self._cloud_keep = bool(keep)
+            self._cloud_mem = {"access_token": access_token, "refresh_token": refresh_token}
+            cloud = self.cloud()
+            for field in self.CLOUD_TOKEN_FIELDS:
+                cloud.pop(field, None)
+            cloud.pop("token_blob", None)
+            cloud["keep"] = bool(self._cloud_keep)
+            if self._cloud_keep and (access_token or refresh_token):
+                raw = json.dumps(self._cloud_mem, ensure_ascii=False)
+                if secure.available():
+                    try:
+                        cloud["token_blob"] = secure.protect(raw)
+                    except Exception:  # noqa: BLE001 - 암호화 실패가 로그인을 막지 않는다
+                        cloud["access_token"] = access_token
+                        cloud["refresh_token"] = refresh_token
+                else:
+                    # Windows 가 아니면 기존 방식(저장)
+                    cloud["access_token"] = access_token
+                    cloud["refresh_token"] = refresh_token
+            self.save()
+
+    def clear_cloud_tokens(self) -> None:
+        with self._lock:
+            self.set_cloud_tokens(None, None, keep=False)
+
+    def cloud_signed_in(self) -> bool:
+        tokens = self.cloud_tokens()
+        return bool(tokens.get("access_token") or tokens.get("refresh_token"))
+
+    def cloud_keep_login(self) -> bool:
+        return bool(getattr(self, "_cloud_keep", False))
+
     # ------------------------------------------------------------ backup / restore
     def export_backup(self, dest: str | os.PathLike[str] | None = None) -> Path:
         dest_path = Path(dest) if dest else paths.backup_dir() / f"sa_aim_backup_{_stamp()}.json"
@@ -664,7 +745,7 @@ class Store:
                     incoming[key] = current[key]
             merged["settings"] = incoming
             cloud = self.data.get("cloud") or {}
-            if cloud.get("access_token"):
+            if self.cloud_signed_in():
                 merged["cloud"] = cloud
             for legacy in ("records", "rotation", "more", "attendance", "custom_scenarios"):
                 merged.pop(legacy, None)

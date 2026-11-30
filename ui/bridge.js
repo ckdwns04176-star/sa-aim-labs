@@ -921,6 +921,9 @@
     const email = $('#auth-email');
     const st = AL.state || {};
     if (email && !email.value) email.value = ((st.account || {}).email || (st.cloud || {}).email || '');
+    // v2.1.5 — PC방 공용 PC: 기본은 꺼짐. 지난번에 켰으면 그 선택을 보여준다.
+    const keep = $('#auth-keep');
+    if (keep) keep.checked = !!((st.cloud || {}).keep);
     setTimeout(() => (email || {}).focus && email.focus(), 80);
   }
   AL.openAuth = openAuth;
@@ -951,8 +954,9 @@
     if (mode !== 'recover' && !pw) { toast('비밀번호를 입력해 주세요', false); return; }
     if (!AL.real) { toast('앱(.exe)에서 로그인합니다', false); return; }
     busy(true, mode === 'recover' ? '재설정 메일을 보내는 중…' : '로그인하는 중…');
-    const res = mode === 'login' ? await call('auth_login', email, pw)
-      : mode === 'signup' ? await call('auth_signup', email, pw)
+    const keep = !!($('#auth-keep') || {}).checked;      // v2.1.5 · 기본 꺼짐
+    const res = mode === 'login' ? await call('auth_login', email, pw, keep)
+      : mode === 'signup' ? await call('auth_signup', email, pw, keep)
       : await call('auth_recover', email);
     busy(false);
     if (!res || !res.ok) {
@@ -1768,9 +1772,12 @@
     if (!mask) return;
     const email = $('#cloud-email');
     if (email && !email.value && AL.state?.cloud?.email) email.value = AL.state.cloud.email;
+    const keep = $('#cloud-keep');                       // v2.1.5 · 기본 꺼짐
+    if (keep) keep.checked = !!((AL.state || {}).cloud || {}).keep;
     setCloudMode(cloudMode);
     mask.classList.add('show');
   }
+  AL.openCloudModal = openCloudModal;
 
   function setCloudMode(mode) {
     cloudMode = mode;
@@ -1793,9 +1800,10 @@
     const btn = $('#cloud-submit');
     if (btn) { btn.disabled = true; btn.textContent = '처리 중…'; }
     busy(true, cloudMode === 'signup' ? '회원가입 처리 중…' : '로그인 중…');
+    const keep = !!($('#cloud-keep') || {}).checked;    // v2.1.5 · 기본 꺼짐
     const result = cloudMode === 'signup'
-      ? await call('cloud_signup', email, pw)
-      : await call('cloud_signin', email, pw);
+      ? await call('cloud_signup', email, pw, keep)
+      : await call('cloud_signin', email, pw, keep);
     busy(false);
     if (btn) {
       btn.disabled = false;
@@ -2685,7 +2693,8 @@
     const note = $('#onb-cloud-note');
     if (!email || !pw) { toast('이메일과 비밀번호를 입력해 주세요', false); return; }
     if (note) note.textContent = signup ? '가입 중…' : '로그인 중…';
-    const res = await call(signup ? 'cloud_signup' : 'cloud_signin', email, pw);
+    const keep = !!($('#onb-keep') || {}).checked;      // v2.1.5 · 기본 꺼짐
+    const res = await call(signup ? 'cloud_signup' : 'cloud_signin', email, pw, keep);
     if (!res || res.ok === false) {
       if (note) note.textContent = (res && res.message) || '로그인에 실패했습니다';
       fail(res, '로그인에 실패했습니다');
@@ -2697,14 +2706,14 @@
       paintOnb();
       return;
     }
-    busy(true, '클라우드 기록을 불러오는 중…');
-    await call('cloud_pull');
+    // v2.1.5 — 내려받기는 앱이 로그인 직후에 먼저 확인해 처리한다(여기서 따로 cloud_pull 하지 않는다)
+    busy(true, '클라우드 기록을 확인하는 중…');
     const done = await call('complete_onboarding', { nickname: '', api_key: '', weapon: onbPick.weapon, game: onbPick.game });
     busy(false);
     const mask = $('#onb-mask');
     if (mask) mask.classList.remove('show');
     if (done && done.state) applyState(done.state);
-    toast('클라우드 기록을 불러왔습니다 · 환영합니다', true, 4200);
+    toast((res && res.sync && res.sync.message) || '클라우드 기록을 불러왔습니다 · 환영합니다', true, 4200);
   }
 
   async function finishOnboarding(skip) {
