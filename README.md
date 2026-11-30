@@ -10,6 +10,18 @@ NEXON Open API 병영수첩(솔로/파티 RP · 랭크 컨디션 · 플레이 �
 
 **현재 버전 v2.1.2** — 실행 파일 `SA_Labs.exe`.
 
+**v2.2.0 C-1 — PaddleOCR 한국어 인식 엔진 도입 + 학습 도구 (로컬 작업, 릴리스 전).**
+① **새 엔진** — `korean_PP-OCRv5_mobile_rec`(ONNX 12.8MB)를 앱에 넣어 **칸 글자만** 인식합니다
+(검출 없이 화면 배치로 칸을 자르므로 빠르고 작은 한글에 강함 · 칸당 약 17~20ms).
+② **엔진 선택** — 설정 → F8 스크린샷 → **글자 인식 엔진**: `자동(PaddleOCR 우선)`(기본) / `Windows OCR`.
+새 엔진이 오류·빈 결과면 **자동으로 Windows OCR 로 넘어가고** 그 사유를 분석 결과에 남깁니다.
+③ **후처리 그대로** — 잡음 필터 · 투표 · 저장 이름 보정 · NEXON 확인은 기존 `party_lobby` 를 재사용합니다.
+④ **학습 도구** — 합성 데이터 생성(`synth.py`) · 라벨링 HTML(`label.py`) · fine-tune(`train.py`,
+`finetune_cpu.py`) · ONNX 변환(`export_onnx.py`) · 평가(`eval_onnx.py`) → `tools/ocr_train/train.md`.
+⑤ **한 바퀴 검증** — 합성 1,000장(학습 800·평가 200)으로 1에폭 학습 후 ONNX 변환·평가까지 실제로 돌렸습니다:
+완전 일치 **56.0% → 68.5%**, 글자 정확도 **88.05% → 92.95%** (같은 평가 200장).
+실제 정확도 90% 목표는 실제 스크린샷으로 학습하는 C-3 에서 진행합니다.
+
 **v2.1.2 — F8 OCR 4대 오인식 개선 (저장 닉네임 연결 · 잡음 필터 · 철자 · 특수문자).**
 ① **저장된 닉네임 연결** — 순위표·최근 파티원·프리셋·내 닉네임을 F8 분석에 넘깁니다. 투표 1위가
 저장된 이름과 OCR 한 글자 차이면(`메드` vs `데드`) 그 이름을 **NEXON 확인 후보에 더하고**, 실제 존재할
@@ -173,6 +185,8 @@ app/v150.py             테마·화면 배율·공식 맵 이미지·파티 맵 
 app/native_overlay.py   Win32 레이어드 투명 창 (GDI+ 렌더 · 클릭 통과 · 포커스 비탈취)
 app/overlay.py          인게임 오버레이 3종 스펙·기하·수명 관리
 app/party_lobby.py      대기실/10인 OCR 닉네임 파싱·보정·팀 분리·고정 파티 프리셋
+app/paddle_ocr.py       PaddleOCR 한국어 인식(rec-only) ONNX 엔진 · 엔진 설정·상태
+app/ocr_rects.py        닉네임 칸 좌표 (10인 16:9·4:3 / 대기실 이름·클랜) — 순수 함수
 app/scouting.py         상대 5명 병렬 스카우팅 (tier + 솔로/파티 매치목록 · 데미지 없음)
 app/nvapi_drs.py        NVAPI DRS (프로필에 설정 생성·저장 · 별도 프로세스)
 app/capture.py          PowerShell 화면 캡처 · Windows.Media.Ocr · 화면 지문
