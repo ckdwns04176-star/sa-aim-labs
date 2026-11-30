@@ -296,6 +296,21 @@ def test_v215_cloud_push_guard() -> None:
           str(_nicks((bucket["remote"] or {}).get("leaderboard"))))
 
 
+def test_v215_auth_login_sync() -> None:
+    """회원 로그인(설정·상단 로그인 창) 경로도 로그인 직후 클라우드를 먼저 확인한다."""
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v215i_"))
+    store, api = _api(tmp)
+    bucket = _bucket(REMOTE)
+    with _fake_cloud(bucket):
+        res = api.auth_login("me@x.com", "secret123")
+        check("v2.1.5 회원 로그인: 성공", bool(res.get("ok")), str(res)[:200])
+    check("v2.1.5 회원 로그인: 클라우드 순위표 3명 유지",
+          len(_nicks((bucket["remote"] or {}).get("leaderboard"))) == 3,
+          str(_nicks((bucket["remote"] or {}).get("leaderboard"))))
+    check("v2.1.5 회원 로그인: 기록을 로컬에 반영",
+          _nicks(store.leaderboard()) == ["가나", "다라", "마바"], str(_nicks(store.leaderboard())))
+
+
 # ======================================================================
 # 2) PC방 공용 PC — 다음 손님에게 로그인이 남는 문제
 # ======================================================================
