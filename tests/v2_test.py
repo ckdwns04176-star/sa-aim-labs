@@ -25,6 +25,10 @@ sys.path.insert(0, str(ROOT / "tests"))
 from v2_fixtures import build_state, check, mock_js, report, sample_barracks  # noqa: E402
 from v214_net_ssl import (test_v214_barracks_ssl, test_v214_net_ssl,  # noqa: E402
                           test_v214_pcbang_hints)
+from v215_cloud import (test_v215_cloud_first_sync, test_v215_cloud_merge_both,  # noqa: E402
+                        test_v215_cloud_no_remote, test_v215_cloud_push_guard,
+                        test_v215_cloud_race, test_v215_keep_off, test_v215_keep_on,
+                        test_v215_legacy_token_migration, test_v215_ui_keep_checkbox)
 
 SHOTS = ROOT / "tests" / "shots"
 SHOTS.mkdir(parents=True, exist_ok=True)
@@ -224,7 +228,10 @@ def test_auth() -> None:
     fake = FakeSupabase({"plan": "pro", "pro_until": "2027-01-01T00:00:00Z"})
     svc = auth_mod.AccountService(store, client_factory=lambda: fake)
     res = svc.sign_in("tester@example.com", "secret1")
-    check("로그인 → 세션 저장", res["ok"] and store.cloud().get("access_token") == "tok")
+    # v2.1.5 — 토큰은 cloud 대신 전용 보관소(메모리)에 둔다
+    check("로그인 → 세션 저장", res["ok"] and store.cloud_tokens().get("access_token") == "tok")
+    check("로그인 → 토큰을 data.json 에 저장하지 않음(기본: 유지 꺼짐)",
+          "tok" not in store.path.read_text(encoding="utf-8"))
     check("로그인 → subscriptions 등급 조회", res["plan"]["plan"] == "pro", str(res["plan"]))
     state = svc.state()
     check("계정 상태 signed_in·plan", state["signed_in"] and state["plan"]["plan"] == "pro")
@@ -434,7 +441,8 @@ def test_api() -> None:
           store.settings.get("nickname") == "테스트닉" and store.settings.get("theme") == "ice"
           and store.settings.get("ui_scale") == 115)
 
-    api.store.cloud().update({"email": "me@x.com", "access_token": "secret", "refresh_token": "r"})
+    api.store.set_cloud_tokens("secret", "r", keep=False)   # v2.1.5 — 토큰은 전용 보관소에
+    api.store.cloud().update({"email": "me@x.com"})
     api.store.settings["api_key"] = "test_key"
     from app import supabase_sync
     captured = {}
@@ -445,6 +453,8 @@ def test_api() -> None:
         def upsert_profile(self, token, user_id, payload):
             captured.update(payload)
             return {}
+        def get_profile(self, token, user_id):
+            return None            # v2.1.5 — 첫 동기화가 먼저 확인한다(클라우드 기록 없음)
         def refresh(self, token):
             return {"access_token": "t2"}
 
@@ -1128,6 +1138,7 @@ def test_v203_shutdown() -> None:
         api = Api(Store(tmp / "data.json"))
         api.store.update_settings({"auto_cloud": True})
         api._cloud_state = lambda: {"signed_in": True}
+        api._cloud_synced().set()      # v2.1.5 — 이 검사는 종료 시간만 본다(클라우드는 이미 동기화됨)
         api.cloud_push = lambda: time.sleep(2.0) or {"ok": True}
         return api
 
@@ -1224,6 +1235,8 @@ def test_v205_nvidia_single() -> None:
           if(window.renderUtils) renderUtils();
           if(window.showUtilTab) showUtilTab('system');}""")
         page.wait_for_timeout(500)
+        # v2.1.5 — 앱이 첫 실행 로그인 안내 모달을 띄우면 그 위로 클릭이 막힌다
+        page.evaluate("()=>{const m=document.getElementById('auth-mask'); if(m) m.classList.remove('show');}")
 
         apply_btns = page.eval_on_selector_all("#s-utils .util-card.nv [data-apply]", "els=>els.length")
         check("UI: 엔비디아 적용 버튼 1개", apply_btns == 1, str(apply_btns))
@@ -3198,7 +3211,11 @@ def main() -> int:
                test_v207_recover, test_v207_ui_text, test_v208_banners, test_v207_netopt,
                test_v207_audioeq, test_v207_share, test_v208_bytes, test_v209_bridge_json,
                test_v210_win32_signatures, test_v214_net_ssl, test_v214_pcbang_hints,
-               test_v214_barracks_ssl):
+               test_v214_barracks_ssl,
+               test_v215_cloud_first_sync, test_v215_cloud_merge_both, test_v215_cloud_no_remote,
+               test_v215_cloud_race, test_v215_cloud_push_guard,
+               test_v215_keep_off, test_v215_keep_on, test_v215_legacy_token_migration,
+               test_v215_ui_keep_checkbox):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
