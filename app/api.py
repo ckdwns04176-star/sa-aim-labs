@@ -3477,6 +3477,11 @@ class Api:
             if not os.access(folder, os.R_OK):
                 return self._err(f"폴더를 읽을 수 없습니다 · {folder}")
         self.store.update_settings({"f8_watch_dir": value})
+        # v2.1.3 2-1 — 옛 감시기를 그냥 버리면 옛 스레드가 계속 폴더를 훑어
+        # 스레드가 2개(이상)로 늘어난다. 교체 전에 멈추고 끝나기를 기다린다.
+        old = self._f8
+        if old is not None:
+            old.stop()
         self._f8 = None
         self.start_f8_watch()
         return {"ok": True, "state": self._build_state(),

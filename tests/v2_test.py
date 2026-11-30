@@ -2942,6 +2942,71 @@ def test_v210_ui_matchboard() -> None:
         browser.close()
 
 
+# ======================================================================
+# v2.1.3 — F8 감시 스레드 (중복 생성 · 재시작 · 예외 재시도 · 동시 접근)
+# ======================================================================
+def _v213_analyze(seen: list, *, delay: float = 0.0, fail: bool = False,
+                  started: "threading.Event | None" = None):
+    """F8 감시 테스트용 가짜 analyze — 호출 기록 · 지연 · 예외를 마음대로."""
+    def analyze(path: str) -> dict:
+        seen.append(Path(path).name)
+        if started is not None:
+            started.set()
+        if delay:
+            time.sleep(delay)
+        if fail:
+            raise RuntimeError("OCR 실패")
+        return {"ok": True, "screen": "lobby_party", "label": "파티랭크 대기실",
+                "names": ["A"], "message": "1/5명 인식"}
+    return analyze
+
+
+def _v213_threads() -> list:
+    return [t for t in threading.enumerate()
+            if t.name == "sa-f8-watch" and t.is_alive()]
+
+
+def test_v213_dir_change() -> None:
+    """v2.1.3 2-1 — 폴더를 바꾸면 옛 감시 스레드가 살아 남아 2개가 된다."""
+    from app import api as api_mod, f8watch, paths
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v213_dir_"))
+    for name in ("one", "two"):
+        (tmp / name).mkdir()
+    seen: list[str] = []
+    saved_data_dir = paths.data_dir
+    paths.data_dir = lambda: tmp / "data"          # 감시 기록은 임시 폴더에만 쓴다
+    try:
+        api = api_mod.Api(Store(tmp / "data" / "data.json"))
+        # 새 감시기를 만드는 f8_set_dir 경로도 가짜 분석기를 쓰게 한다.
+        api._f8_analyze = _v213_analyze(seen)
+        api._f8_publish = lambda result: None
+        api._f8 = f8watch.ScreenshotWatcher(
+            analyze=api._f8_analyze, on_result=api._f8_publish,
+            folder_provider=api.f8_dir, data_dir=tmp / "f8")
+        api.start_f8_watch()
+        check("v2.1.3 폴더 변경: 시작 후 감시 스레드 1개", len(_v213_threads()) == 1,
+              str(_v213_threads()))
+
+        api.f8_set_dir(str(tmp / "one"))
+        api.f8_set_dir(str(tmp / "two"))
+        time.sleep(0.4)
+        alive = _v213_threads()
+        check("v2.1.3 폴더 변경: 감시 스레드 1개만 남음", len(alive) == 1, str(alive))
+
+        (tmp / "two" / "new.jpg").write_bytes(b"y" * 200)
+        api._f8.rescan()
+        check("v2.1.3 폴더 변경: 새 파일 분석 1회", seen == ["new.jpg"], str(seen))
+
+        api.stop_f8_watch()
+        time.sleep(0.3)
+        check("v2.1.3 폴더 변경: 정지하면 감시 스레드 0개", _v213_threads() == [],
+              str(_v213_threads()))
+    finally:
+        paths.data_dir = saved_data_dir
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_api,
@@ -2982,6 +3047,13 @@ def main() -> int:
         import traceback
         traceback.print_exc()
         check("test_v208_ui_banners 실행", False, str(exc))
+    for fn in (test_v213_dir_change,):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
     try:
         shots = test_ui()
         print("screenshots:", len(shots))
