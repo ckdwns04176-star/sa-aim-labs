@@ -3367,7 +3367,7 @@ def test_v220_ui_ocr() -> None:
     check("v220 UI: 엔진 저장 버튼", 'data-act="ocr-engine-save"' in bridge
           and "ocr_engine: value" in bridge)
     check("v220 UI: 엔진 상태 안내", "PaddleOCR" in bridge and "모델" in bridge)
-    check("v220 UI: 자동 설명 문구", "오류가 나면 Windows OCR" in bridge)
+    check("v220 UI: 자동 설명 문구", "Windows OCR" in bridge and "넘어갑니다" in bridge)
 
 
 # ======================================================================
@@ -3932,7 +3932,8 @@ def test_v221_matchboard_fit() -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--no-sandbox"])
         try:
-            for width, height in ((1440, 880), (1280, 620)):
+            # v2.2.2 — 카드 높이를 줄여 1440×880 은 물론 1280×620 에서도 스크롤 없이 한 화면에 들어간다
+            for width, height in ((1440, 880), (1280, 740), (1280, 620)):
                 page = browser.new_page(viewport={"width": width, "height": height})
                 errors: list[str] = []
                 page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -3952,8 +3953,8 @@ def test_v221_matchboard_fit() -> None:
                 check(f"v2.2.1 보드({height}px): 세로 스크롤 허용",
                       info.get("overflow") == "auto", str(info.get("overflow")))
                 check(f"v2.2.1 보드({height}px): 10줄", info.get("rows") == 10, str(info.get("rows")))
-                check(f"v2.2.1 보드({height}px): 줄이 찌그러지지 않음",
-                      all(h >= 96 for h in info.get("heights") or []), str(info.get("heights")))
+                check(f"v2.2.2 보드({height}px): 줄이 찌그러지지 않음 (최소 80px)",
+                      all(h >= 80 for h in info.get("heights") or []), str(info.get("heights")))
                 check(f"v2.2.1 보드({height}px): 줄 내용 잘림 없음",
                       info.get("clipped") == 0, str(info.get("clipped")))
                 reach = page.evaluate(
@@ -4016,6 +4017,316 @@ def test_v221_matchboard_fit() -> None:
             browser.close()
 
 
+
+# ======================================================================
+# v2.2.2 — 10인 보드 높이 · 팀별 ACE · 닉네임 병영주소 통일 · 설정 리뉴얼
+# ======================================================================
+def test_v222_matchboard_fit() -> None:
+    """v2.2.2 — 1440×880 은 15px 이상 여유, OS 배율 115%에서도 스크롤 없이."""
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True}
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        try:
+            for width, height, zoom, label in ((1440, 880, None, "1440×880"),
+                                               (1380, 862, "1.15", "115%")):
+                page = browser.new_page(viewport={"width": width, "height": height})
+                page.add_init_script(mock_js(state))
+                page.goto((ROOT / "ui" / "index.html").as_uri())
+                page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+                page.wait_for_timeout(600)
+                if zoom:
+                    page.evaluate("z=>{document.body.style.zoom=z}", zoom)
+                page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+                page.click('.nav-item[data-screen="matchboard"]')
+                page.wait_for_timeout(350)
+                page.click('#mb-mode button[data-mode="match10"]')
+                page.wait_for_timeout(500)
+                z = float(zoom or 1)
+                info = page.evaluate(
+                    """()=>{const box=document.getElementById('mb-match10');
+                         const rows=[...document.querySelectorAll('#mb-match10 .mb-row')];
+                         const board=box.querySelector('.mb-board');
+                         const last=rows[rows.length-1].getBoundingClientRect();
+                         return {boxH:box.clientHeight, scroll:box.scrollHeight-box.clientHeight,
+                           free:box.getBoundingClientRect().bottom-last.bottom,
+                           boardH:board.getBoundingClientRect().height,
+                           rows:rows.map(r=>r.getBoundingClientRect().height),
+                           clipped:rows.filter(r=>r.scrollHeight>r.clientHeight+1).length,
+                           screen:document.getElementById('s-matchboard').scrollHeight
+                             -document.getElementById('s-matchboard').clientHeight};}""")
+                if zoom:
+                    # body zoom 은 getBoundingClientRect 값만 배율만큼 키운다 → 배율로 나눈다
+                    overflow = (info["boardH"] / z) - info["boxH"]
+                    check(f"v2.2.2 보드({label}): 스크롤 없음", overflow <= 1 and info["screen"] <= 1,
+                          f"넘침 {round(overflow, 1)}px · {info['screen']}px")
+                else:
+                    free = info["free"] / z
+                    check(f"v2.2.2 보드({label}): 여유 15px 이상", free >= 15, f"여유 {round(free, 1)}px")
+                    check(f"v2.2.2 보드({label}): 스크롤 없음", info["scroll"] == 0 and info["screen"] == 0,
+                          str(info["scroll"]))
+                check(f"v2.2.2 보드({label}): 카드 잘림 없음", info["clipped"] == 0, str(info["clipped"]))
+                check(f"v2.2.2 보드({label}): 카드 높이 120px 이하",
+                      all(h / z <= 121 for h in info["rows"]), str([round(h / z) for h in info["rows"]]))
+                page.close()
+        finally:
+            browser.close()
+
+
+def test_v222_ace() -> None:
+    """v2.2.2 — 팀별 K/D 최고 선수 1명 ACE (솔로+파티 10판 미만 제외 · 동률은 판수)."""
+    from app import api as api_mod
+
+    def card(name, solo_kd, solo_games, party_kd=None, party_games=0, error=None):
+        item = {"name": name,
+                "solo": {"tier": "마스터 I", "rp": 3000, "win": 52.0, "kd": solo_kd, "games": solo_games},
+                "party": {"tier": "언랭크", "rp": 0, "win": None, "kd": party_kd, "games": party_games}}
+        if error:
+            item["error"] = error
+        return item
+
+    team = [card("에이스", 58.0, 6, 60.0, 6),     # 12판 · 가중 59.0 → ACE
+            card("저표본", 95.0, 3),              # 3판 → 후보 아님
+            card("보통", 40.0, 20),
+            card("오류", 90.0, 30, error="조회 시간 초과")]  # 오류 카드 제외
+    ace = api_mod._mb_mark_ace(team)
+    check("v2.2.2 ACE: K/D 최고 선수", ace is not None and ace["name"] == "에이스", str(ace and ace.get("name")))
+    check("v2.2.2 ACE: 솔로+파티 가중 K/D", ace and abs(float(ace.get("kd_total")) - 59.0) < 0.2,
+          str(ace and ace.get("kd_total")))
+    check("v2.2.2 ACE: 10판 미만은 후보 아님",
+          not any(c.get("ace") for c in team if c["name"] == "저표본"), str([c.get("ace") for c in team]))
+    check("v2.2.2 ACE: 오류 카드는 제외", not any(c.get("ace") for c in team if c["name"] == "오류"))
+    kd, games = api_mod._mb_kd_combined(team[0])
+    check("v2.2.2 ACE: 합산 판수", games == 12 and abs(kd - 59.0) < 0.2, f"{kd}/{games}")
+
+    tie = [card("짧음", 50.0, 10), card("김", 50.0, 14)]
+    check("v2.2.2 ACE: 동률이면 판수 많은 쪽", api_mod._mb_mark_ace(tie)["name"] == "김")
+    check("v2.2.2 ACE: 후보가 없으면 뱃지 없음",
+          api_mod._mb_mark_ace([card("새내기", 70.0, 4)]) is None)
+
+    from app.store import Store
+
+    store = Store(Path(tempfile.mkdtemp(prefix="sa_ace_")) / "data.json")
+    app = api_mod.Api(store=store)
+    ours = [card("상단1", 55.0, 20), card("상단2", 61.0, 12)]
+    theirs = [card("하단1", 48.0, 30), card("하단2", 49.0, 30)]
+    payload = app._mb_board_payload("match10", ours + theirs, "", "f8-live", [],
+                                    split={"ours": ours, "theirs": theirs})
+    check("v2.2.2 ACE: 페이로드에 팀별 aces", set((payload.get("aces") or {}).keys()) == {"ours", "theirs"},
+          str(payload.get("aces")))
+    check("v2.2.2 ACE: 상단 ACE = 상단2", (payload["aces"]["ours"] or {}).get("name") == "상단2",
+          str(payload["aces"].get("ours")))
+    check("v2.2.2 ACE: 하단 ACE = 하단2", (payload["aces"]["theirs"] or {}).get("name") == "하단2",
+          str(payload["aces"].get("theirs")))
+    check("v2.2.2 ACE: 카드에 ace 표시",
+          [bool(c.get("ace")) for c in payload["teams"]["ours"]["players"]] == [False, True],
+          str([c.get("ace") for c in payload["teams"]["ours"]["players"]]))
+    lobby = app._mb_board_payload("lobby", ours, "", "leaderboard", [])
+    check("v2.2.2 ACE: 대기실 5인에는 뱃지 없음", not (lobby.get("aces") or {}),
+          str(lobby.get("aces")))
+
+
+def test_v222_nick_input() -> None:
+    """v2.2.2 — 모든 닉네임 칸이 병영수첩 주소(…SA)를 같은 방식으로 받는다."""
+    from app import api as api_mod
+
+    SN = "96E8A3306F1061D2SA"
+    URL = f"https://barracks.sa.nexon.com/{SN}/detail"
+
+    class FakeResolver:
+        def __init__(self):
+            self.saved = []
+
+        def lookup_sn(self, sn):
+            if barracks_mod.parse_sn(sn) == SN:
+                return {"ok": True, "nickname": "주소닉", "sn": SN}
+            return {"ok": False, "reason": "찾지 못했습니다"}
+
+        def remember_url(self, text):
+            self.saved.append(text)
+
+    class FakeClient:
+        def user_name_of(self, ouid):
+            return "오우아이디닉"
+
+        def resolve_ouid(self, name):
+            return "O" * 32
+
+    from app import barracks as barracks_mod
+    from app.store import Store
+
+    store = Store(Path(tempfile.mkdtemp(prefix="sa_nick_")) / "data.json")
+    app = api_mod.Api(store=store)
+    fake = FakeResolver()
+    app._barracks_resolver = lambda: fake  # type: ignore[assignment]
+    app._client = lambda *a, **k: FakeClient()  # type: ignore[assignment]
+
+    check("v2.2.2 닉네임: 평범한 닉네임 그대로", app._nick_from_input("스나이퍼01")[0] == "스나이퍼01")
+    check("v2.2.2 닉네임: 12자 제한", app._nick_from_input("가" * 20)[0] == "가" * 12)
+    name, note = app._nick_from_input(URL)
+    check("v2.2.2 닉네임: 병영수첩 주소 → 닉네임", name == "주소닉" and "병영수첩" in note, f"{name} / {note}")
+    check("v2.2.2 닉네임: ID 만 붙여도", app._nick_from_input(SN)[0] == "주소닉")
+    check("v2.2.2 닉네임: ouid 도 닉네임으로", app._nick_from_input("A" * 32)[0] == "오우아이디닉")
+    try:
+        app._nick_from_input("https://barracks.sa.nexon.com/")
+        bad = False
+    except ValueError as exc:
+        bad = "ID" in str(exc) or "병영수첩" in str(exc)
+    check("v2.2.2 닉네임: ID 없는 주소는 안내 문구", bad)
+    check("v2.2.2 닉네임: 빈 값 + allow_empty", app._nick_from_input("", allow_empty=True) == ("", ""))
+    multi = app._nicks_from_inputs(f"스나이퍼01, {URL}\n시티렉")
+    check("v2.2.2 닉네임: 여러 명에 주소 섞기", multi == ["스나이퍼01", "주소닉", "시티렉"], str(multi))
+    app.save_settings({"nickname": URL})
+    check("v2.2.2 닉네임: 설정 저장도 주소 → 닉네임", store.settings.get("nickname") == "주소닉",
+          str(store.settings.get("nickname")))
+    app.complete_onboarding({"nickname": URL, "api_key": ""})
+    check("v2.2.2 닉네임: 온보딩도 같은 규칙", store.settings.get("nickname") == "주소닉",
+          str(store.settings.get("nickname")))
+    app.save_account(0, URL, "")
+    check("v2.2.2 닉네임: 계정 칸도 같은 규칙",
+          (store.accounts_state().get("items") or [{}])[0].get("nickname") == "주소닉",
+          str(store.accounts_state()))
+
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    for el in ("lb-nick", "duo-nick", "onb-nick", "cmp-left", "cmp-right", "scout-nicks"):
+        block = html[html.index(f'id="{el}"'):][:260]
+        check(f"v2.2.2 닉네임: {el} 안내 문구에 병영수첩", "병영수첩" in block, block[:80])
+
+
+def test_v222_ui_settings() -> None:
+    """v2.2.2 — 설정 리뉴얼: 왼쪽 카테고리 · 검색 · 1열 리스트 · 하단 버튼."""
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True}
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1440, "height": 880})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(600)
+        page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+        page.evaluate("()=>AL.openSettings()")
+        page.wait_for_timeout(500)
+
+        tabs = page.eval_on_selector_all("#set-tabs [data-set-tab]", "els=>els.map(e=>e.dataset.setTab)")
+        check("v2.2.2 설정: 왼쪽 카테고리 6개", tabs == ["api", "cloud", "f8", "ocr", "run", "more"], str(tabs))
+        groups = page.eval_on_selector_all("#set-tabs .grp", "els=>els.map(e=>e.textContent)")
+        check("v2.2.2 설정: 카테고리 묶음 4개",
+              groups == ["계정 · 연결", "F8 스크린샷", "전적 · 알림", "앱 · 시스템"], str(groups))
+        check("v2.2.2 설정: 툴바(초기화·저장소·검색)",
+              page.evaluate("()=>!!document.querySelector('#set-reset-all')"
+                            " && !!document.querySelector('[data-act=\"open-folder\"]')"
+                            " && !!document.querySelector('#set-search')") is True)
+        rows = page.evaluate("()=>document.querySelectorAll('#set-api .set-item').length")
+        check("v2.2.2 설정: 1열 리스트", rows >= 3, str(rows))
+        check("v2.2.2 설정: 중첩 카드 없음",
+              page.evaluate("()=>document.querySelectorAll('#set-panes .set-card').length") == 0)
+        check("v2.2.2 설정: 각 줄 = 제목+컨트롤",
+              page.evaluate("""()=>[...document.querySelectorAll('#set-api .set-item')]
+                .every(it=>it.querySelector('.t') && it.querySelector('.ctl'))""") is True)
+
+        page.click('#set-tabs [data-set-tab="run"]')
+        page.wait_for_timeout(250)
+        check("v2.2.2 설정: 전적 카테고리로 이동",
+              page.evaluate("()=>getComputedStyle(document.getElementById('set-run')).display!=='none'") is True)
+        check("v2.2.2 설정: breadcrumb", "전적" in page.inner_text("#set-crumb"), page.inner_text("#set-crumb"))
+        page.click('#set-tabs [data-set-tab="ocr"]')
+        page.wait_for_timeout(300)
+        check("v2.2.2 설정: OCR 카테고리 → 글자 인식 칸",
+              page.evaluate("()=>{const el=document.getElementById('set-ocr-item');"
+                            "const r=el.getBoundingClientRect();return r.top>0&&r.bottom<innerHeight;}") is True)
+
+        page.click('#set-tabs [data-set-tab="api"]')
+        page.fill("#set-search", "테마")
+        page.wait_for_timeout(300)
+        hit = page.evaluate("""()=>{const vis=[...document.querySelectorAll('#set-panes .set-item:not(.hide)')];
+          return {n:vis.length, ok:vis.every(e=>e.textContent.includes('테마'))};}""")
+        check("v2.2.2 설정: 검색 실시간 필터", hit["n"] >= 1 and hit["ok"], str(hit))
+        page.fill("#set-search", "없는설정zzz")
+        page.wait_for_timeout(300)
+        check("v2.2.2 설정: 결과 없음 안내",
+              page.evaluate("()=>!document.getElementById('set-none').hidden") is True)
+        page.fill("#set-search", "")
+        page.wait_for_timeout(200)
+        check("v2.2.2 설정: 검색 비우면 복귀",
+              page.evaluate("()=>document.getElementById('set-none').hidden") is True)
+
+        check("v2.2.2 설정: 하단 되돌리기/적용/확인",
+              page.evaluate("()=>!!document.querySelector('#set-revert') && !!document.querySelector('#set-apply')"
+                            " && !!document.querySelector('#set-save')") is True)
+        page.click('#set-tabs [data-set-tab="f8"]')
+        page.wait_for_timeout(200)
+        page.fill("#set-f8-dir", "D:/Temp")
+        page.click("#set-reset-all")
+        page.wait_for_timeout(250)
+        check("v2.2.2 설정: 설정 초기화는 화면만",
+              page.evaluate("()=>document.getElementById('set-f8-dir').value") == ""
+              and page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='save_settings').length") == 0)
+        check("v2.2.2 설정: 오류 없음", not errors, str(errors[:1]))
+        page.screenshot(path=str(SHOTS / "v222-settings.png"))
+        browser.close()
+
+
+def test_v222_ui_ace() -> None:
+    """v2.2.2 — 화면에 팀별 ACE 뱃지가 한 장씩 붙는다."""
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True}
+
+    def card(name, i, team, ace=False):
+        item = {"name": name, "clan": "리드", "weapon": "sniper", "team": team, "slot": i,
+                "solo": {"tier": "마스터 I", "rp": 3000 + i, "win": 52.0, "kd": 50.0, "games": 20},
+                "party": {"tier": "언랭크", "rp": 0, "win": None, "kd": None, "games": 0},
+                "recent": ["W", "L", "W"], "games": 20}
+        if ace:
+            item.update({"ace": True, "ace_games": 20, "kd_total": 55.5})
+        return item
+
+    ours = [card(f"상단{i}", i, "ours", ace=(i == 2)) for i in range(5)]
+    theirs = [card(f"하단{i}", i, "theirs", ace=(i == 0)) for i in range(5)]
+    board = {"mode": "match10", "source": "f8", "at": "2026-12-01T05:00:00",
+             "maps": {"picks": [], "bans": [], "sample": 0}, "players": ours + theirs,
+             "teams": {"ours": {"label": "상단 5명", "role": "우리 팀", "players": ours},
+                       "theirs": {"label": "하단 5명", "role": "상대 팀", "players": theirs}}}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1440, "height": 880})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(600)
+        page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+        page.evaluate("p=>{window.AL.showMatchBoard('match10', p, 'f8');}", board)
+        page.wait_for_timeout(500)
+        badges = page.eval_on_selector_all("#mb-match10 .mb-ace", "els=>els.map(e=>e.textContent.trim())")
+        check("v2.2.2 ACE UI: 뱃지 2개", badges == ["ACE", "ACE"], str(badges))
+        where = page.evaluate("""()=>{const rows=[...document.querySelectorAll('#mb-match10 .mb-row')];
+          return rows.map((r,i)=>r.querySelector('.mb-ace')?i:null).filter(v=>v!==null);}""")
+        check("v2.2.2 ACE UI: 상단 3번째 · 하단 1번째", where == [2, 5], str(where))
+        title = page.eval_on_selector("#mb-match10 .mb-ace", "el=>el.title") or ""
+        check("v2.2.2 ACE UI: 뱃지 설명에 K/D", "55.5" in title, title)
+        check("v2.2.2 ACE UI: 오류 없음", not errors, str(errors[:1]))
+        page.screenshot(path=str(SHOTS / "v222-match10-ace.png"))
+        browser.close()
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_api,
@@ -4059,6 +4370,14 @@ def main() -> int:
                test_v220_tools, test_v220_ui_ocr,
                test_v221_f8_teams_scout, test_v221_matchboard_requery,
                test_v221_layout_fallback, test_v221_matchboard_fit):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
+    for fn in (test_v222_matchboard_fit, test_v222_ace, test_v222_nick_input,
+               test_v222_ui_settings, test_v222_ui_ace):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

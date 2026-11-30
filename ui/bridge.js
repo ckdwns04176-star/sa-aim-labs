@@ -1242,6 +1242,92 @@
       <div class="toggle ${on ? '' : 'off'}" data-toggle="${key}" role="switch" style="cursor:pointer"><i></i></div></div>`;
   }
 
+  /* ================= v2.2.2 설정 리뉴얼 =================
+     왼쪽 카테고리 · 상단 툴바(초기화 / 저장소 / 검색) · 오른쪽 1열 리스트.
+     예전 중첩 카드(.set-card)를 걷어내고 `제목 + 1줄 설명 + 오른쪽 컨트롤` 만 남긴다. */
+  function setItem(title, desc, ctl, opts) {
+    const o = opts || {};
+    return `<div class="set-item${o.cls ? ' ' + o.cls : ''}"${o.id ? ` id="${o.id}"` : ''}>`
+      + `<div class="tx"><div class="t">${title}</div>${desc ? `<div class="d">${desc}</div>` : ''}</div>`
+      + `<div class="ctl">${ctl || ''}</div></div>`;
+  }
+  function setSwitch(key, on) {
+    return `<div class="switch ${on ? 'on' : ''}" data-switch="${key}" role="switch" aria-checked="${on ? 'true' : 'false'}"><i></i></div>`;
+  }
+  function setInp(id, value, opts) {
+    const o = opts || {};
+    return `<input id="${id}" class="inp" ${o.type ? `type="${o.type}"` : 'type="text"'} value="${escAttr(value == null ? '' : value)}" `
+      + `placeholder="${escAttr(o.placeholder || '')}" ${o.maxlength ? `maxlength="${o.maxlength}"` : ''} `
+      + `autocomplete="off" spellcheck="false"${o.style ? ` style="${o.style}"` : ''}>`;
+  }
+  function setNote(html) {
+    return `<div class="set-note-line">${html}</div>`;
+  }
+  /* 카테고리 이름 — 왼쪽 메뉴·crumbs 가 같이 쓴다 */
+  const SET_TABS = {
+    api: { group: '계정 · 연결', name: '서든어택 계정', pane: 'api' },
+    cloud: { group: '계정 · 연결', name: '클라우드 · 백업', pane: 'cloud' },
+    f8: { group: 'F8 스크린샷', name: '폴더 · 감지', pane: 'f8' },
+    ocr: { group: 'F8 스크린샷', name: '글자 인식 OCR', pane: 'f8', focus: 'set-ocr-item' },
+    run: { group: '전적 · 알림', name: '전적 최신화 · 알림', pane: 'run' },
+    more: { group: '앱 · 시스템', name: '앱 · 데이터', pane: 'more' },
+  };
+  let SET_CUR = 'api';
+
+  function setTab(tab, opts) {
+    const key = SET_TABS[tab] ? tab : 'api';
+    SET_CUR = key;
+    const info = SET_TABS[key];
+    $$('#set-tabs [data-set-tab]').forEach((b) => b.classList.toggle('on', b.dataset.setTab === key));
+    $$('#set-panes .set-pane').forEach((p) => p.classList.toggle('on', p.dataset.pane === info.pane));
+    const crumb = $('#set-crumb');
+    if (crumb) crumb.textContent = `${info.group} / ${info.name}`;
+    if (info.focus) {
+      const el = $('#' + info.focus);
+      if (el) {
+        try { el.scrollIntoView({ block: 'center' }); } catch (e) { /* 미리보기 환경 */ }
+        el.classList.add('hl');
+        setTimeout(() => el.classList.remove('hl'), 900);
+      }
+    } else if (!(opts || {}).keepScroll) {
+      const box = $('#set-panes');
+      if (box) box.scrollTop = 0;
+    }
+    setFilter($('#set-search') ? $('#set-search').value : '');
+  }
+
+  /* 설정 검색 — 지금 고른 카테고리 안에서 실시간으로 걸러 낸다 (없으면 다른 카테고리로) */
+  function setFilter(query) {
+    const q = String(query || '').trim().toLowerCase();
+    let hits = 0;
+    let total = 0;
+    $$('#set-panes .set-pane').forEach((pane) => {
+      let paneHits = 0;
+      $$('.set-item', pane).forEach((item) => {
+        const text = String(item.textContent || '').toLowerCase();
+        const ok = !q || text.indexOf(q) >= 0;
+        item.classList.toggle('hide', !ok);
+        if (ok) paneHits += 1;
+      });
+      total += paneHits;
+      if (pane.dataset.pane === (SET_TABS[SET_CUR] || {}).pane) hits = paneHits;
+    });
+    const none = $('#set-none');
+    if (none) none.hidden = !(q && total === 0);
+    if (q && hits === 0 && total > 0) {
+      const first = $$('#set-panes .set-pane').find((p) => $$('.set-item:not(.hide)', p).length);
+      if (first) {
+        const key = Object.keys(SET_TABS).find((k) => SET_TABS[k].pane === first.dataset.pane) || 'api';
+        SET_CUR = key;
+        $$('#set-tabs [data-set-tab]').forEach((b) => b.classList.toggle('on', b.dataset.setTab === key));
+        $$('#set-panes .set-pane').forEach((p) => p.classList.toggle('on', p === first));
+        const crumb = $('#set-crumb');
+        if (crumb) crumb.textContent = `${SET_TABS[key].group} / ${SET_TABS[key].name}`;
+      }
+    }
+    return { hits, total };
+  }
+
   function renderSettings(st) {
     const set = (st && st.settings) || {};
     const nexon = (st && st.nexon) || {};
@@ -1259,37 +1345,30 @@
     const ocrChoices = ocr.choices || [{ value: 'auto', label: '자동(PaddleOCR 우선)' },
                                        { value: 'windows', label: 'Windows OCR' }];
 
-    /* ---------- 계정 · 화면 ---------- */
+    /* ---------- 계정 · 연결 / 서든어택 계정 ---------- */
     const api = $('#set-api');
     if (api) {
-      api.innerHTML = `
-        <div class="card-hd" style="padding:0">
-          <div><div class="card-title"><span class="bar"></span>서든 닉네임 · 화면</div>
-            <div class="card-sub">병영수첩 · 친구 순위표 · 테마 · 배율</div></div>
-        </div>
-        ${inputRow('set-nick', '서든어택 닉네임', set.nickname || '', { maxlength: 12 })}
-        <div class="acct-bar" id="set-accounts" style="margin:2px 0 8px"></div>
-        <div class="field" style="margin-top:4px"><label>테마</label>
-          <div class="pill-seg" id="set-theme">
-            ${(st.themes || []).map((t) => `<button type="button" data-theme-key="${t.key}" class="${st.theme === t.key ? 'on' : ''}"><i style="background:${t.hex || '#8B96A8'}"></i>${t.name}</button>`).join('')}
-            <span class="pill-thumb"></span>
-          </div>
-        </div>
-        <div class="set-note" style="margin-top:4px">화면 배율은 <b>100% 고정</b>입니다 · 글씨가 작다는 건의가 있으면 다음 버전에서 조절할 수 있게 합니다</div>
-        <div class="set-note" style="margin-top:8px">
-          마지막 병영수첩 최신화 <b>${nexon.last_barracks_at ? String(nexon.last_barracks_at).replace('T', ' ').slice(0, 16) : '—'}</b> · 출처 Data based on NEXON Open API
-        </div>
-        <div class="set-actions">
-          <button class="btn btn-primary" data-act="save-nick">저장 · 조회</button>
-          <button class="btn btn-ghost" data-act="save-goals">목표 저장</button>
-        </div>`;
+      api.innerHTML = [
+        setItem('서든어택 닉네임',
+          '닉네임 또는 <b>병영수첩 주소</b>(barracks.sa.nexon.com/…)를 그대로 붙여넣어도 됩니다',
+          `${setInp('set-nick', set.nickname || '', { maxlength: 120, placeholder: '닉네임 또는 병영수첩 주소' })}
+           <button class="btn btn-primary" data-act="save-nick">저장 · 조회</button>`),
+        setItem('계정 전환', '한 PC 에서 여러 서든 계정을 오가며 봅니다', '<div class="acct-bar" id="set-accounts"></div>'),
+        setItem('테마', '앱 전체 포인트 색을 고릅니다',
+          `<div class="pill-seg" id="set-theme">
+             ${(st.themes || []).map((t) => `<button type="button" data-theme-key="${t.key}" class="${st.theme === t.key ? 'on' : ''}"><i style="background:${t.hex || '#8B96A8'}"></i>${t.name}</button>`).join('')}
+             <span class="pill-thumb"></span>
+           </div>`),
+        setItem('전적 최신화', '지금 병영수첩을 새로 읽어 최근 100판을 받아 옵니다',
+          `<button class="btn btn-ghost" data-act="refresh-now">지금 최신화</button>`),
+        setNote(`마지막 병영수첩 최신화 <b>${nexon.last_barracks_at ? String(nexon.last_barracks_at).replace('T', ' ').slice(0, 16) : '—'}</b> · 출처 Data based on NEXON Open API`)
+      ].join('');
+      requestAnimationFrame(() => syncPill($('#set-theme')));
+      const setAcct = $('#set-accounts');
+      if (setAcct) setAcct.innerHTML = acctBarHTML(st, false);
     }
 
-    requestAnimationFrame(() => syncPill($('#set-theme')));
-    const setAcct = $('#set-accounts');
-    if (setAcct) setAcct.innerHTML = acctBarHTML(st, false);
-
-    /* ---------- F8 스크린샷 ---------- */
+    /* ---------- F8 스크린샷 / 폴더 · 감지 + 글자 인식 OCR ---------- */
     const f8pane = $('#set-f8');
     if (f8pane) {
       const last = f8.last || null;
@@ -1297,147 +1376,101 @@
       const folder = f8.folder || '';
       const enabled = f8.running !== false;
       const supported = f8.supported !== false;
-      f8pane.innerHTML = `
-        <div class="card-hd" style="padding:0">
-          <div><div class="card-title"><span class="bar"></span>F8 스크린샷 자동 분석</div>
-            <div class="card-sub">게임에서 F8 을 누르면 대기실 5인 · 10인 화면을 읽어 매치 보드로 넘깁니다</div></div>
-          <span class="ustate ${enabled ? 'on' : 'warn'}">${enabled ? '감시 중' : '꺼짐'}</span>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
-          ${switchRow('f8_watch_enabled', '자동 분석 켜기', '새 스크린샷이 완성되면 한 번만 읽고 앱 탭만 매치 보드로 바꿉니다 (게임 창은 건드리지 않음)', enabled)}
-          <div class="field"><label>감시 폴더</label>
-            <input id="set-f8-dir" class="key-input" style="width:100%" placeholder="내 문서\\SuddenAttack\\ScreenShot" value="${escAttr(folder)}">
-            <div class="set-note">비워 두면 <b>내 문서\\SuddenAttack\\ScreenShot</b> 을 씁니다 · 서든어택 기본 스크린샷 폴더</div>
-          </div>
-          <div class="field"><label>글자 인식 엔진</label>
-            <select id="set-ocr-engine" class="key-input" style="width:100%">
-              ${ocrChoices.map((c) => `<option value="${escAttr(c.value)}" ${c.value === ocrEngine ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
-            </select>
-            <div class="set-note">
-              기본은 <b>Windows OCR</b> 입니다(가장 안전한 경로).
-              <b>자동</b>은 PaddleOCR(한국어 인식 모델 내장)로 먼저 읽고, 오류가 나면 Windows OCR 로 넘어갑니다.
-              · PaddleOCR: ${ocr.paddle_available ? `<b>사용 가능</b> (모델 ${ocr.model_mb || 0}MB)` : '모델 없음'}
-              · Windows OCR: ${ocr.windows_available ? '사용 가능' : '미지원 환경'}
-            </div>
-          </div>
-          <div class="set-actions" style="margin:0">
-            <button class="btn btn-primary" data-act="ocr-engine-save">엔진 저장</button>
-            <button class="btn btn-ghost" data-act="f8-save">폴더 저장</button>
-            <button class="btn btn-ghost" data-act="f8-now">지금 분석</button>
-            <button class="btn btn-ghost" data-act="f8-folder">폴더 열기</button>
-            <button class="btn btn-ghost" data-act="f8-default">기본 폴더</button>
-          </div>
-          <div class="set-note">
-            ${supported ? '' : 'F8 분석은 Windows 에서만 동작합니다 (Windows 내장 한국어 OCR 사용)<br>'}
-            ${last ? `마지막 분석 · <b>${esc(last.label || last.screen || '—')}</b> ${lastAt} · ${esc(last.message || '')}` : '아직 분석한 스크린샷이 없습니다 · 서든에서 F8 을 한 번 눌러 보세요'}
-            ${f8.exists === false ? '<br>폴더가 아직 없습니다 · F8 을 누르면 서든이 폴더를 만듭니다' : ''}
-          </div>
-          <div class="set-sub">고정 5인 파티 프리셋</div>
-          <div class="set-row2">
-            <input id="ov-preset-name" class="key-input" maxlength="20" placeholder="프리셋 이름 (예: 새벽 고정팟)">
-            <button class="btn btn-cyan" data-act="preset-save">현재 5명 저장</button>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:4px">
-            ${presets.length ? presets.map((p) => `<div class="preset-line"><b>${esc(p.name)}</b><span class="mini">${p.count}명 · ${esc((p.members || []).join(', '))}</span><span class="sp"></span>
-              <button class="btn btn-ghost" data-preset-load="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">불러오기</button>
-              <button class="btn btn-ghost" data-preset-del="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">삭제</button></div>`).join('')
-              : '<div class="preset-line"><span class="mini">저장된 프리셋이 없습니다 · 매치 보드에서 5명을 읽은 뒤 저장하면 그대로 담깁니다</span></div>'}
-          </div>
-          <div class="overlay-note">
-            스크린샷은 <b>파일 한 장</b>만 읽습니다 · 화면 캡처·후킹·키보드 가로채기 없음 · 앱 창을 최상단으로 올리지 않아 게임 전체화면을 방해하지 않습니다.
-          </div>
-          <div class="set-actions" style="margin:0">
-            <button class="btn btn-ghost" data-act="feedback">버그 · 기능 건의</button>
-          </div>
-        </div>
-`;
+      f8pane.innerHTML = [
+        setItem('F8 스크린샷 자동 감지',
+          '인게임 <b>F8</b> 캡처 파일이 새로 생기면 대기실 5인 · 10인 매치 보드를 자동으로 띄웁니다 (게임 창은 건드리지 않음)',
+          setSwitch('f8_watch_enabled', enabled)),
+        setItem('감시 폴더',
+          '비워 두면 <b>내 문서\\SuddenAttack\\ScreenShot</b> 을 씁니다',
+          `${setInp('set-f8-dir', folder, { placeholder: '내 문서\\SuddenAttack\\ScreenShot' })}
+           <button class="btn btn-ghost" data-act="f8-save">저장</button>
+           <button class="btn btn-ghost" data-act="f8-folder">열기</button>
+           <button class="btn btn-ghost" data-act="f8-default">기본</button>`),
+        setItem('지금 분석', '폴더에서 가장 최근 스크린샷 한 장을 바로 읽습니다',
+          `<button class="btn btn-ghost" data-act="f8-now">지금 분석</button>`),
+        setItem('글자 인식 엔진',
+          '기본은 <b>자동(PaddleOCR 우선)</b> 입니다 — 한국어 인식 모델로 먼저 읽고, 실패하면 Windows OCR 로 넘어갑니다',
+          `<select id="set-ocr-engine">
+             ${ocrChoices.map((c) => `<option value="${escAttr(c.value)}" ${c.value === ocrEngine ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+           </select>
+           <button class="btn btn-ghost" data-act="ocr-engine-save">저장</button>`, { id: 'set-ocr-item' }),
+        setNote(`PaddleOCR <b>${ocr.paddle_available ? `사용 가능 (모델 ${ocr.model_mb || 0}MB)` : '모델 없음'}</b> · `
+          + `Windows OCR <b>${ocr.windows_available ? '사용 가능' : '미지원 환경'}</b>`
+          + (last ? `<br>마지막 분석 · <b>${esc(last.label || last.screen || '—')}</b> ${lastAt} · ${esc(last.message || '')}` : '<br>아직 분석한 스크린샷이 없습니다 · 서든에서 F8 을 한 번 눌러 보세요')
+          + (f8.exists === false ? '<br>폴더가 아직 없습니다 · F8 을 누르면 서든이 폴더를 만듭니다' : '')
+          + (supported ? '' : '<br>F8 분석은 Windows 에서만 동작합니다')),
+        setItem('고정 5인 파티 프리셋',
+          '매치 보드에서 읽은 5명을 이름 붙여 저장하고 한 번에 불러옵니다',
+          `${setInp('ov-preset-name', '', { maxlength: 20, placeholder: '프리셋 이름 (예: 새벽 고정팟)' })}
+           <button class="btn btn-ghost" data-act="preset-save">현재 5명 저장</button>`),
+        `<div class="set-item col"><div class="ctl" style="flex-direction:column;align-items:stretch;gap:4px">
+           ${presets.length ? presets.map((p) => `<div class="preset-line"><b>${esc(p.name)}</b><span class="mini">${p.count}명 · ${esc((p.members || []).join(', '))}</span><span class="sp"></span>
+             <button class="btn btn-ghost" data-preset-load="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">불러오기</button>
+             <button class="btn btn-ghost" data-preset-del="${escAttr(p.name)}" style="height:22px;font-size:9.5px;padding:0 7px">삭제</button></div>`).join('')
+             : '<div class="preset-line"><span class="mini">저장된 프리셋이 없습니다 · 매치 보드에서 5명을 읽은 뒤 저장하면 그대로 담깁니다</span></div>'}
+         </div></div>`,
+        setNote('스크린샷은 <b>파일 한 장</b>만 읽습니다 · 화면 캡처·후킹·키보드 가로채기 없음 · 앱 창을 최상단으로 올리지 않아 게임 전체화면을 방해하지 않습니다.'),
+        setItem('버그 · 기능 건의', '불편한 점을 보내 주시면 다음 버전에 반영합니다',
+          `<button class="btn btn-ghost" data-act="feedback">건의하기</button>`),
+      ].join('');
     }
 
     /* ---------- 전적 · 알림 ---------- */
     const run = $('#set-run');
     if (run) {
-      run.innerHTML = `
-        <div class="card-hd" style="padding:0">
-          <div><div class="card-title"><span class="bar"></span>전적 최신화 · 알림</div>
-            <div class="card-sub">65초 자동 최신화 · 연패 브레이크 · 목표</div></div>
-        </div>
-        <div class="set-note" style="margin-top:2px">
-          최근 전적을 <b>${n0((st.match_refresh || {}).interval || 65)}초</b>마다 새로 읽습니다 · 마지막 확인 ${((st.match_refresh || {}).at ? String(st.match_refresh.at).replace('T', ' ').slice(5, 16) : '—')}${(st.match_refresh || {}).paused ? '<br>창이 트레이로 숨겨져 있는 동안은 호출을 멈춥니다' : ''}
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:7px">
-          ${inputRow('set-goal-win', '승률 %', goals.win != null ? goals.win : 55, { type: 'number' })}
-          ${inputRow('set-goal-kd', 'K/D %', goals.kd != null ? goals.kd : 60, { type: 'number' })}
-          ${inputRow('set-goal-dmg', '딜량', goals.dmg != null ? goals.dmg : 1400, { type: 'number' })}
-          ${inputRow('set-goal-rp', '솔로 RP', goals.rp != null ? goals.rp : 4000, { type: 'number' })}
-        </div>
-        ${switchRow('tilt_watch', '연패 브레이크 알림', '2~3연패면 잠깐 쉬라는 알림을 띄웁니다', set.tilt_watch !== false)}
-        <div class="field"><label>알림 확인 주기 (초)</label>
-          <input id="set-tilt-int" class="inp" type="number" min="60" max="1800" value="${Number(set.tilt_interval || 240)}"></div>
-        ${switchRow('notify', '트레이 알림', '백그라운드에서 새 소식을 알려 줍니다', set.notify !== false)}
-        <div class="set-actions">
-          <button class="btn btn-primary" data-act="save-run">저장</button>
-          <button class="btn btn-ghost" data-act="refresh-now">지금 전적 최신화</button>
-        </div>`;
+      run.innerHTML = [
+        setItem('전적 최신화', `최근 전적을 <b>${n0((st.match_refresh || {}).interval || 65)}초</b>마다 새로 읽습니다 · 마지막 확인 ${((st.match_refresh || {}).at ? String(st.match_refresh.at).replace('T', ' ').slice(5, 16) : '—')}${(st.match_refresh || {}).paused ? ' · 트레이에 숨겨진 동안은 멈춤' : ''}`,
+          `<button class="btn btn-ghost" data-act="refresh-now">지금 최신화</button>`),
+        setItem('목표', '홈 상태 카드에 목표 대비 달성도를 보여 줍니다',
+          `<span class="lbl">승률</span><input id="set-goal-win" class="inp goal" type="number" value="${goals.win != null ? goals.win : 55}">
+           <span class="lbl">K/D</span><input id="set-goal-kd" class="inp goal" type="number" value="${goals.kd != null ? goals.kd : 60}">
+           <span class="lbl">딜량</span><input id="set-goal-dmg" class="inp goal" type="number" value="${goals.dmg != null ? goals.dmg : 1400}">
+           <span class="lbl">솔로 RP</span><input id="set-goal-rp" class="inp goal" type="number" value="${goals.rp != null ? goals.rp : 4000}">
+           <button class="btn btn-primary" data-act="save-goals">목표 저장</button>`, { cls: 'col' }),
+        setItem('연패 브레이크 알림', '2~3연패면 잠깐 쉬라는 알림을 띄웁니다', setSwitch('tilt_watch', set.tilt_watch !== false)),
+        setItem('알림 확인 주기', '연패를 몇 초마다 확인할지 (60~1800초)',
+          `<input id="set-tilt-int" class="inp goal" type="number" min="60" max="1800" value="${Number(set.tilt_interval || 240)}"><span class="lbl">초</span>`),
+        setItem('트레이 알림', '백그라운드에서 새 소식을 알려 줍니다', setSwitch('notify', set.notify !== false)),
+      ].join('');
     }
 
-    /* ---------- 클라우드 ---------- */
+    /* ---------- 클라우드 · 백업 ---------- */
     const cl = $('#set-cloud');
     if (cl) {
-      cl.innerHTML = `
-        <div class="card-hd" style="padding:0">
-          <div><div class="card-title"><span class="bar"></span>계정 · 클라우드</div>
-            <div class="card-sub">${cloud.signed_in ? '로그인됨' : '로그인하면 다른 PC 와 이어집니다'}</div></div>
-          <span class="ustate ${cloud.signed_in ? 'on' : 'warn'}">${cloud.signed_in ? (plan.label || '무료') : '로그아웃'}</span>
-        </div>
-        <div class="set-note" style="margin-top:2px">
-          ${cloud.signed_in
-            ? `<b>${esc(cloud.email || account.email || '')}</b> · ${plan.plan === 'pro' ? `PRO (${plan.pro_until_local || '기간제'})` : '무료'} · 지금은 무료 운영 기간이라 모든 기능을 제한 없이 씁니다.`
-            : '이메일 하나로 로그인하면 순위표·설정·플레이 잔디가 계정에 백업됩니다.'}
-          <br>마지막 동기화 <b>${cloud.last_sync ? String(cloud.last_sync).replace('T', ' ').slice(0, 16) : '—'}</b>
-        </div>
-        <div class="set-actions">
-          ${cloud.signed_in ? '<button class="btn btn-ghost" data-act="auth-open">계정 · 비밀번호</button><button class="btn btn-ghost" data-act="auth-out">로그아웃</button>'
-            : '<button class="btn btn-primary" data-act="auth-open">로그인 · 회원가입</button>'}
-          <button class="btn btn-ghost" data-act="cloud-push">지금 올리기</button>
-          <button class="btn btn-ghost" data-act="cloud-pull">내려받기</button>
-        </div>
-        ${switchRow('auto_cloud', '자동 백업', '로그인 상태면 전적을 불러올 때마다 클라우드에 백업합니다', set.auto_cloud !== false)}`;
+      cl.innerHTML = [
+        setItem('로그인 상태',
+          cloud.signed_in
+            ? `<b>${esc(cloud.email || account.email || '')}</b> · ${plan.plan === 'pro' ? `PRO (${plan.pro_until_local || '기간제'})` : '무료'} · 지금은 무료 운영 기간이라 모든 기능을 제한 없이 씁니다`
+            : '이메일 하나로 로그인하면 순위표·설정·플레이 잔디가 계정에 백업됩니다',
+          cloud.signed_in
+            ? `<button class="btn btn-ghost" data-act="auth-open">계정 · 비밀번호</button><button class="btn btn-ghost" data-act="auth-out">로그아웃</button>`
+            : `<button class="btn btn-primary" data-act="auth-open">로그인 · 회원가입</button>`),
+        setItem('자동 백업', '로그인 상태면 전적을 불러올 때마다 클라우드에 백업합니다', setSwitch('auto_cloud', set.auto_cloud !== false)),
+        setItem('수동 백업', '지금 바로 올리거나 내려받습니다',
+          `<button class="btn btn-ghost" data-act="cloud-push">지금 올리기</button><button class="btn btn-ghost" data-act="cloud-pull">내려받기</button>`),
+        setNote(`마지막 동기화 <b>${cloud.last_sync ? String(cloud.last_sync).replace('T', ' ').slice(0, 16) : '—'}</b> · PC방처럼 여러 PC 를 오가도 기록이 덮어써지지 않게 첫 동기화는 클라우드를 먼저 확인합니다`),
+      ].join('');
     }
 
     /* ---------- 앱 · 데이터 ---------- */
     const more = $('#set-more');
     if (more) {
-      more.innerHTML = `
-        <div class="card-hd" style="padding:0">
-          <div><div class="card-title"><span class="bar"></span>앱 · 데이터</div>
-            <div class="card-sub">v${meta.version || '2.0.1'} · ${esc(meta.platform || '')}</div></div>
-        </div>
-        <div class="set-note" style="margin-top:2px">데이터 폴더<br><b style="word-break:break-all">${esc(meta.data_dir || '')}</b></div>
-        <div class="set-actions">
-          <button class="btn btn-ghost" data-act="open-folder">데이터 폴더 열기</button>
-          <button class="btn btn-ghost" data-act="backup">백업 저장</button>
-          <button class="btn btn-ghost" data-act="restore">백업 복원</button>
-        </div>
-        ${switchRow('hotkey_enabled', '단축키 Ctrl+Shift+A', '앱 창 숨기기 / 다시 열기', set.hotkey_enabled !== false)}
-        <div class="set-note" style="margin-top:8px">백업 파일에는 API 키 · 로그인 토큰 · 비밀번호가 <b>포함되지 않습니다</b>.</div>`;
-    }
-
-    const data = $('#set-data');
-    if (data) {
-      data.innerHTML = `
-        <div class="card-hd" style="padding:0">
-          <div><div class="card-title"><span class="bar"></span>데이터 보관</div>
-            <div class="card-sub">순위표 · 파티 프리셋 · 플레이 잔디는 계속 보관됩니다</div></div>
-        </div>
-        <div class="set-note" style="margin-top:2px">
-          백업은 <b>설정 · 순위표 · 병영수첩 캐시 · 파티 프리셋 · 플레이 잔디</b>를 한 파일로 저장합니다.
-          민감정보(API 키 · Supabase 토큰 · 비밀번호)는 빠집니다.
-        </div>
-        <button class="danger-btn" data-act="backup" style="padding:0 16px;flex:0 0 auto">지금 백업</button>`;
+      more.innerHTML = [
+        setItem('데이터 폴더', `<b style="word-break:break-all">${esc(meta.data_dir || '')}</b>`,
+          `<button class="btn btn-ghost" data-act="open-folder">폴더 열기</button>`),
+        setItem('백업 · 복원', '설정 · 순위표 · 병영수첩 캐시 · 파티 프리셋 · 플레이 잔디를 한 파일로 저장합니다 (API 키 · 토큰은 빠짐)',
+          `<button class="btn btn-ghost" data-act="backup">백업 저장</button><button class="btn btn-ghost" data-act="restore">백업 복원</button>`),
+        setItem('단축키', '앱 창 숨기기 / 다시 열기', `<span class="lbl">Ctrl + Shift + A</span>${setSwitch('hotkey_enabled', set.hotkey_enabled !== false)}`),
+        setItem('지금 백업', '위험한 설정을 바꾸기 전에 한 번 저장해 두세요', `<button class="btn btn-ghost" data-act="backup">지금 백업</button>`),
+        setNote(`버전 <b>v${meta.version || '2.2.2'}</b> · ${esc(meta.platform || '')} · 순위표 ${n0((st.leaderboard || []).length)}명`),
+      ].join('');
     }
 
     const metaLine = $('#set-meta-line');
-    if (metaLine) metaLine.textContent = `v${meta.version || '2.0.1'} · 순위표 ${n0((st.leaderboard || []).length)}명`;
+    if (metaLine) metaLine.textContent = `v${meta.version || '2.2.2'} · 순위표 ${n0((st.leaderboard || []).length)}명`;
+    const cur = $('#set-crumb');
+    if (cur) cur.textContent = `${(SET_TABS[SET_CUR] || SET_TABS.api).group} / ${(SET_TABS[SET_CUR] || SET_TABS.api).name}`;
+    setTab(SET_CUR, { keepScroll: true });
   }
 
   function switchRow(key, title, desc, on) {
@@ -3647,6 +3680,8 @@
     if (settings) {
       const box = $('#settings-mask') || settings;
       box.addEventListener('click', async (e) => {
+        const tabBtn = e.target.closest('#set-tabs [data-set-tab]');
+        if (tabBtn) { setTab(tabBtn.dataset.setTab); return; }
         const target = e.target.closest('button, [data-switch]');
         if (!target) return;
 
@@ -3819,12 +3854,54 @@
         if (e.target.closest('#set-cloud-check')) { if (AL.real) cloudAction('check'); return; }
         if (e.target.closest('#set-cloud-push')) { if (AL.real) cloudAction('push'); return; }
         if (e.target.closest('#set-cloud-pull')) { if (AL.real) cloudAction('pull'); return; }
-        if (e.target.closest('#set-save')) {
+        if (e.target.closest('#set-save') || e.target.closest('#set-apply')) {
           if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
           const result = await call('save_settings', collectSettings());
-          if (result && result.state) applyState(result.state);
+          if (!result || !result.ok) return fail(result, '저장하지 못했습니다');
+          if (result.state) applyState(result.state);
+          if (e.target.closest('#set-apply')) {
+            toast('✅ 적용했습니다', true);
+            renderSettings(AL.state || {});
+            return;
+          }
+          const mask = $('#settings-mask');
+          if (mask) mask.classList.remove('show');
           return toast('✅ 설정을 저장했습니다', true);
         }
+        if (e.target.closest('#set-revert')) {
+          /* 저장된 값으로 화면만 되돌린다 (디스크에는 아무것도 쓰지 않음) */
+          renderSettings(AL.state || {});
+          const box = $('#set-panes'); if (box) box.scrollTop = 0;
+          return toast('저장된 설정으로 되돌렸습니다', true);
+        }
+        if (e.target.closest('#set-reset-all')) {
+          /* 화면의 입력값만 기본값으로 — 저장은 [적용]/[확인] 을 눌러야 반영된다 */
+          const d = { nickname: '', f8_watch_dir: '', ocr_engine: 'auto', goals: {},
+                      tilt_watch: true, notify: true, auto_cloud: true, hotkey_enabled: true,
+                      f8_watch_enabled: true, tilt_interval: 240 };
+          const setVal = (id, v) => { const el = $('#' + id); if (el) el.value = v == null ? '' : v; };
+          setVal('set-f8-dir', d.f8_watch_dir);
+          setVal('set-tilt-int', d.tilt_interval);
+          ['win', 'kd', 'dmg', 'rp'].forEach((k, i) => setVal('set-goal-' + k, [55, 60, 1400, 4000][i]));
+          const ocrSel = $('#set-ocr-engine'); if (ocrSel) ocrSel.value = d.ocr_engine;
+          $$('#set-panes [data-switch]').forEach((el) => {
+            const on = d[el.dataset.switch] !== undefined ? !!d[el.dataset.switch]
+              : el.classList.contains('on');
+            el.classList.toggle('on', on);
+            el.setAttribute('aria-checked', on ? 'true' : 'false');
+          });
+          return toast('화면 값을 기본값으로 되돌렸습니다 · [적용] 또는 [확인] 을 눌러 저장하세요', true, 4200);
+        }
+      });
+    }
+
+    /* v2.2.2 — 설정 검색창 실시간 필터 (한 번만 붙인다) */
+    const settingsMask = $('#settings-mask');
+    if (settingsMask && !settingsMask.dataset.searchBound) {
+      settingsMask.dataset.searchBound = '1';
+      settingsMask.addEventListener('input', (e) => {
+        if (!e.target || e.target.id !== 'set-search') return;
+        setFilter(e.target.value);
       });
     }
 
@@ -3972,6 +4049,11 @@
       if (typeof compactGrayNotes === 'function') compactGrayNotes();
       const mask = $('#settings-mask');
       if (mask) mask.classList.add('show');
+      /* v2.2.2 — 모달이 보인 뒤 테마 pill 위치를 다시 잡는다 (숨은 상태에서 그리면 어긋난다) */
+      requestAnimationFrame(() => syncPill($('#set-theme')));
+      const srch = $('#set-search');
+      if (srch) srch.value = '';
+      setFilter('');
     };
     AL.ackDigest = async function () {
       if (!AL.real) return;

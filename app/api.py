@@ -222,6 +222,67 @@ def _mb_mode_stats(matches: Sequence[dict[str, Any]], party: bool, limit: int = 
             "games": games}
 
 
+# v2.2.2 — 팀별 ACE 뱃지.  표본이 적은 선수가 한두 판 잘 친 것으로 ACE 가 되면
+# 오히려 판단을 흐리므로, 솔로+파티 **합산 10판 이상**인 선수만 후보로 본다.
+MB_ACE_MIN_GAMES = 10
+
+
+def _mb_kd_combined(card: dict[str, Any] | None) -> tuple[float | None, int]:
+    """선수 카드 → (솔로+파티 판수 가중 K/D, 합산 판수)."""
+    total_games = 0
+    weighted = 0.0
+    for key in ("solo", "party"):
+        part = (card or {}).get(key) or {}
+        try:
+            games = int(part.get("games") or 0)
+        except (TypeError, ValueError):
+            games = 0
+        kd = part.get("kd")
+        if games <= 0 or kd is None or kd == "":
+            continue
+        try:
+            value = float(kd)
+        except (TypeError, ValueError):
+            continue
+        weighted += value * games
+        total_games += games
+    if total_games <= 0:
+        return None, 0
+    return round(weighted / total_games, 1), total_games
+
+
+def _mb_ace_card(players: Sequence[dict[str, Any]],
+                 min_games: int = MB_ACE_MIN_GAMES) -> dict[str, Any] | None:
+    """팀에서 K/D 가 가장 높은 선수 1명 (동률이면 판수가 많은 쪽, 그다음 이름순)."""
+    best: dict[str, Any] | None = None
+    best_key: tuple[float, int, str] | None = None
+    for card in players or []:
+        if not isinstance(card, dict) or card.get("error"):
+            continue
+        kd, games = _mb_kd_combined(card)
+        if kd is None or games < max(1, int(min_games)):
+            continue
+        key = (kd, games, str(card.get("name") or ""))
+        if best_key is None or key > best_key:
+            best, best_key = card, key
+    return best
+
+
+def _mb_mark_ace(players: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """팀 선수 목록에 ``ace`` · ``kd_total`` 을 붙인다.  뽑힌 선수 카드를 돌려준다."""
+    for card in players or []:
+        if isinstance(card, dict):
+            card.pop("ace", None)
+            card.pop("kd_total", None)
+    ace = _mb_ace_card(players)
+    if ace is not None:
+        kd, games = _mb_kd_combined(ace)
+        ace["ace"] = True
+        ace["kd_total"] = kd
+        ace["ace_games"] = games
+    return ace
+
+
 def _mb_weapon(barracks: dict[str, Any], fallback: str = "") -> str:
     recent = (barracks or {}).get("recent") or {}
     sniper = float(recent.get("sniper") or 0)
@@ -1084,6 +1145,8 @@ class Api:
     def save_account(self, index: Any = 0, nickname: Any = "", label: Any = "") -> dict[str, Any]:
         """계정 칸의 닉네임 등록·수정 (빈 값이면 그 칸 비우기)."""
         try:
+            # v2.2.2 — 계정 칸도 병영수첩 주소 붙여넣기 허용
+            nickname = self._nick_from_input(nickname, field="계정 닉네임", allow_empty=True)[0]
             state = self.store.save_account(index, nickname, label)
             name = state.get("nickname") or ""
             return {"ok": True, "accounts": state, "nickname": name,
@@ -1294,7 +1357,8 @@ class Api:
             if key not in allowed:
                 continue
             if key == "nickname":
-                value = str(value).strip()[:12]
+                # v2.2.2 — 병영수첩 주소를 붙여넣으면 닉네임으로 바꿔 저장한다
+                value = self._nick_from_input(value, field="서든어택 닉네임", allow_empty=True)[0]
             elif key == "api_key":
                 value = str(value).strip()
                 if not value or self._looks_masked(value):
@@ -1395,9 +1459,65 @@ class Api:
             self.store.update_settings({"api_key": key})
         return nexon.NexonClient(key, progress=self._progress, force=force)
 
+    # v2.2.2 — 닉네임 입력창 공통 규칙.  본인 등록(온보딩·설정·홈 연결) · 타인 조회 ·
+    # 순위표 추가 · 듀오/스카우팅/비교 — 어디에 붙여넣어도 병영수첩 주소
+    # (`barracks.sa.nexon.com/{...SA}/detail` · `https://barracks.sa.nexon.com/...`)를
+    # 같은 방식으로 읽어 닉네임으로 바꾼 뒤 처리한다.
+    NICK_INPUT_HINT = "닉네임 또는 병영수첩 주소(barracks.sa.nexon.com/…)"
+
+    @staticmethod
+    def _looks_like_url(text: str) -> bool:
+        raw = str(text or "").strip().lower()
+        return "://" in raw or raw.startswith("barracks.") or raw.startswith("www.") or "sa.nexon.com" in raw
+
+    def _nick_from_input(self, text: Any, *, field: str = "닉네임",
+                         allow_empty: bool = False) -> tuple[str, str]:
+        """입력창 값 → (닉네임, 비고).  닉네임 · 병영수첩 주소 · ouid · URL 모두 받는다."""
+        raw = str(text or "").strip().strip("\"'").strip()
+        if not raw:
+            if allow_empty:
+                return "", ""
+            raise ValueError(f"{field}을 입력해 주세요")
+        target = v140.normalize_target(raw)
+        if v140.is_sn(target):
+            row = self._barracks_resolver().lookup_sn(target)
+            nick = str((row or {}).get("nickname") or "").strip()
+            if not nick:
+                self._barracks_resolver().remember_url(raw)
+                raise ValueError("병영수첩 주소에서 닉네임을 읽지 못했습니다 · 닉네임을 직접 입력해 주세요")
+            return nick[:12], f"병영수첩 주소로 연결 · {target}"
+        if v140.is_ouid(target):
+            try:
+                nick = str(self._client(force=True).user_name_of(target) or "").strip()
+            except Exception:  # noqa: BLE001 - 못 읽으면 아래에서 안내
+                nick = ""
+            if not nick:
+                raise ValueError("이 병영수첩 주소의 닉네임을 읽지 못했습니다 · 닉네임을 직접 입력해 주세요")
+            return nick[:12], f"병영수첩 주소로 연결 · {target}"
+        if self._looks_like_url(raw):
+            raise ValueError("병영수첩 프로필 주소에서 ID(…SA)를 찾지 못했습니다 · "
+                             "본인 병영수첩 주소를 그대로 붙여넣어 주세요")
+        return target[:12], ""
+
+    def _nicks_from_inputs(self, text: Any, limit: int = 6) -> list[str]:
+        """여러 명 입력(줄바꿈·쉼표·공백) → 닉네임 목록.  병영수첩 주소도 섞어 쓸 수 있다."""
+        out: list[str] = []
+        for target in v140.split_targets(text, limit=max(1, int(limit))):
+            if v140.is_sn(target) or v140.is_ouid(target):
+                try:
+                    name = self._nick_from_input(target)[0]
+                except Exception:  # noqa: BLE001 - 한 명 실패가 나머지를 막지 않는다
+                    continue
+            else:
+                name = target[:12]
+            if name and name not in out:
+                out.append(name)
+        return out[:max(1, int(limit))]
+
     def _resolve_inputs(self, nickname: str | None, api_key: str | None) -> tuple[str, str | None]:
         """화면 입력값을 우선 쓰고, 저장된 값으로 채운 뒤 함께 저장한다."""
-        nick = (nickname or "").strip()[:12]
+        nick = (self._nick_from_input(nickname, field="서든어택 닉네임", allow_empty=True)[0]
+                if str(nickname or "").strip() else "")
         key = (api_key or "").strip()
         if key and self._looks_masked(key):
             key = ""
@@ -1453,8 +1573,8 @@ class Api:
     def search_user(self, nickname: str, api_key: str | None = None) -> dict[str, Any]:
         """닉네임 검색 1단계 — 가볍게 존재 여부와 기본 정보만 확인한다."""
         try:
-            # v1.4.0 — 닉네임 · ouid · 병영수첩 URL 모두 허용
-            nick = v140.normalize_target(nickname)
+            # v2.2.2 — 닉네임 · 병영수첩 주소를 어디에 붙여넣어도 닉네임으로 바꿔 조회
+            nick = self._nick_from_input(nickname, field="검색할 서든어택 닉네임")[0]
             if not nick:
                 raise ValueError("검색할 서든어택 닉네임을 입력해 주세요")
             key = (api_key or "").strip()
@@ -1593,12 +1713,9 @@ class Api:
 
     def add_leaderboard_member(self, nickname: str, depth: int = 0, ouid: str | None = None) -> dict[str, Any]:
         try:
-            # v1.4.0 — 병영수첩 URL/ouid 를 붙여넣어도 그대로 등록
-            name = v140.normalize_target(nickname)
+            # v2.2.2 — 닉네임 · 병영수첩 주소를 모두 받아 닉네임으로 등록
+            name, _note = self._nick_from_input(nickname, field="닉네임", allow_empty=bool(ouid))
             ouid = str(ouid or "").strip() or None
-            if v140.is_ouid(name):
-                ouid = ouid or name
-                name = ""
             if not name and not ouid:
                 raise ValueError("닉네임을 입력해 주세요")
             members = self._ensure_me(None)
@@ -1823,7 +1940,8 @@ class Api:
                 return guard
             cache = self.store.barracks_cache()
             my_nick = (self.store.settings.get("nickname") or "").strip()
-            wanted = v140.split_targets(names, limit=5) if names else []
+            # v2.2.2 — 파티원 칸도 닉네임 · 병영수첩 주소를 같이 받는다
+            wanted = self._nicks_from_inputs(names, limit=5) if names else []
             if wanted:
                 selected = wanted
             else:
@@ -2561,9 +2679,9 @@ class Api:
             if guard:
                 return guard
             # 닉네임·ouid·병영수첩 URL 을 섞어 붙여넣어도 된다 (최대 6명 = 6:6 상대 팀)
-            names = v140.split_targets(nicknames, limit=6)
+            names = self._nicks_from_inputs(nicknames, limit=6)
             if not names:
-                raise ValueError("상대 닉네임을 1명 이상 입력해 주세요 (최대 6명)")
+                raise ValueError("상대 닉네임을 1명 이상 입력해 주세요 (최대 6명) · 병영수첩 주소도 됩니다")
             client = self._client()
             me_rp = 0
             try:
@@ -3000,7 +3118,9 @@ class Api:
         try:
             data = payload or {}
             patch: dict[str, Any] = {"onboarded": True}
-            nick = str(data.get("nickname") or "").strip()[:12]
+            # v2.2.2 — 온보딩 닉네임 칸도 병영수첩 주소 붙여넣기 허용
+            nick = self._nick_from_input(data.get("nickname"), field="서든어택 닉네임",
+                                         allow_empty=True)[0]
             key = str(data.get("api_key") or "").strip()
             if nick:
                 patch["nickname"] = nick
@@ -3041,15 +3161,11 @@ class Api:
     # ------------------------------------------------------------ 타인 A + 타인 B 듀오 시너지
     def _recent_for(self, client: nexon.NexonClient, name: str, limit: int = 30) -> tuple[str, list[dict[str, Any]]]:
         """닉네임 → (실제 닉네임, 최근 경기 목록).  ouid·병영 URL 도 받는다."""
-        target = v140.normalize_target(str(name or "").strip())
+        target, _note = self._nick_from_input(name, field="비교할 닉네임")
         if not target:
             raise ValueError("비교할 닉네임을 입력해 주세요")
-        if v140.is_ouid(target):
-            real = client.user_name_of(target) or target
-            ouid = target
-        else:
-            real = target
-            ouid = client.resolve_ouid(target)
+        real = target
+        ouid = client.resolve_ouid(target)
         rows = client.recent_matches(ouid, max(2, int(limit)), fresh=False)
         return real, rows
 
@@ -3571,11 +3687,21 @@ class Api:
             for index, card in enumerate(bucket):
                 if isinstance(card, dict):
                     card["team"], card["slot"] = team, index
+        # v2.2.2 — 10인 매치는 상단·하단 팀별로 K/D 최고 선수 1명에게 ACE 뱃지
+        # (솔로+파티 합산 10판 이상만 후보 · 팀 정보도 함께 남겨 화면·테스트가 읽는다)
+        aces: dict[str, Any] = {}
+        if mode == "match10":
+            for team, bucket in (("ours", teams["ours"].get("players") or []),
+                                 ("theirs", teams["theirs"].get("players") or [])):
+                ace = _mb_mark_ace(bucket)
+                if ace is not None:
+                    aces[team] = {"name": ace.get("name"), "slot": ace.get("slot"),
+                                  "kd": ace.get("kd_total"), "games": ace.get("ace_games")}
         maps = _mb_maps(list(used or [])) if used else {"picks": [], "bans": [], "sample": 0}
         found = len([p for p in players if not p.get("error")])
         label = "대기실 5인" if mode == "lobby" else "10인 매치"
         return self._ok(mode=mode, me=me, players=players, teams=teams, maps=maps,
-                        source=source, at=now_iso(), live=bool(live),
+                        source=source, at=now_iso(), live=bool(live), aces=aces,
                         message=f"매치 보드 · {label} · {found}명", **(extra or {}))
 
     _mb_board_payload._serializable = False  # type: ignore[attr-defined]
