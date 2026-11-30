@@ -424,3 +424,59 @@ def _unverified_assignments() -> list[str]:
 def _is_cert_none(node: ast.AST) -> bool:
     return (isinstance(node, ast.Attribute) and node.attr == "CERT_NONE") or (
         isinstance(node, ast.Name) and node.id == "CERT_NONE")
+
+
+# ---------------------------------------------------------------- PC방 안내 문구
+def test_v214_pcbang_hints() -> None:
+    """PC방에서 막히는 환경(차단·언어팩·방화벽)의 안내 문구와 재시도 억제."""
+    import socket
+
+    from app import capture, f8watch, nexon
+
+    check("v2.1.4 PC방: PowerShell 차단 안내 문구",
+          capture.failure_hint("OCR 실행 실패 · [WinError 2] 지정된 파일을 찾을 수 없습니다: 'powershell.exe'")
+          == capture.PS_BLOCKED_HINT, capture.PS_BLOCKED_HINT[:60])
+    check("v2.1.4 PC방: 앱 제어(WinError 5)도 PowerShell 차단 안내",
+          capture.failure_hint("OCR 실행 실패 · [WinError 5] 액세스가 거부되었습니다")
+          == capture.PS_BLOCKED_HINT)
+    check("v2.1.4 PC방: 한국어 OCR 언어팩 안내 문구",
+          capture.failure_hint("Windows OCR 언어팩(한국어)을 찾지 못했습니다")
+          == capture.LANG_PACK_HINT, capture.LANG_PACK_HINT[:60])
+    check("v2.1.4 PC방: 모르는 실패는 안내 없음(기존 동작 유지)",
+          capture.failure_hint("자를 영역이 없습니다") == "")
+
+    # 분석기: PowerShell 이 막혔을 때 '알아보지 못했습니다' 대신 원인을 알린다
+    saved = (capture.available, capture.image_size, capture.ocr_image)
+    capture.available = lambda: True                       # type: ignore[assignment]
+    capture.image_size = lambda _path: (1280, 720)         # type: ignore[assignment]
+    capture.ocr_image = lambda *a, **k: {                  # type: ignore[assignment]
+        "ok": False, "lines": [], "supported": True,
+        "message": "OCR 실행 실패 · [WinError 2] 지정된 파일을 찾을 수 없습니다: 'powershell.exe'"}
+    try:
+        result = f8watch.analyze("/tmp/sa_v214_pcbang.png")
+        check("v2.1.4 PC방: F8 분석이 PowerShell 차단을 그대로 알린다",
+              result.get("ok") is False and result.get("message") == capture.PS_BLOCKED_HINT,
+              str(result.get("message"))[:80])
+        check("v2.1.4 PC방: 원인 문구도 함께 남긴다", "WinError" in str(result.get("reason") or ""),
+              str(result.get("reason"))[:80])
+        capture.ocr_image = lambda *a, **k: {              # type: ignore[assignment]
+            "ok": False, "lines": [], "supported": True,
+            "message": "자르기 실패: bitmap"}
+        other = f8watch.analyze("/tmp/sa_v214_pcbang.png")
+        check("v2.1.4 PC방: 모르는 OCR 실패는 기존 문구 유지",
+              other.get("message") == "대기실·10인 화면을 알아보지 못했습니다",
+              str(other.get("message"))[:80])
+    finally:
+        capture.available, capture.image_size, capture.ocr_image = saved
+
+    # 방화벽이 도메인을 막았을 때(NXDOMAIN·연결 거부)는 4회 재시도하지 않는다
+    check("v2.1.4 PC방: 이름 해석 실패는 영구 오류로 판단",
+          nexon._permanent_network_error(
+              urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))) is True)
+    check("v2.1.4 PC방: 연결 거부도 영구 오류로 판단",
+          nexon._permanent_network_error(urllib.error.URLError(ConnectionRefusedError())) is True)
+    check("v2.1.4 PC방: 시간 초과는 재시도 유지",
+          nexon._permanent_network_error(urllib.error.URLError(TimeoutError())) is False)
+    check("v2.1.4 PC방: SSL 오류는 재시도 대상이 아니다(별도 안내)",
+          nexon._permanent_network_error(
+              urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))) is False)

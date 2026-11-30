@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from v2_fixtures import build_state, check, mock_js, report, sample_barracks  # noqa: E402
-from v214_net_ssl import test_v214_net_ssl  # noqa: E402
+from v214_net_ssl import test_v214_net_ssl, test_v214_pcbang_hints  # noqa: E402
 
 SHOTS = ROOT / "tests" / "shots"
 SHOTS.mkdir(parents=True, exist_ok=True)
@@ -1508,7 +1508,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.1.3: 버전 2.1.3", paths_mod.APP_VERSION == "2.1.3", paths_mod.APP_VERSION)
+    check("v2.1.4: 버전 2.1.4", paths_mod.APP_VERSION == "2.1.4", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -3192,7 +3192,7 @@ def main() -> int:
                test_v206_api_savings, test_v207_accounts,
                test_v207_recover, test_v207_ui_text, test_v208_banners, test_v207_netopt,
                test_v207_audioeq, test_v207_share, test_v208_bytes, test_v209_bridge_json,
-               test_v210_win32_signatures, test_v214_net_ssl):
+               test_v210_win32_signatures, test_v214_net_ssl, test_v214_pcbang_hints):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
