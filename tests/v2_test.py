@@ -1523,7 +1523,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.1.5: 버전 2.1.5", paths_mod.APP_VERSION == "2.1.5", paths_mod.APP_VERSION)
+    check("v2.2.2: 버전 2.2.2", paths_mod.APP_VERSION == "2.2.2", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -2960,6 +2960,416 @@ def test_v210_ui_matchboard() -> None:
 
 
 # ======================================================================
+# v2.2.0 C-1 — PaddleOCR 엔진 · 칸 좌표 · 합성 데이터 · 라벨링 도구
+# ======================================================================
+def _v220_font() -> str | None:
+    sys.path.insert(0, str(ROOT / "tools" / "ocr_train"))
+    try:
+        import synth  # noqa: WPS433 - 테스트에서만 쓴다
+        return synth.find_font()
+    except SystemExit:
+        return None
+
+
+def _v220_shot(path: Path, size: tuple[int, int], names: list[str], *,
+               screen: str = "match10", clan: str = "마교") -> Path:
+    """닉네임을 칸 좌표에 그려 만든 가짜 스크린샷 (실제 게임 화면 대신)."""
+    from PIL import Image, ImageDraw, ImageFont
+    from app import ocr_rects
+
+    width, height = size
+    image = Image.new("RGB", (width, height), (18, 20, 26))
+    draw = ImageDraw.Draw(image)
+    font_path = _v220_font()
+    boxes = ocr_rects.slot_boxes(screen, size)
+    name_boxes = [box for box in boxes if box["kind"] == "name"]
+    for index, box in enumerate(name_boxes):
+        x, y, w, h = box["rect"]
+        text = names[index] if index < len(names) else ""
+        if not text:
+            continue
+        font = ImageFont.truetype(font_path, max(10, int(h * 0.72))) if font_path else None
+        draw.text((x + 3, y + max(0, (h - int(h * 0.8)) // 2)), text, font=font,
+                  fill=(246, 247, 250))
+    if screen == "lobby":
+        for box in boxes:
+            if box["kind"] != "clan":
+                continue
+            x, y, w, h = box["rect"]
+            font = ImageFont.truetype(font_path, max(10, int(h * 0.6))) if font_path else None
+            draw.text((x + 3, y + 1), clan, font=font, fill=(170, 200, 225))
+    image.save(path, "PNG")
+    return path
+
+
+def test_v220_ocr_rects() -> None:
+    """칸 좌표 — 4:3 · 16:9 실측값, 비율 확대, 안쪽 여백, 화면 밖 이탈 없음."""
+    from app import ocr_rects as R
+
+    g43 = R.match10_rects((1024, 768), inset=False)
+    check("v220 좌표: 1024x768 은 4:3", g43["layout"] == "4:3", g43["layout"])
+    check("v220 좌표: 4:3 Red 5칸 y 300~325",
+          [r[1] for r in g43["red"]] == [300] * 5 and all(r[3] == 25 for r in g43["red"]),
+          str(g43["red"][:1]))
+    check("v220 좌표: 4:3 Red 칸 중심 198/352/508/664/820 (왼쪽 = 중심-70)",
+          [r[0] for r in g43["red"]] == [128, 282, 438, 594, 750]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g43["red"], (198, 352, 508, 664, 820))),
+          str([r[0] for r in g43["red"]]))
+    check("v220 좌표: 4:3 Blue y 643 · 칸 중심 205~828",
+          [r[1] for r in g43["blue"]] == [643] * 5
+          and [r[0] for r in g43["blue"]] == [135, 290, 445, 602, 758]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g43["blue"], (205, 360, 515, 672, 828))),
+          str(g43["blue"][:1]))
+    check("v220 좌표: 4:3 칸 너비 140", all(r[2] == 140 for r in g43["red"] + g43["blue"]))
+
+    g = R.match10_rects((1280, 720), inset=False)
+    check("v220 좌표: 1280x720 은 16:9", g["layout"] == "16:9", g["layout"])
+    check("v220 좌표: 16:9 Red y 263~290 · 칸 중심 275/455/635/817/997",
+          [r[1] for r in g["red"]] == [263] * 5
+          and [r[0] for r in g["red"]] == [195, 375, 555, 737, 917]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g["red"], (275, 455, 635, 817, 997))),
+          str(g["red"][:2]))
+    check("v220 좌표: 16:9 Blue y 653~682 · 칸 중심 287~1005",
+          [r[1] for r in g["blue"]] == [653] * 5
+          and [r[0] for r in g["blue"]] == [207, 387, 566, 746, 925]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g["blue"], (287, 467, 646, 826, 1005))),
+          str(g["blue"][:2]))
+    check("v220 좌표: 16:9 칸 너비 160", all(r[2] == 160 for r in g["red"]))
+
+    big = R.match10_rects((1920, 1080), inset=False)
+    scaled = [(int(round(r[0] * 1.5)), int(round(r[1] * 1.5)), int(round(r[2] * 1.5)),
+               int(round(r[3] * 1.5))) for r in g["red"] + g["blue"]]
+    check("v220 좌표: 1920x1080 = 1280x720 ×1.5", big["red"] + big["blue"] == scaled,
+          str(big["red"][0]))
+
+    check("v220 좌표: Red 가 Blue 위", all(r[1] + r[3] < b[1] for r, b in
+                                     zip(big["red"], big["blue"])))
+    check("v220 좌표: 칸끼리 겹치지 않음",
+          not any(R.overlaps(a, b) for a, b in zip(big["red"], big["red"][1:]))
+          and not any(R.overlaps(a, b) for a, b in zip(big["blue"], big["blue"][1:])))
+    gaps = [b[0] - a[0] for a, b in zip(big["red"], big["red"][1:])]
+    check("v220 좌표: 칸 간격이 일정(±5px)", max(gaps) - min(gaps) <= 5, str(gaps))
+
+    inset = R.match10_rects((1920, 1080))
+    check("v220 좌표: 안쪽 여백으로 테두리 제외",
+          all(i[0] > o[0] and i[1] > o[1] and i[2] < o[2] for i, o in
+              zip(inset["red"], big["red"])) and inset["red"][0][2] >= 200,
+          f"{inset['red'][0]} vs {big['red'][0]}")
+
+    lobby = R.lobby_rects((1920, 1080), inset=False)
+    check("v220 좌표: 대기실 이름 y 506~544 · 칸 중심 229/594/959/1324/1689",
+          [r[1] for r in lobby["names"]] == [506] * 5
+          and [r[0] for r in lobby["names"]] == [74, 439, 804, 1169, 1534]
+          and all(r[0] + r[2] // 2 == c for r, c in
+                  zip(lobby["names"], (229, 594, 959, 1324, 1689))),
+          str(lobby["names"][:2]))
+    check("v220 좌표: 대기실 클랜 y 544~578", [r[1] for r in lobby["clans"]] == [544] * 5)
+    check("v220 좌표: 클랜 칸 왼쪽 경계 = 칸 왼쪽 + 128 (마크 제외)",
+          [r[0] for r in lobby["clans"]] == [202, 567, 932, 1297, 1662]
+          and all(r[2] == 182 for r in lobby["clans"]), str(lobby["clans"][:2]))
+    check("v220 좌표: 클랜 칸 오른쪽 끝은 이름 칸과 같다 (글자 폭 안 줄임)",
+          all(c[0] + c[2] == n[0] + n[2] for n, c in zip(lobby["names"], lobby["clans"])))
+    check("v220 좌표: 클랜 마크(91~124px)가 칸 밖으로",
+          all(r[0] - base >= 125 for r, base in zip(lobby["clans"], (74, 439, 804, 1169, 1534)))
+          and all(r[0] - base <= 131 for r, base in zip(lobby["clans"], (74, 439, 804, 1169, 1534))),
+          str([r[0] - base for r, base in zip(lobby["clans"], (74, 439, 804, 1169, 1534))]))
+    clan_inset = R.lobby_rects((1920, 1080))["clans"]
+    check("v220 좌표: 클랜 칸 안쪽 여백 — 왼쪽은 그대로(3px 여백 유지)·오른쪽·위아래만 깎음",
+          [r[0] for r in clan_inset] == [203, 568, 933, 1298, 1663]
+          and all(r[1] == 546 and r[3] == 30 and r[2] == 176 for r in clan_inset),
+          str(clan_inset[:2]))
+    check("v220 좌표: 클랜 칸은 글자 시작(132px)보다 최소 3px 왼쪽에서 시작",
+          all(132 - (r[0] - base) >= 3 for r, base in zip(clan_inset, (74, 439, 804, 1169, 1534))),
+          str([r[0] - base for r, base in zip(clan_inset, (74, 439, 804, 1169, 1534))]))
+    check("v220 좌표: 대기실 이름·클랜이 겹치지 않음",
+          all(n[1] + n[3] <= c[1] for n, c in zip(lobby["names"], lobby["clans"])))
+    half = R.lobby_rects((1280, 720), inset=False)
+    check("v220 좌표: 1280x720 대기실 = 절반 비율",
+          half["names"][0] == (49, 337, 207, 25), str(half["names"][0]))
+    check("v220 좌표: 1280x720 클랜 칸도 마크 85px 제외",
+          half["clans"][0] == (134, 363, 122, 23), str(half["clans"][0]))
+
+    for size in ((1024, 768), (1280, 720), (1366, 768), (1920, 1080)):
+        boxes = R.slot_boxes("match10", size) + R.slot_boxes("lobby", size)
+        inside = all(b["rect"][0] + b["rect"][2] <= size[0]
+                     and b["rect"][1] + b["rect"][3] <= size[1] for b in boxes)
+        check(f"v220 좌표: {size[0]}x{size[1]} 모든 칸이 화면 안", inside)
+    check("v220 좌표: 10인 칸 id red0~blue4",
+          [b["id"] for b in R.slot_boxes("match10", (1280, 720))]
+          == [f"{t}{i}" for t in ("red", "blue") for i in range(5)])
+    check("v220 좌표: 대기실 칸 id name0~clan4",
+          [b["id"] for b in R.slot_boxes("lobby", (1920, 1080))]
+          == [f"name{i}" for i in range(5)] + [f"clan{i}" for i in range(5)])
+    check("v220 좌표: 1366x768 은 16:9 로 판정", R.detect_layout((1366, 768)) == "16:9")
+
+    cell = R.cell_rect(198, 300, 140, 325, (1024, 768), (1024, 768))
+    check("v220 좌표: cell_rect 는 x 를 칸 중심으로 본다 (198-70=128)",
+          cell == (128, 300, 140, 25), str(cell))
+
+
+def test_v220_paddle_ocr() -> None:
+    """PaddleOCR rec 모듈 — 사전·전처리·CTC 디코딩·모델 교체·오류 처리."""
+    from app import paddle_ocr as P
+
+    check("v220 엔진: 모델 내장", P.available(), str(P.model_path()))
+    check("v220 엔진: 기본 설정 windows", P.normalize_engine(None) == "windows"
+          and P.normalize_engine("WINDOWS") == "windows" and P.normalize_engine("이상한값") == "windows")
+    check("v220 엔진: 설정 선택지 2개", [c["value"] for c in P.engine_labels()] == ["auto", "windows"],
+          str(P.engine_labels()))
+    check("v220 엔진: 자동 = PaddleOCR 우선", P.resolve_engine("auto") == "paddle")
+    check("v220 엔진: Windows 고정", P.resolve_engine("windows") == "windows")
+    status = P.status("auto")
+    check("v220 엔진: 상태 — 모델 크기·가용성",
+          status["paddle_available"] and status["model_mb"] > 5 and status["resolved"] == "paddle",
+          str(status)[:120])
+    check("v220 엔진: 생략 시 상태도 windows",
+          P.status(None)["engine"] == "windows" and P.status(None)["resolved"] == "windows",
+          str(P.status(None))[:120])
+
+    chars = P.load_dict()
+    check("v220 엔진: 사전 11,947 클래스 (blank + 글자 + 공백)", len(chars) == 11947, str(len(chars)))
+    check("v220 엔진: blank 는 0번·공백은 마지막", chars[0] == "<blank>" and chars[-1] == " ")
+
+    info = P.model_info()
+    check("v220 엔진: 입력 3x48xW", info["input"]["shape"][1:3] == [3, 48], str(info["input"]))
+    check("v220 엔진: 출력 클래스 수 = 사전", info["classes"] == 11947, str(info["classes"]))
+
+    import numpy as np
+    probs = np.zeros((6, 5), dtype=np.float32)
+    for step, index in enumerate([0, 2, 2, 0, 3, 0]):
+        probs[step, index] = 0.9
+        probs[step, 0 if index else 1] = 0.1
+    text, conf = P.decode(probs, ["<blank>", "가", "나", "다", " "])
+    check("v220 엔진: CTC 반복·blank 병합", text == "나다", repr(text))
+    check("v220 엔진: 신뢰도 = 살아남은 글자 평균", abs(conf - 0.9) < 1e-6, str(conf))
+
+    from PIL import Image
+    crop = Image.new("RGB", (120, 40), (18, 20, 26))
+    batch = P.batch_input([crop, Image.new("RGB", (60, 20), (0, 0, 0))])
+    check("v220 엔진: 전처리 — 높이 48 · 8의 배수 · 최소 320",
+          batch.shape[1:] == (3, 48, 320) and len(batch) == 2, str(batch.shape))
+    check("v220 엔진: 전처리 정규화 범위 (-1~1)",
+          float(batch.max()) <= 1.0 and float(batch.min()) >= -1.0,
+          f"{float(batch.min()):.2f}~{float(batch.max()):.2f}")
+
+    font_path = _v220_font()
+    result = P.recognize(crop, [(0, 0, 120, 40)])
+    check("v220 엔진: 빈 칸도 ok=True 로 돌려준다", result.get("ok") is True, str(result)[:80])
+    check("v220 엔진: 빈 칸 텍스트 없음", (result["slots"][0]["text"] or "") == "")
+
+    if font_path:
+        from PIL import ImageDraw, ImageFont
+        picture = Image.new("RGB", (240, 42), (18, 20, 26))
+        ImageDraw.Draw(picture).text((4, 4), "휴가중", font=ImageFont.truetype(font_path, 26),
+                                     fill=(246, 247, 250))
+        found = P.recognize(picture, [{"id": "name", "rect": (0, 0, 240, 42)}])
+        slot = (found.get("slots") or [{}])[0]
+        check("v220 엔진: 그린 글자를 그대로 읽는다", slot.get("text") == "휴가중",
+              repr(slot.get("text")))
+        check("v220 엔진: 신뢰도 0.9 이상", float(slot.get("confidence") or 0) > 0.9,
+              str(slot.get("confidence")))
+        lines = P.text_lines(found)
+        check("v220 엔진: 인식 결과를 기존 줄 모양으로", lines and lines[0]["text"] == "휴가중"
+              and {"x", "y", "w", "h", "conf"} <= set(lines[0]), str(lines[:1]))
+        check("v220 엔진: 변형 딕셔너리로도", list(P.as_variants(found)) == ["paddle"])
+
+    missing = P.recognize(crop, [(0, 0, 10, 10)], model=ROOT / "tests" / "없는모델.onnx")
+    check("v220 엔진: 모델이 없으면 ok=False", missing.get("ok") is False
+          and "모델" in str(missing.get("message")), str(missing)[:80])
+    broken = ROOT / "tests" / "shots" / "v220_broken.onnx"
+    broken.write_text("not a model", encoding="utf-8")
+    bad = P.recognize(crop, [(0, 0, 10, 10)], model=broken)
+    check("v220 엔진: 깨진 모델은 예외 대신 ok=False", bad.get("ok") is False, str(bad)[:80])
+    broken.unlink(missing_ok=True)
+    check("v220 엔진: 없는 파일도 예외 없이 실패", P.recognize(ROOT / "tests" / "없는샷.png",
+                                                     [(0, 0, 5, 5)]).get("ok") is False)
+
+
+def test_v220_engine_wiring() -> None:
+    """설정·폴백 연결 — 자동=새 엔진, 오류 나면 Windows OCR, 앱 상태에 노출."""
+    from app import api as api_mod, capture, f8watch, paddle_ocr
+    from app import store as store_mod
+    from app.store import Store
+
+    check("v220 연결: 설정 기본값 windows", store_mod.DEFAULTS["settings"]["ocr_engine"] == "windows",
+          str(store_mod.DEFAULTS["settings"].get("ocr_engine")))
+    check("v220 연결: 인자 생략은 옛 Windows 경로", f8watch.engine_of(None) == "windows")
+    check("v220 연결: auto → paddle", f8watch.engine_of("auto") == "paddle")
+    check("v220 연결: windows 고정", f8watch.engine_of("windows") == "windows")
+
+    padded = {name: getattr(f8watch, name) for name in ("paddle_lobby_rows", "paddle_match10_rows")}
+    saved = {name: getattr(capture, name) for name in ("available", "ocr_crops_batch")}
+    try:
+        capture.available = lambda: True
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("모델 로딩 실패")
+
+        f8watch.paddle_lobby_rows = boom
+        calls: list[str] = []
+
+        def batch(path, jobs, **kwargs):
+            calls.append(path)
+            rows = []
+            for job in jobs:
+                rows.append({"ok": True, "id": job["id"], "variants": {"raw": []},
+                             "lines": [], "count": 0, "crop": {}})
+            return rows
+
+        capture.ocr_crops_batch = batch
+        shot = ROOT / "tests" / "shots" / "v220_lobby_fallback.png"
+        _v220_shot(shot, (1920, 1080), ["가나다"], screen="lobby")
+        rows, used, note = f8watch._read_lobby(str(shot), (1920, 1080), known=[],
+                                               engine="auto")
+        check("v220 연결: 새 엔진 오류 → Windows OCR", used == "windows" and calls,
+              f"{used} / {note}")
+        check("v220 연결: 폴백 사유를 남긴다", "PaddleOCR" in note, note)
+        check("v220 연결: 폴백도 5칸을 돌려준다", len(rows) == 5, str(len(rows)))
+    finally:
+        for name, value in saved.items():
+            setattr(capture, name, value)
+        for name, value in padded.items():
+            setattr(f8watch, name, value)
+
+    font_path = _v220_font()
+    if font_path:
+        shot = ROOT / "tests" / "shots" / "v220_match10.png"
+        _v220_shot(shot, (1280, 720), ["휴가중", "사냥꾼", "스나이퍼"], screen="match10")
+        top, bottom, used, note = f8watch._read_match10(str(shot), (1280, 720), known=[],
+                                                        engine="auto")
+        names = [row["name"] for row in top + bottom]
+        check("v220 연결: 자동이면 PaddleOCR 로 읽는다", used == "paddle" and not note,
+              f"{used} / {note}")
+        check("v220 연결: 10인 10칸 모두 행으로", len(top) == 5 and len(bottom) == 5,
+              f"{len(top)}/{len(bottom)}")
+        check("v220 연결: 그린 이름을 읽는다", "휴가중" in names, str(names))
+
+        # analyze() 까지 — 화면 판별만 Windows OCR 로 흉내 내고 칸은 새 엔진이 읽는다
+        saved2 = {name: getattr(capture, name) for name in ("available", "ocr_image")}
+        try:
+            capture.available = lambda: True
+            capture.ocr_image = lambda path, **kwargs: {
+                "ok": True, "lines": [{"text": "Red Team", "x": 300, "y": 40, "w": 90, "h": 18},
+                                      {"text": "Blue Team", "x": 300, "y": 640, "w": 95, "h": 18}],
+                "message": ""}
+            result = f8watch.analyze(str(shot), engine="auto", known=[])
+            check("v220 연결: analyze() 가 새 엔진을 쓴다", result.get("engine") == "paddle",
+                  str(result.get("engine")))
+            check("v220 연결: analyze() 결과에 이름", "휴가중" in (result.get("names") or []),
+                  str(result.get("names")))
+        finally:
+            for name, value in saved2.items():
+                setattr(capture, name, value)
+
+    store = Store(Path(tempfile.mkdtemp(prefix="sa_ocr_")) / "data.json")
+    app = api_mod.Api(store=store)
+    state = app.get_state()
+    check("v220 앱: 상태에 ocr 블록", isinstance(state.get("state", state).get("ocr"), dict),
+          str(list(state))[:120])
+    saved_state = state.get("state", state)
+    check("v220 앱: 상태 엔진 = windows", saved_state["ocr"]["engine"] == "windows",
+          str(saved_state["ocr"].get("engine")))
+    result = app.save_settings({"ocr_engine": "windows"})
+    check("v220 앱: 엔진 설정 저장", store.settings.get("ocr_engine") == "windows",
+          str(store.settings.get("ocr_engine")))
+    app.save_settings({"ocr_engine": "해킹"})
+    check("v220 앱: 이상한 값은 windows 로", store.settings.get("ocr_engine") == "windows",
+          str(store.settings.get("ocr_engine")))
+
+
+def test_v220_tools() -> None:
+    """합성 데이터 생성기 · 라벨링 HTML · 학습/평가 데이터 변환."""
+    sys.path.insert(0, str(ROOT / "tools" / "ocr_train"))
+    import label as label_mod
+    import synth
+
+    font = _v220_font()
+    check("v220 도구: 글씨체를 찾는다", bool(font), str(font))
+    if not font:
+        return
+    names = [synth.random_nickname(__import__("random").Random(i)) for i in range(30)]
+    check("v220 도구: 닉네임 길이 1~12", all(1 <= len(n) <= 12 for n in names), str(names[:3]))
+    check("v220 도구: 특수문자가 섞인다", any(any(c in synth.SPECIALS for c in n) for n in names),
+          str(names[:5]))
+    check("v220 도구: 한글·영문·숫자가 모두 나온다",
+          any(any("가" <= c <= "힣" for c in n) for n in names)
+          and any(any(c.isdigit() for c in n) for n in names)
+          and any(any(c.isascii() and c.isalpha() for c in n) for n in names), str(names[:5]))
+
+    out = Path(tempfile.mkdtemp(prefix="sa_synth_")) / "set"
+    meta = synth.build(out, count=40, font=font, seed=5, val_ratio=0.25)
+    rows = (out / "label.txt").read_text(encoding="utf-8").splitlines()
+    train = (out / "train_list.txt").read_text(encoding="utf-8").splitlines()
+    val = (out / "val_list.txt").read_text(encoding="utf-8").splitlines()
+    check("v220 도구: 이미지 40장 + label.txt", meta["count"] == 40 and len(rows) == 40,
+          str(meta["count"]))
+    check("v220 도구: 8:2 대신 지정 비율로 나눈다", len(train) == 30 and len(val) == 10,
+          f"{len(train)}/{len(val)}")
+    check("v220 도구: 글자 높이 10~16px", 10 <= meta["height_min"] and meta["height_max"] <= 16,
+          f"{meta['height_min']}~{meta['height_max']}")
+    check("v220 도구: 라벨은 경로\\t텍스트", len(rows[0].split("\t")) == 2, rows[0])
+    from PIL import Image
+    image = Image.open(out / rows[0].split("\t")[0])
+    check("v220 도구: JPEG 로 저장", image.format == "JPEG" and image.height >= 14,
+          f"{image.format} {image.size}")
+
+    # 라벨링 HTML — 가짜 스크린샷 한 장으로 만든다
+    shots = Path(tempfile.mkdtemp(prefix="sa_label_shots_"))
+    _v220_shot(shots / "shot1.png", (1280, 720), ["휴가중", "사냥꾼"], screen="match10")
+    html_path = shots / "label.html"
+    built = label_mod.build_html(shots, "match10", html_path)
+    page = html_path.read_text(encoding="utf-8")
+    check("v220 도구: 라벨링 HTML 한 장", built["shots"] == 1 and built["items"] == 10,
+          str(built["items"]))
+    check("v220 도구: HTML 에 칸 이미지·입력칸", "data:image/jpeg;base64," in page
+          and page.count("<input") <= 1 and "labels.json" in page and "labels.json 저장" in page,
+          str(page.count("data:image/jpeg;base64,")))
+    check("v220 도구: 비개발자용 — 파일 하나로 열린다",
+          "<script>" in page and "http" not in page.split("</style>")[0], "ok")
+
+    payload = json.loads(page.split("const DATA = ")[1].split(";\nconst ITEMS")[0])
+    payload["saved_at"] = "2026-11-30T00:00:00"
+    for shot in payload["shots"]:
+        for item in shot["items"]:
+            item.pop("image", None)
+            if item["kind"] != "name":
+                item["text"] = ""
+            elif item["slot"] == "red0":
+                item["text"] = "휴가중"
+            elif item["slot"] == "red1":
+                item["text"] = "사냥꾼"
+            else:
+                item["text"] = ""
+    labels = shots / "labels.json"
+    labels.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    data_dir = Path(tempfile.mkdtemp(prefix="sa_split_")) / "real"
+    split = label_mod.split(labels, data_dir, shots=str(shots))
+    check("v220 도구: labels.json → 학습 데이터", split["images"] == 2, str(split))
+    check("v220 도구: 이름만 학습(클랜 제외)", split["train"] + split["val"] == 2, str(split))
+    check("v220 도구: split 목록 파일 생성",
+          (data_dir / "train_list.txt").is_file() and (data_dir / "val_list.txt").is_file()
+          and (data_dir / "label.txt").is_file())
+    first = (data_dir / "label.txt").read_text(encoding="utf-8").splitlines()[0]
+    check("v220 도구: 잘라낸 칸을 다시 학습 형식으로", first.endswith("\t휴가중"), first)
+
+    ev = __import__("importlib").import_module("eval_onnx")
+    check("v220 도구: 글자 정확도 계산", ev.char_accuracy("휴가중", "휴가중") == 1.0
+          and abs(ev.char_accuracy("휴가중", "휴가장") - 2 / 3) < 1e-6,
+          str(ev.char_accuracy("휴가중", "휴가장")))
+
+
+def test_v220_ui_ocr() -> None:
+    """설정 화면에 엔진 선택이 실제로 그려지는지 (브리지 소스 + 상태)."""
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    check("v220 UI: 엔진 선택 상자", 'id="set-ocr-engine"' in bridge)
+    check("v220 UI: 자동 / Windows 선택지", "자동(PaddleOCR 우선)" in bridge and "Windows OCR" in bridge)
+    check("v220 UI: 엔진 저장 버튼", 'data-act="ocr-engine-save"' in bridge
+          and "ocr_engine: value" in bridge)
+    check("v220 UI: 엔진 상태 안내", "PaddleOCR" in bridge and "모델" in bridge)
+    check("v220 UI: 자동 설명 문구", "오류가 나면 Windows OCR" in bridge)
+
+
+# ======================================================================
 # v2.1.3 — F8 감시 스레드 (중복 생성 · 재시작 · 예외 재시도 · 동시 접근)
 # ======================================================================
 def _v213_analyze(seen: list, *, delay: float = 0.0, fail: bool = False,
@@ -3201,6 +3611,410 @@ def test_v213_concurrent_rescan() -> None:
         watcher.stop()
 
 
+def _v221_fake_client(app_scouting, *, known=None, canonical=None):
+    """v2.2.1 테스트용 NEXON 클라이언트 — 10명 × 5콜을 실제처럼 돌려준다."""
+    from app.nexon import NexonError
+
+    class Fake:
+        def __init__(self) -> None:
+            self.force = False
+            self.force_seen = False
+            self.names: list[str] = []
+            self.known = None if known is None else set(known)
+            self.canonical = dict(canonical or {})
+
+        def resolve_ouid(self, name):
+            self.names.append(name)
+            if self.force:
+                self.force_seen = True
+            if self.known is not None and name not in self.known:
+                raise NexonError("없는 닉네임")
+            return "ouid-" + name
+
+        def user_basic(self, ouid):
+            name = ouid.replace("ouid-", "")
+            return {"user_name": self.canonical.get(name, name), "clan_name": "리드"}
+
+        def user_tier(self, ouid):
+            return {"solo_rank_match_tier": "그랜드마스터 II", "solo_rank_match_score": 3200,
+                    "party_rank_match_tier": "마스터 I", "party_rank_match_score": 3100}
+
+        def matches(self, ouid, mtype, ttl=None, fresh=False):
+            tag = 1 if mtype == app_scouting.nexon.MATCH_TYPES[0] else 0
+            return [{"match_id": f"{ouid}-{i}", "match_result": "1" if (i + tag) % 2 else "0",
+                     "kill": 10 + i, "death": 8 + i,
+                     "date_match": f"2026-11-3{i}T20:1{i}:00Z"} for i in range(6)]
+
+        def user_recent(self, ouid):
+            return {"recent_win_rate": 50.0, "recent_kill_death_rate": 55.0,
+                    "recent_sniper_rate": 60.0, "recent_assault_rate": 40.0}
+
+    return Fake()
+
+
+def test_v221_f8_teams_scout() -> None:
+    """v2.2.1 — 10인 상단/하단 분리 · 전적 12초 예산 · 스카우팅 행 짝짓기."""
+    from app import scouting
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v221a_"))
+    os.environ["SA_AL_DATA_DIR"] = str(tmp)
+    store = Store(tmp / "data.json")
+    store.update_settings({"nickname": "나야", "onboarded": True})
+    api = Api(store=store)
+
+    fake = _v221_fake_client(scouting, canonical={"블루1": "BLUE1"})
+    api._client = lambda *a, **k: fake  # type: ignore[assignment]
+    top = ["레드1", "레드2", "레드3", "레드4"]
+    bottom = ["블루1", "블루2", "블루3", "블루4", "블루5"]
+    result = {"ok": True, "screen": "match10", "label": "10인 매치",
+              "path": str(tmp / "shot.png"), "top": top, "bottom": bottom,
+              "names": top + bottom}
+
+    budgets: list[float] = []
+    original = scouting.quick_scout
+
+    def spy(client, names, map_name="", **kwargs):
+        budgets.append(float(kwargs.get("budget") or 0.0))
+        return original(client, names, map_name, **kwargs)
+
+    scouting.quick_scout = spy  # type: ignore[assignment]
+    try:
+        built = api._f8_build(result, live=True)
+    finally:
+        scouting.quick_scout = original  # type: ignore[assignment]
+
+    board = built.get("board") or {}
+    teams = board.get("teams") or {}
+    ours = (teams.get("ours") or {}).get("players") or []
+    theirs = (teams.get("theirs") or {}).get("players") or []
+    check("v2.2.1 10인: 상단 4명을 그대로 유지",
+          [c.get("name") for c in ours] == top, str([c.get("name") for c in ours]))
+    check("v2.2.1 10인: 하단 5명이 상단으로 새지 않음",
+          [c.get("name") for c in theirs] == ["BLUE1"] + bottom[1:],
+          str([c.get("name") for c in theirs]))
+    check("v2.2.1 10인: 하단 선수는 '상단 5명'에 없다",
+          not any(str(c.get("name")).startswith(("블루", "BLUE")) for c in ours))
+    check("v2.2.1 10인: 카드마다 팀·칸 번호",
+          [c.get("slot") for c in ours] == [0, 1, 2, 3]
+          and [c.get("slot") for c in theirs] == [0, 1, 2, 3, 4]
+          and ours[0].get("team") == "ours" and theirs[0].get("team") == "theirs",
+          str([(c.get("team"), c.get("slot")) for c in ours + theirs]))
+    check("v2.2.1 전적: 10명 조회 예산 12초 이상",
+          bool(budgets) and budgets[0] >= 12.0, str(budgets))
+    check("v2.2.1 전적: 9칸 모두 채움 (빈 카드 없음)",
+          len([c for c in ours + theirs if not c.get("error")]) == 9,
+          str([(c.get("name"), c.get("error")) for c in ours + theirs]))
+    card = ours[0]
+    check("v2.2.1 전적: 솔로·파티 RP",
+          (card.get("solo") or {}).get("rp") == 3200
+          and (card.get("party") or {}).get("rp") == 3100, str(card.get("solo")) + str(card.get("party")))
+    check("v2.2.1 전적: 솔로·파티 승률·판수",
+          (card.get("solo") or {}).get("win") is not None
+          and (card.get("solo") or {}).get("games") == 6
+          and (card.get("party") or {}).get("games") == 6, str(card.get("solo")))
+    check("v2.2.1 전적: 최근 5판 W/L 칩",
+          len(card.get("recent") or []) == 5 and set(card["recent"]) <= {"W", "L"},
+          str(card.get("recent")))
+    check("v2.2.1 전적: 무기 키 유지 (스나/라플)", card.get("weapon") == "sniper", str(card.get("weapon")))
+    check("v2.2.1 전적: 정식 표기가 달라도 같은 칸에 붙는다",
+          (theirs[0].get("name") == "BLUE1" and not theirs[0].get("error")
+           and (theirs[0].get("solo") or {}).get("rp") == 3200), str(theirs[0])[:140])
+
+
+def test_v221_matchboard_requery() -> None:
+    """v2.2.1 — 체크한 칸만 다시 조회 (다른 칸·팀 배치 그대로)."""
+    from app import scouting
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v221b_"))
+    os.environ["SA_AL_DATA_DIR"] = str(tmp)
+    store = Store(tmp / "data.json")
+    store.update_settings({"nickname": "나야", "onboarded": True})
+    api = Api(store=store)
+
+    top = ["레드1", "레드2", "레드3", "레드4", "레드5"]
+    bottom = ["블루1", "블루2", "블루3", "블루4", "블루5"]
+    broken = _v221_fake_client(scouting, known=set(top) | {"블루1", "블루2", "블루5"})
+    api._client = lambda *a, **k: broken  # type: ignore[assignment]
+    built = api._f8_build({"ok": True, "screen": "match10", "top": top, "bottom": bottom,
+                           "names": top + bottom, "path": str(tmp / "s.png")}, live=True)
+    before = built["board"]
+    before_theirs = [(c.get("name"), (c.get("solo") or {}).get("rp"), c.get("error"))
+                     for c in before["teams"]["theirs"]["players"]]
+    check("v2.2.1 재조회 준비: 못 찾은 칸은 오류 카드",
+          any(c.get("error") for c in before["teams"]["theirs"]["players"]), str(before_theirs))
+
+    fixed = _v221_fake_client(scouting)
+    api._client = lambda *a, **k: fixed  # type: ignore[assignment]
+    res = api.mb_requery([{"team": "theirs", "slot": 2, "name": "블루3"}])
+    check("v2.2.1 재조회: 응답 성공", res.get("ok") is True, str(res.get("message")))
+    check("v2.2.1 재조회: 요청한 1명만 새로 조회", fixed.names == ["블루3"], str(fixed.names))
+    check("v2.2.1 재조회: 오래된 캐시 무시(force)", fixed.force_seen is True, str(fixed.force_seen))
+    after = (res.get("board") or {})
+    after_theirs = after["teams"]["theirs"]["players"]
+    check("v2.2.1 재조회: 대상 칸만 채워짐",
+          (after_theirs[2].get("name") == "블루3" and not after_theirs[2].get("error")
+           and (after_theirs[2].get("solo") or {}).get("rp") == 3200), str(after_theirs[2])[:140])
+    check("v2.2.1 재조회: 다른 칸 그대로",
+          [after_theirs[i].get("name") for i in (0, 1, 3, 4)]
+          == [before_theirs[i][0] for i in (0, 1, 3, 4)],
+          str([after_theirs[i].get("name") for i in (0, 1, 3, 4)]))
+    check("v2.2.1 재조회: 하단 5명 그대로 (팀 안 섞임)",
+          [c.get("name") for c in after["teams"]["ours"]["players"]] == top
+          and len(after_theirs) == 5, str([c.get("name") for c in after["teams"]["ours"]["players"]]))
+    check("v2.2.1 재조회: 슬롯·팀 번호 유지",
+          [(c.get("team"), c.get("slot")) for c in after_theirs]
+          == [("theirs", i) for i in range(5)], str([(c.get("team"), c.get("slot")) for c in after_theirs]))
+    check("v2.2.1 재조회: 안내 문구", "1" in str(res.get("message")), str(res.get("message")))
+
+    empty = api.mb_requery([])
+    check("v2.2.1 재조회: 지정이 없으면 남은 오류 칸만",
+          empty.get("ok") is True and fixed.names[-1] == "블루4",
+          str(fixed.names) + " / " + str(empty.get("message")))
+    fresh = _v221_fake_client(scouting)
+    api._client = lambda *a, **k: fresh  # type: ignore[assignment]
+    again = api.mb_requery([])
+    check("v2.2.1 재조회: 고를 칸이 없으면 안내", again.get("ok") is False
+          and "고르" in str(again.get("message")), str(again.get("message")))
+    picky = _v221_fake_client(scouting, known=set(top) | set(bottom))
+    api._client = lambda *a, **k: picky  # type: ignore[assignment]
+    missing = api.mb_requery([{"team": "ours", "slot": 0, "name": "없는사람"}])
+    card0 = ((missing.get("board") or {}).get("teams", {}).get("ours", {}).get("players") or [{}])[0]
+    check("v2.2.1 재조회: 없는 닉네임은 오류 카드로 남는다",
+          missing.get("ok") is True and card0.get("error") and card0.get("name") == "없는사람",
+          str(card0)[:120])
+
+    busy_saved = ((missing.get("board") or {}).get("teams", {}).get("ours", {}).get("players") or [{}] * 2)[1]
+    original_qs = scouting.quick_scout
+    scouting.quick_scout = lambda *a, **k: {"ok": False, "busy": True, "rows": [],
+                                            "message": "같은 상대를 이미 분석 중입니다"}
+    try:
+        busy = api.mb_requery([{"team": "ours", "slot": 1, "name": "레드2"}])
+    finally:
+        scouting.quick_scout = original_qs  # type: ignore[assignment]
+    kept = ((api._f8_board or {}).get("teams", {}).get("ours", {}).get("players") or [{}])[1]
+    check("v2.2.1 재조회: 다른 조회가 도는 중이면 카드를 지우지 않는다",
+          busy.get("ok") is False and kept.get("error") in (None, "")
+          and kept.get("name") == busy_saved.get("name"),
+          f"{busy.get('message')} / {kept.get('name')} {kept.get('error')}")
+
+
+def _v221_cards(path: Path, size: tuple[int, int], rows: list[tuple[float, float]],
+                *, cards: int = 5, x0: float = 0.13, x1: float = 0.87,
+                background: tuple[int, int, int] = (16, 18, 24)) -> Path:
+    """카드 줄만 그린 가짜 화면 — 배치(지오메트리) 판별용."""
+    from PIL import Image, ImageDraw
+
+    width, height = size
+    image = Image.new("RGB", (width, height), background)
+    draw = ImageDraw.Draw(image)
+    span = (x1 - x0) / cards
+    colors = [(236, 64, 122), (64, 196, 255), (255, 208, 64), (120, 230, 120), (200, 120, 255)]
+    for top, bottom in rows:
+        for index in range(cards):
+            left = int(width * (x0 + span * index + span * 0.04))
+            right = int(width * (x0 + span * (index + 1) - span * 0.04))
+            draw.rectangle([left, int(height * top), right, int(height * bottom)],
+                           fill=colors[index % len(colors)])
+    image.save(path, "PNG")
+    return path
+
+
+def test_v221_layout_fallback() -> None:
+    """v2.2.1 — 글자를 못 읽어도 카드 줄 높이로 대기실/10인을 가른다."""
+    from app import capture, f8watch
+
+    root = Path(tempfile.mkdtemp(prefix="sa_v221c_"))
+    lobby = _v221_cards(root / "lobby.png", (1920, 1080), [(0.15, 0.38)], x0=0.03, x1=0.97)
+    match = _v221_cards(root / "match10.png", (1280, 720), [(0.20, 0.32), (0.74, 0.82)])
+    match43 = _v221_cards(root / "match10-43.png", (1024, 768), [(0.39, 0.42), (0.83, 0.87)])
+    plain = _v221_cards(root / "plain.png", (1280, 720), [], background=(120, 124, 132))
+    panel = _v221_cards(root / "panel.png", (1280, 720), [(0.70, 0.80)], cards=1, x0=0.55, x1=0.90)
+
+    check("v2.2.1 배치: 대기실 한 줄 → lobby",
+          f8watch.layout_screen(str(lobby)) == "lobby_party", str(f8watch.layout_screen(str(lobby))))
+    check("v2.2.1 배치: 10인 두 줄 → match10",
+          f8watch.layout_screen(str(match)) == "match10", str(f8watch.layout_screen(str(match))))
+    check("v2.2.1 배치: 4:3 10인도 두 줄로 판별",
+          f8watch.layout_screen(str(match43)) == "match10", str(f8watch.layout_screen(str(match43))))
+    check("v2.2.1 배치: 게임 화면이 아니면 None",
+          f8watch.layout_screen(str(plain)) is None and f8watch.layout_screen(str(panel)) is None,
+          f"{f8watch.layout_screen(str(plain))} / {f8watch.layout_screen(str(panel))}")
+
+    # 실제 스크린샷이 이 PC 에 있으면 전수 확인 (CI 에는 없으므로 있을 때만)
+    ws = ROOT.parent.parent
+    real = [(ws / "downloads/c2-shots/lobby", "lobby_party"),
+            (ws / "downloads/c2-shots/match10", "match10")]
+    wrong: list[str] = []
+    seen = 0
+    for folder, want in real:
+        for shot in sorted(folder.glob("*")) if folder.is_dir() else []:
+            if shot.suffix.lower() not in (".png", ".bmp", ".jpg"):
+                continue
+            seen += 1
+            got = f8watch.layout_screen(str(shot))
+            if got != want:
+                wrong.append(f"{shot.name}→{got}")
+    if seen:
+        check(f"v2.2.1 배치: 실제 스크린샷 {seen}장 100%", not wrong, str(wrong))
+
+    # analyze() — 글자 판별이 실패하면 배치 폴백으로 넘어가고 읽기까지 이어진다
+    saved = {name: getattr(capture, name) for name in ("available", "ocr_image", "ocr_crops_batch")}
+    saved_team = f8watch._match10_rows
+    saved_lobby = f8watch._lobby_from_batch
+    try:
+        capture.available = lambda: True  # type: ignore[assignment]
+        capture.ocr_image = lambda *a, **k: {"ok": True, "lines": [], "message": ""}  # type: ignore[assignment]
+        capture.ocr_crops_batch = lambda *a, **k: []  # type: ignore[assignment]
+        team_calls: list[Any] = []
+
+        def fake_team(path, size, **kwargs):
+            team_calls.append(size)
+            return ([{"slot": 0, "name": "레드1", "team": "top",
+                      "ranked": [("레드1", 9.0)]}],
+                    [{"slot": 0, "name": "블루1", "team": "bottom",
+                      "ranked": [("블루1", 9.0)]}], "")
+
+        f8watch._match10_rows = fake_team  # type: ignore[assignment]
+        out = f8watch.analyze(str(match), known=[], engine="windows")
+        check("v2.2.1 analyze: 글자 없이도 10인 판별",
+              out.get("screen") == "match10" and out.get("classify_by") == "layout",
+              f"{out.get('screen')} / {out.get('classify_by')} / {out.get('message')}")
+        check("v2.2.1 analyze: 판별 후 10인 읽기로 이어짐",
+              bool(team_calls) and out.get("top") == ["레드1"] and out.get("bottom") == ["블루1"],
+              str(out.get("top")) + str(out.get("bottom")))
+        check("v2.2.1 analyze: 배치로 판별했다는 표시",
+              "배치" in str(out.get("message")), str(out.get("message")))
+
+        f8watch._lobby_from_batch = lambda path, size, rects, **kw: (  # type: ignore[assignment]
+            [{"slot": 0, "name": "가나다", "clan": "", "ranked": [("가나다", 9.0)]}] + [
+                {"slot": i, "name": "", "clan": "", "ranked": []} for i in range(1, 5)])
+        lob = f8watch.analyze(str(lobby), known=[], engine="windows")
+        check("v2.2.1 analyze: 배치 폴백으로 대기실 읽기",
+              lob.get("screen") == "lobby_party" and lob.get("classify_by") == "layout"
+              and (lob.get("names") or []) == ["가나다"],
+              f"{lob.get('screen')} / {lob.get('names')}")
+    finally:
+        for name, value in saved.items():
+            setattr(capture, name, value)
+        f8watch._match10_rows = saved_team  # type: ignore[assignment]
+        f8watch._lobby_from_batch = saved_lobby  # type: ignore[assignment]
+
+
+def test_v221_matchboard_fit() -> None:
+    """v2.2.1 — 10인 보드 세로 잘림 없음 · 칸 체크 → 선택 재조회 UI."""
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True}
+
+    def card(name, i, team, error=""):
+        return {"name": name, "clan": "리드", "weapon": "sniper", "team": team, "slot": i,
+                "solo": {"tier": "마스터 I", "rp": 3000 + i, "win": 52.0, "kd": 50.0, "games": 20},
+                "party": {"tier": "언랭크", "rp": 0, "win": None, "kd": None, "games": 0},
+                "recent": ["W", "L", "W", "W", "L"], "games": 20, **({"error": error} if error else {})}
+
+    ours = [card(f"상단{i}", i, "ours") for i in range(5)]
+    theirs = [card(f"하단{i}", i, "theirs") for i in range(5)]
+    theirs[2] = card("하단2", 2, "theirs", error="조회 시간 초과")
+    board = {"mode": "match10", "source": "f8", "at": "2026-11-30T23:13:00",
+             "message": "매치 보드 · 10인 매치 · 9명",
+             "maps": {"picks": [], "bans": [], "sample": 0}, "players": ours + theirs,
+             "teams": {"ours": {"label": "상단 5명", "role": "우리 팀", "players": ours},
+                       "theirs": {"label": "하단 5명", "role": "상대 팀", "players": theirs}}}
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        try:
+            for width, height in ((1440, 880), (1280, 620)):
+                page = browser.new_page(viewport={"width": width, "height": height})
+                errors: list[str] = []
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                page.add_init_script(mock_js(state))
+                page.goto((ROOT / "ui" / "index.html").as_uri())
+                page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+                page.wait_for_timeout(600)
+                page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+                page.evaluate("p=>{window.__MB_BOARD=p; window.AL.showMatchBoard('match10', p, 'f8');}", board)
+                page.wait_for_timeout(400)
+                info = page.evaluate(
+                    """()=>{const v=document.getElementById('mb-match10');
+                         const rows=[...document.querySelectorAll('#mb-match10 .mb-row')];
+                         return {overflow:getComputedStyle(v).overflowY, rows:rows.length,
+                           heights:rows.map(r=>Math.round(r.getBoundingClientRect().height)),
+                           clipped:rows.filter(r=>r.scrollHeight>r.clientHeight+1).length};}""")
+                check(f"v2.2.1 보드({height}px): 세로 스크롤 허용",
+                      info.get("overflow") == "auto", str(info.get("overflow")))
+                check(f"v2.2.1 보드({height}px): 10줄", info.get("rows") == 10, str(info.get("rows")))
+                check(f"v2.2.1 보드({height}px): 줄이 찌그러지지 않음",
+                      all(h >= 96 for h in info.get("heights") or []), str(info.get("heights")))
+                check(f"v2.2.1 보드({height}px): 줄 내용 잘림 없음",
+                      info.get("clipped") == 0, str(info.get("clipped")))
+                reach = page.evaluate(
+                    """()=>{const v=document.getElementById('mb-match10');
+                         const rows=[...document.querySelectorAll('#mb-match10 .mb-row')];
+                         const first=rows[0].getBoundingClientRect();
+                         const box=v.getBoundingClientRect();
+                         const topOk=first.top>=box.top-1;
+                         v.scrollTop=v.scrollHeight;
+                         const lastB=rows[rows.length-1].getBoundingClientRect().bottom;
+                         const boxB=v.getBoundingClientRect().bottom;
+                         return {topOk:topOk, bottomOk:lastB<=boxB+1};}""")
+                check(f"v2.2.1 보드({height}px): 위·아래 모두 닿는다",
+                      reach.get("topOk") and reach.get("bottomOk"), str(reach))
+                check(f"v2.2.1 보드({height}px): 오류 없음", not errors, str(errors[:1]))
+                page.close()
+
+            # ---- 칸 체크 → 선택 재조회 (1440×880)
+            page = browser.new_page(viewport={"width": 1440, "height": 880})
+            errors2: list[str] = []
+            page.on("pageerror", lambda exc: errors2.append(str(exc)))
+            page.add_init_script(mock_js(state))
+            page.goto((ROOT / "ui" / "index.html").as_uri())
+            page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+            page.wait_for_timeout(600)
+            page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+            page.evaluate("p=>{window.__MB_BOARD=p; window.AL.showMatchBoard('match10', p, 'f8');}", board)
+            page.wait_for_timeout(400)
+            boxes = page.eval_on_selector_all("#mb-match10 .mb-row .mb-pick input", "els=>els.length")
+            check("v2.2.1 재조회 UI: 카드마다 체크박스", boxes == 10, str(boxes))
+            checked = page.eval_on_selector_all("#mb-match10 .mb-pick input:checked", "els=>els.length")
+            check("v2.2.1 재조회 UI: 못 찾은 카드는 기본 체크", checked == 1, str(checked))
+            check("v2.2.1 재조회 UI: 버튼 활성 · 개수 1",
+                  page.eval_on_selector("#mb-requery", "el=>el.disabled") is False
+                  and page.inner_text("#mb-requery-n").strip() == "1",
+                  page.inner_text("#mb-requery-n"))
+            check("v2.2.1 재조회 UI: 체크하면 닉네임 입력이 열린다",
+                  page.eval_on_selector("#mb-match10 .mb-row.picked .mb-fix",
+                                        "el=>getComputedStyle(el).display") == "flex")
+            page.fill("#mb-match10 .mb-row.picked .mb-fix-inp", "하단2고침")
+            page.wait_for_timeout(120)
+            page.click("#mb-requery")
+            page.wait_for_timeout(700)
+            calls = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='mb_requery')")
+            check("v2.2.1 재조회 UI: 체크한 칸만 보낸다",
+                  bool(calls) and calls[-1][1] == [{"team": "theirs", "slot": 2, "name": "하단2고침"}],
+                  str(calls))
+            names = page.eval_on_selector_all("#mb-match10 .mb-rname .n",
+                                              "els=>els.map(e=>e.textContent)")
+            check("v2.2.1 재조회 UI: 그 칸만 새 이름으로",
+                  len(names) == 10 and names[7] == "하단2고침" and names[0] == "상단0" and names[9] == "하단4",
+                  str(names))
+            check("v2.2.1 재조회 UI: 재조회 뒤 체크 초기화",
+                  page.eval_on_selector_all("#mb-match10 .mb-pick input:checked", "els=>els.length") == 0
+                  and page.eval_on_selector("#mb-requery", "el=>el.disabled") is True,
+                  page.inner_text("#mb-requery-n"))
+            check("v2.2.1 재조회 UI: 오류 없음", not errors2, str(errors2[:1]))
+            page.close()
+        finally:
+            browser.close()
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_api,
@@ -3234,6 +4048,16 @@ def main() -> int:
                test_v212_fragment_weight, test_v212_conflict_rule, test_v212_noise_extra,
                test_v210_banner_stats,
                test_v210_matchboard_api, test_v210_ui_matchboard, test_v210_f8_ui):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
+    for fn in (test_v220_ocr_rects, test_v220_paddle_ocr, test_v220_engine_wiring,
+               test_v220_tools, test_v220_ui_ocr,
+               test_v221_f8_teams_scout, test_v221_matchboard_requery,
+               test_v221_layout_fallback, test_v221_matchboard_fit):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

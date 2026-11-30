@@ -31,7 +31,13 @@ SCOUT_GAMES = 20
 MAX_TARGETS = 10
 MAX_WORKERS = 20
 DEFAULT_BUDGET = 4.5
+# 닉네임 → ouid 해석에 최소한 주는 시간(초).  예전에는 budget 과 무관하게 1.8초로
+# 묶여 있어, 프록시가 조금만 느리면 10명 중 몇 명이 '시간 초과'로 통째로 빠졌다.
 PROFILE_BUDGET = 1.8
+# 해석에 쓸 수 있는 최대 비율·상한 — 남은 시간은 50콜에 쓴다(10명 = 12초 예산 기준
+# 해석 5.4초 + 조회 6.6초).
+RESOLVE_SHARE = 0.45
+RESOLVE_MAX = 6.0
 
 WEAPON_KO = {"sniper": "스나", "rifle": "라플", "special": "특화"}
 
@@ -322,8 +328,9 @@ def fetch_rows(client: nexon.NexonClient, targets: Sequence[str], *,
         except Exception as exc:  # noqa: BLE001 - 한 명 실패는 나머지를 막지 않는다
             return name, None, nexon.friendly_error(str(exc))
 
+    resolve_timeout = min(max(PROFILE_BUDGET, float(budget) * RESOLVE_SHARE), RESOLVE_MAX)
     resolved, timed_out = run_pool(_resolve, list(targets), workers=len(targets),
-                                   timeout=min(PROFILE_BUDGET, max(0.4, budget * 0.5)))
+                                   timeout=resolve_timeout)
     found: dict[str, tuple[str | None, str | None]] = {}
     for name, value in resolved:
         if isinstance(value, tuple) and len(value) == 3:
@@ -361,14 +368,19 @@ def fetch_rows(client: nexon.NexonClient, targets: Sequence[str], *,
         if (name, "basic") not in fetched and (name, "tier") not in fetched:
             rows.append(build_row(name, ouid=ouid, error=error or "조회 시간 초과"))
             continue
-        rows.append(build_row(
+        row = build_row(
             name, ouid=ouid,
             basic=fetched.get((name, "basic")),
             tier=fetched.get((name, "tier")),
             solo_rows=fetched.get((name, "solo")),
             party_rows=fetched.get((name, "party")),
             recent=fetched.get((name, "recent")),
-        ))
+        )
+        # v2.2.1 — 5콜 중 일부만 온 경우를 표시한다.  화면은 있는 값만 그리지만,
+        # '전적이 비었다'는 제보를 로그·테스트에서 구분할 수 있어야 한다.
+        if any((name, kind) not in fetched for kind in ("basic", "tier", "solo", "party", "recent")):
+            row["partial"] = True
+        rows.append(row)
     if on_update:
         try:
             on_update([row_payload(r) for r in rows])

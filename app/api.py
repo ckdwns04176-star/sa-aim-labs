@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import (audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, cloudmerge,
-               f8watch, insights, netopt, nexon, nvidia, party_lobby, paths, scouting, supabase_sync,
-               tilt, tray, updates, v140, v150, winutil)
+               f8watch, insights, netopt, nexon, nvidia, paddle_ocr, party_lobby, paths, scouting,
+               supabase_sync, tilt, tray, updates, v140, v150, winutil)
 from .store import Store, now_iso, scrub_secrets as store_scrub, today_str
 
 # v1.0.1 (#12) — 내 전적 자동 최신화 주기 = 1분 5초
@@ -175,6 +175,14 @@ _CLOSE_ALLOWED = False
 # 캐시와 직전 판·대기실 OCR 에서 그 모양을 만든다.
 MB_SLOTS = 5
 MB_MIN_MAP_GAMES = 3
+# v2.2.1 — F8 10인 전적 조회 예산(초).  예전 5.0초는 닉네임 해석(최대 1.8초)을 빼면
+# 50콜(10명 × basic·tier·솔로·파티·최근정보)에 2.5초도 못 줘서 절반이 '조회 시간 초과'로
+# 비었다.  사용자 요청("1번은 전적 다 채우는게 좋을꺼같아")대로 10명이면 12초,
+# 10명을 넘길 때는 14초까지 기다린다.
+F8_SCOUT_BUDGET = 12.0
+F8_SCOUT_BUDGET_MANY = 14.0
+# 선택 재조회(체크한 칸만) 예산 — 최대 10칸이지만 보통 1~3칸이다.
+MB_REQUERY_BUDGET = 10.0
 _MB_MAP_SUFFIX = re.compile(
     r"\s*(\((심플|폭파|폭파미션|클래식|개인전|인질|할로윈|클리어)\)|-(심플|폭파|폭파미션|클래식|개인전|인질|할로윈|클리어))\s*$"
 )
@@ -877,6 +885,7 @@ class Api:
                 "mode": "suddenattack",
             },
             "settings": settings,
+            "ocr": paddle_ocr.status(settings.get("ocr_engine")),
             "accounts": accounts_payload,
             "banners": banners_payload,
             "netopt": net_payload,
@@ -1277,7 +1286,7 @@ class Api:
         allowed = {"nickname", "auto_sync", "notify", "hotkey_enabled", "goals", "cloud_email",
                    "tilt_watch", "tilt_interval", "onboarded", "auto_cloud",
                    "theme", "ui_scale", "ui_scale_auto",
-                   "f8_watch_enabled", "f8_watch_dir",
+                   "f8_watch_enabled", "f8_watch_dir", "ocr_engine",
                    "banner_enabled", "banner_hide_pro", "banner_source", "banner_json_url",
                    "banner_stats", "banner_stats_url"}
         clean: dict[str, Any] = {}
@@ -1303,6 +1312,8 @@ class Api:
                 value = str(value or "").strip()[:400]
             elif key == "f8_watch_enabled":
                 value = bool(value)
+            elif key == "ocr_engine":
+                value = paddle_ocr.normalize_engine(value)
             elif isinstance(value, bool):
                 value = bool(value)
             clean[key] = value
@@ -3528,18 +3539,38 @@ class Api:
 
     def _mb_board_payload(self, mode: str, players: list[dict[str, Any]], me: str,
                           source: str, used: Sequence[dict[str, Any]] | None = None,
-                          *, live: bool = False, extra: dict[str, Any] | None = None) -> dict[str, Any]:
-        """선수 카드 목록 → 매치 보드 한 화면분 (탭·F8 이 같은 모양을 쓴다)."""
+                          *, live: bool = False, split: dict[str, Any] | None = None,
+                          extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        """선수 카드 목록 → 매치 보드 한 화면분 (탭·F8 이 같은 모양을 쓴다).
+
+        ``split`` = ``{"ours": [...], "theirs": [...]}`` — F8 10인처럼 **팀이 이미
+        나뉘어** 있으면 그 목록을 그대로 쓴다.  v2.1.x 는 이름을 한 줄로 펴 놓고
+        5명씩 잘라서, 상단에서 1칸이라도 못 읽으면 하단 선수가 상단으로 올라왔다.
+        """
         if mode == "match10":
-            cut = MB_SLOTS if len(players) >= MB_SLOTS * 2 or source == "match" else max(1, (len(players) + 1) // 2)
-            if source == "f8" and len(players) > MB_SLOTS:
-                cut = MB_SLOTS
-            ours, theirs = players[:cut][:MB_SLOTS], players[cut:cut + MB_SLOTS]
+            ours = theirs = None
+            if split:
+                ours = list(split.get("ours") or [])[:MB_SLOTS]
+                theirs = list(split.get("theirs") or [])[:MB_SLOTS]
+            if ours is None:
+                # 옛 경로(이름만 넘어온 탭 입력) — source 가 f8/match 면 첫 5명이 상단.
+                # v2.2.1 — `_f8_build` 는 source="f8-live" 를 쓰므로 앞자리로 본다.
+                family = str(source or "").split("-")[0]
+                cut = (MB_SLOTS if len(players) >= MB_SLOTS * 2 or family in ("f8", "match")
+                       else max(1, (len(players) + 1) // 2))
+                ours, theirs = players[:cut][:MB_SLOTS], players[cut:cut + MB_SLOTS]
             teams = {"ours": {"label": "상단 5명", "role": "우리 팀", "players": ours},
                      "theirs": {"label": "하단 5명", "role": "상대 팀", "players": theirs}}
         else:
             teams = {"ours": {"label": "대기실 5인", "role": "우리 팀", "players": players[:MB_SLOTS]},
                      "theirs": {"players": []}}
+        # v2.2.1 — 카드마다 (팀, 칸 번호)를 붙인다.  화면이 '이 칸만 재조회'를 부를 때
+        # 팀·순서를 그대로 지정할 수 있어, 다시 조회해도 상단/하단 배치가 안 바뀐다.
+        for team, bucket in (("ours", teams["ours"].get("players") or []),
+                             ("theirs", teams["theirs"].get("players") or [])):
+            for index, card in enumerate(bucket):
+                if isinstance(card, dict):
+                    card["team"], card["slot"] = team, index
         maps = _mb_maps(list(used or [])) if used else {"picks": [], "bans": [], "sample": 0}
         found = len([p for p in players if not p.get("error")])
         label = "대기실 5인" if mode == "lobby" else "10인 매치"
@@ -3667,7 +3698,8 @@ class Api:
             if target is None:
                 return self._err("스크린샷이 없습니다")
             result = f8watch.analyze(str(target), verify=self._f8_verify,
-                                     known=self._known_names())
+                                     known=self._known_names(),
+                                     engine=self.store.settings.get("ocr_engine"))
             return self._f8_build(result, live=live)
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -3686,7 +3718,8 @@ class Api:
 
     def _f8_analyze(self, path: str) -> dict[str, Any]:
         """감시 스레드가 부르는 분석 — OCR + NEXON 존재 확인(짧게), 스카우팅은 따로."""
-        result = f8watch.analyze(path, verify=self._f8_verify, known=self._known_names())
+        result = f8watch.analyze(path, verify=self._f8_verify, known=self._known_names(),
+                                 engine=self.store.settings.get("ocr_engine"))
         if result.get("ok") and result.get("names"):
             rows = [{"slot": i, "name": name, "status": "ocr"}
                     for i, name in enumerate(result.get("names") or [])]
@@ -3742,59 +3775,237 @@ class Api:
 
     _f8_verify._serializable = False  # type: ignore[attr-defined]
 
+    @staticmethod
+    def _f8_team_names(mode: str, names: Sequence[str], result: dict[str, Any]) -> dict[str, list[str]]:
+        """OCR 결과 → 팀별 닉네임 목록.  10인은 **상단/하단을 절대 섞지 않는다**.
+
+        ``result["top"]``(Red Team 5칸) 과 ``result["bottom"]``(Blue Team 5칸)이
+        따로 오면 그대로 팀으로 쓴다.  상단에서 1~2칸을 못 읽어도 하단 선수가
+        상단으로 올라가지 않는다.  팀 정보가 없을 때(옛 결과·대기실)만 한 줄로 본다.
+        """
+        top = [str(n).strip() for n in (result.get("top") or []) if str(n or "").strip()]
+        bottom = [str(n).strip() for n in (result.get("bottom") or []) if str(n or "").strip()]
+        if mode == "match10" and (top or bottom):
+            return {"ours": list(dict.fromkeys(top))[:MB_SLOTS],
+                    "theirs": list(dict.fromkeys(bottom))[:MB_SLOTS]}
+        return {"ours": list(dict.fromkeys(names))[:MB_SLOTS * 2], "theirs": []}
+
+    @staticmethod
+    def _f8_scout_pairs(names: Sequence[str], rows: Sequence[dict[str, Any]]
+                        ) -> list[tuple[str, dict[str, Any] | None]]:
+        """스카우팅 행을 **요청한 순서**의 닉네임과 짝짓는다.
+
+        v2.2.1 — 예전에는 ``{row["name"]: row}`` 로 이름을 그대로 찾았다.  API 가
+        돌려준 정식 표기(`f1sh` → `fIsh`)나 보정된 이름이 조금만 달라도 카드가
+        '정보 없음'이 돼, 닉네임은 읽혔는데 전적이 비었다.  이제는 (1) `nick_key`
+        로 접은 이름, (2) 개수가 같으면 응답 순서(=요청 순서)로 짝짓는다.
+        """
+        by_key: dict[str, dict[str, Any]] = {}
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            key = party_lobby.nick_key(row.get("name"))
+            if key and key not in by_key:
+                by_key[key] = row
+        ordered = len(rows or []) == len(names)
+        pairs: list[tuple[str, dict[str, Any] | None]] = []
+        for index, name in enumerate(names):
+            row = by_key.get(party_lobby.nick_key(name))
+            if row is None and ordered:
+                row = rows[index]
+            pairs.append((name, row if isinstance(row, dict) else None))
+        return pairs
+
     def _f8_build(self, result: dict[str, Any], *, live: bool = True) -> dict[str, Any]:
-        """OCR 결과 → 매치 보드 payload (없는 사람만 NEXON API 로 병렬 조회)."""
+        """OCR 결과 → 매치 보드 payload (없는 사람만 NEXON API 로 병렬 조회).
+
+        v2.2.1 — 팀 분리·예산·행 짝짓기를 고쳤다.
+
+        * **팀**: 상단(Red)·하단(Blue) 이름을 따로 모아 카드를 만들고 ``split`` 으로
+          넘긴다 — 5명씩 잘라 붙이지 않으므로 한 칸이 비어도 팀이 섞이지 않는다.
+        * **전적**: 10명이면 12초(10명 초과 14초)까지 기다린다.  예전 5초는 닉네임
+          해석에 절반을 쓰고 50콜을 2.5초에 몰아넣어 절반이 '조회 시간 초과'였다.
+        * **짝짓기**: ``quick_scout`` 의 전체 행(``raw``)을 쓴다 — 화면용 슬림 행에는
+          최근 5판(`recent5`)이 없어 칩이 비고, 무기도 한글 라벨로 바뀐다.
+        """
         names = [str(n) for n in (result.get("names") or []) if str(n or "").strip()]
         mode = "match10" if result.get("screen") == "match10" else "lobby"
-        if not names:
+        if not names and not (result.get("top") or result.get("bottom")):
             return self._err(result.get("message") or "닉네임을 읽지 못했습니다", analysis=result)
         me = self._store_nick()
-        players: list[dict[str, Any]] = []
-        used: list[dict[str, Any]] = []
-        source = "f8"
+        wanted = self._f8_team_names(mode, names, result)
+        flat = wanted["ours"] + wanted["theirs"]
         cache = self.store.barracks_cache() if live else {}
+        cards: dict[str, dict[str, Any]] = {}
+        used: list[dict[str, Any]] = []
         missing: list[str] = []
-        for name in names[:(MB_SLOTS * 2)]:
+        for name in flat:
+            if name in cards or name in missing:
+                continue
             barracks = cache.get(name) if live else None
             if barracks:
                 used.append(barracks)
-                players.append(_mb_player_from_barracks(name, barracks, me))
+                cards[name] = _mb_player_from_barracks(name, barracks, me)
             else:
                 missing.append(name)
-        if missing:
+        source = "f8"
+        if missing and live:
+            budget = F8_SCOUT_BUDGET_MANY if len(missing) > MB_SLOTS else F8_SCOUT_BUDGET
             try:
                 client = self._client()
-                got = scouting.quick_scout(client, missing, budget=5.0)
-                live_rows = {str(row.get("name") or "").strip(): row
-                             for row in (got.get("rows") or []) if isinstance(row, dict)}
-                for name in missing:
-                    row = live_rows.get(name)
+                got = scouting.quick_scout(client, missing, budget=budget)
+                rows = [row for row in (got.get("raw") or got.get("rows") or [])
+                        if isinstance(row, dict)]
+                for name, row in self._f8_scout_pairs(missing, rows):
                     if row and not row.get("error"):
-                        players.append(_mb_player_from_scout(row, me))
+                        cards[name] = _mb_player_from_scout(row, me)
                         source = "f8-live"
                     else:
                         fallback = _mb_player_from_barracks(name, None, me)
-                        if row:
-                            fallback["error"] = row.get("error") or "정보 없음"
-                        players.append(fallback)
+                        fallback["error"] = (row or {}).get("error") or "정보 없음"
+                        cards[name] = fallback
             except Exception as exc:  # noqa: BLE001 - API 실패는 빈 카드로
                 log.debug("f8 live scouting failed", exc_info=True)
                 for name in missing:
                     row = _mb_player_from_barracks(name, None, me)
                     row["error"] = nexon.friendly_error(str(exc))
-                    players.append(row)
-        payload = self._mb_board_payload(mode, players, me, source, used, live=live, extra={
-            "f8": {"screen": result.get("screen"), "label": result.get("label"),
-                   "file": os.path.basename(str(result.get("path") or "")),
-                   "at": result.get("at") or now_iso(),
-                   "names": names,
-                   "top": result.get("top") or [], "bottom": result.get("bottom") or []}})
+                    cards[name] = row
+        ours = [cards[name] for name in wanted["ours"]]
+        theirs = [cards[name] for name in wanted["theirs"]]
+        players = ours + theirs
+        payload = self._mb_board_payload(
+            mode, players, me, source, used, live=live,
+            split={"ours": ours, "theirs": theirs} if mode == "match10" else None,
+            extra={
+                "f8": {"screen": result.get("screen"), "label": result.get("label"),
+                       "file": os.path.basename(str(result.get("path") or "")),
+                       "at": result.get("at") or now_iso(),
+                       "classify_by": result.get("classify_by") or "",
+                       "names": names,
+                       "top": list(wanted["ours"]), "bottom": list(wanted["theirs"])}})
         with self._f8_lock:
             self._f8_board = payload
         return {"ok": bool(payload.get("ok")), "board": payload,
                 "message": payload.get("message") or ""}
 
     _f8_build._serializable = False  # type: ignore[attr-defined]
+
+    # ------------------------------------------------------------ v2.2.1 · 선택 재조회
+    @staticmethod
+    def _mb_requery_targets(targets: Any, ours: list[dict[str, Any]],
+                            theirs: list[dict[str, Any]]) -> list[tuple[str, int, str]]:
+        """화면이 보낸 재조회 대상 → ``[(team, slot, name)]``.
+
+        * 화면은 ``[{"team": "ours", "slot": 0, "name": "고친닉네임"}, ...]`` 를 보낸다.
+          ``name`` 이 비면 카드에 있던 이름을 쓴다(OCR 이 1글자 틀렸을 때 고쳐 보낼 수 있음).
+        * 아무것도 지정하지 않으면 **실패한 칸(에러 카드)만** 다시 조회한다.
+        """
+        if isinstance(targets, str):
+            try:
+                targets = json.loads(targets)
+            except ValueError:
+                targets = []
+        if isinstance(targets, dict):
+            targets = [targets]
+        asks: list[tuple[str, int, str]] = []
+        seen: set[tuple[str, int]] = set()
+        for item in targets or []:
+            if not isinstance(item, dict):
+                continue
+            team = "theirs" if str(item.get("team") or "") == "theirs" else "ours"
+            bucket = theirs if team == "theirs" else ours
+            try:
+                slot = int(item.get("slot"))
+            except (TypeError, ValueError):
+                continue
+            if slot < 0 or slot >= len(bucket) or (team, slot) in seen:
+                continue
+            name = str(item.get("name") or "").strip() or str((bucket[slot] or {}).get("name") or "").strip()
+            seen.add((team, slot))
+            asks.append((team, slot, name))
+        if not asks:
+            for team, bucket in (("ours", ours), ("theirs", theirs)):
+                for index, card in enumerate(bucket):
+                    if (card or {}).get("error") and str((card or {}).get("name") or "").strip():
+                        asks.append((team, index, str(card.get("name")).strip()))
+        return asks
+
+    def mb_requery(self, targets: Any = None) -> dict[str, Any]:
+        """체크한 칸만 NEXON 에서 **다시** 조회해 보드를 그 자리에서 고친다 (v2.2.1).
+
+        사용자 요청: "점수가 애매하게 높은애를 했을수도 있으니까, 칸마다 체크해서
+        안뜬사람이랑 같이 재조회".  그래서
+
+        * 요청한 칸의 이름만 골라 ``quick_scout`` 을 10초 예산으로 돌린다.
+        * 받은 카드는 **그 칸에만** 넣는다 — 다른 칸과 상단/하단 배치는 그대로다.
+        * 병영 캐시를 거치지 않고 ``client.force`` 로 API 캐시까지 건너뛴다.
+          (방금 바뀐 랭크·전적을 보려는 것이므로 오래된 캐시는 의미가 없다)
+        """
+        try:
+            with self._f8_lock:
+                board = dict(self._f8_board or {})
+            if not board:
+                return self._err("재조회할 매치 보드가 없습니다 · F8 스크린샷을 먼저 읽어 주세요")
+            mode = "match10" if board.get("mode") == "match10" else "lobby"
+            teams = board.get("teams") or {}
+            ours = [dict(card) for card in ((teams.get("ours") or {}).get("players") or [])
+                    if isinstance(card, dict)]
+            theirs = [dict(card) for card in ((teams.get("theirs") or {}).get("players") or [])
+                      if isinstance(card, dict)]
+            asks = self._mb_requery_targets(targets, ours, theirs)
+            if not asks:
+                return self._err("다시 조회할 칸을 고르지 않았습니다 · 카드의 체크박스를 눌러 주세요")
+            names = list(dict.fromkeys(name for _team, _slot, name in asks if name))
+            if not names:
+                return self._err("닉네임이 비어 있습니다 · 칸의 닉네임을 적어 주세요")
+            me = self._store_nick()
+            client = self._client()
+            force = bool(getattr(client, "force", False))
+            try:
+                setattr(client, "force", True)
+                got = scouting.quick_scout(client, names, budget=MB_REQUERY_BUDGET)
+            finally:
+                try:
+                    setattr(client, "force", force)
+                except Exception:  # noqa: BLE001 - 원래 값을 못 되돌려도 응답은 준다
+                    log.debug("nexon force flag restore failed", exc_info=True)
+            rows = [row for row in (got.get("raw") or got.get("rows") or [])
+                    if isinstance(row, dict)]
+            if got.get("busy") or not rows:
+                # 같은 이름을 감시기가 지금 조회 중이면 결과가 비어 온다 — 그때 카드를
+                # 지우면 잘 보이던 전적이 '정보 없음'으로 바뀌므로 보드를 건드리지 않는다.
+                return self._err(got.get("message") or "지금 조회 중입니다 · 잠시 뒤 다시 시도해 주세요")
+            found = {name: row for name, row in self._f8_scout_pairs(names, rows)}
+            done = 0
+            fixed: list[str] = []
+            for team, slot, name in asks:
+                bucket = theirs if team == "theirs" else ours
+                if slot < 0 or slot >= len(bucket):
+                    continue
+                row = found.get(name)
+                if row and not row.get("error"):
+                    card = _mb_player_from_scout(row, me)
+                    done += 1
+                else:
+                    card = _mb_player_from_barracks(name, None, me)
+                    card["error"] = (row or {}).get("error") or "정보 없음"
+                card["team"], card["slot"] = team, slot
+                bucket[slot] = card
+                fixed.append(str(card.get("name") or name))
+            payload = self._mb_board_payload(
+                mode, ours + theirs, me,
+                "f8-live" if done else (board.get("source") or "f8"), [], live=True,
+                split={"ours": ours, "theirs": theirs} if mode == "match10" else None,
+                extra={"f8": dict(board.get("f8") or {})})
+            # 맵 패널은 이번 재조회와 무관하다 — 이전 값을 그대로 유지한다.
+            if board.get("maps"):
+                payload["maps"] = board["maps"]
+            with self._f8_lock:
+                self._f8_board = payload
+            return {"ok": True, "board": payload, "requeried": fixed,
+                    "message": f"선택 {len(asks)}칸 재조회 · {done}/{len(asks)}명 완료"}
+        except Exception as exc:  # noqa: BLE001 - 실패는 화면에 메시지로
+            return self._err(exc)
 
     def _f8_publish(self, result: dict[str, Any]) -> None:
         """감시 결과를 화면에 반영 — OS 창을 끌어올리지 않고 앱 탭만 바꾼다."""
