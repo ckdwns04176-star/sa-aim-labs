@@ -9,7 +9,11 @@ Linux 에서 **로컬 HTTPS 서버**를 띄우고, 직접 만든 CA · 약한 �
   4. 호스트 이름이 다르면 **실패** (대체 경로로도 성공하지 않는다)
   5. RSA 512 처럼 더 약한 키는 대체 경로(SECLEVEL 1)에서도 **실패**
 
+
 인증서는 `cryptography` 로 만들고, 없으면 `openssl` 명령으로 만든다.
+두 경로 모두 AKI·SKI·basicConstraints·keyUsage 를 넣어 Python 3.13 의
+`VERIFY_X509_STRICT`(`Missing Authority Key Identifier` 실패)를 통과시킨다 —
+앱 코드에서 검증을 끄지 않고 테스트 인증서를 표준 X.509 v3 로 만드는 쪽이다.
 테스트는 로컬 서버만 쓰며 외부 네트워크에 나가지 않는다.
 """
 from __future__ import annotations
@@ -49,10 +53,18 @@ def _cert_pairs(root: Path) -> dict[str, tuple[Path, Path]]:
 
 
 def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
+    """표준 X.509 v3 인증서 — Python 3.13 의 VERIFY_X509_STRICT 도 통과한다.
+
+    3.13 부터 기본 컨텍스트에 X509_STRICT 가 켜져 `Missing Authority Key
+    Identifier` 같은 오류로 실패하므로, CA·서버 인증서 모두에 AKI·SKI·
+    basicConstraints·keyUsage 를 넣는다(앱 코드의 검증은 그대로 둔다).
+    """
+    import ipaddress
+
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
-    from cryptography.x509.oid import NameOID
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
     now = dt.datetime.now(dt.timezone.utc)
 
@@ -70,6 +82,24 @@ def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
             serialization.NoEncryption()))
         return cert_path, key_path
 
+    def ski(public_key: Any) -> Any:
+        return x509.SubjectKeyIdentifier.from_public_key(public_key)
+
+    def aki(issuer_key: Any) -> Any:
+        return x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key())
+
+    def ca_usage() -> Any:
+        return x509.KeyUsage(
+            digital_signature=False, content_commitment=False, key_encipherment=False,
+            data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
+            encipher_only=None, decipher_only=None)
+
+    def leaf_usage() -> Any:
+        return x509.KeyUsage(
+            digital_signature=True, content_commitment=False, key_encipherment=True,
+            data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False,
+            encipher_only=None, decipher_only=None)
+
     ca_key = key(2048)
     ca_cert = (
         x509.CertificateBuilder()
@@ -78,22 +108,31 @@ def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
         .not_valid_before(now - dt.timedelta(days=1))
         .not_valid_after(now + dt.timedelta(days=36500))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(ski(ca_key.public_key()), critical=False)
+        .add_extension(aki(ca_key), critical=False)
+        .add_extension(ca_usage(), critical=True)
         .sign(ca_key, hashes.SHA256())
     )
 
     def leaf(tag: str, bits: int, san: str) -> tuple[Path, Path]:
         priv = key(bits)
+        names = ([x509.DNSName("localhost"),
+                  x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+                 if san == SAN_GOOD else [x509.DNSName("wrong.example")])
         builder = (
             x509.CertificateBuilder()
             .subject_name(name("localhost")).issuer_name(ca_cert.subject)
             .public_key(priv.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - dt.timedelta(days=1))
             .not_valid_after(now + dt.timedelta(days=36500))
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(
+                ca_key.public_key()), critical=False)
+            .add_extension(ski(priv.public_key()), critical=False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .add_extension(x509.SubjectAlternativeName([
-                x509.DNSName("localhost"), x509.IPAddress(
-                    __import__("ipaddress").ip_address("127.0.0.1"))] if san == SAN_GOOD
-                else [x509.DNSName("wrong.example")]), critical=False)
+            .add_extension(leaf_usage(), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+                           critical=False)
+            .add_extension(x509.SubjectAlternativeName(names), critical=False)
         )
         return write(tag, builder.sign(ca_key, hashes.SHA256()), priv)
     out = {"ca": write("ca", ca_cert, ca_key)}
@@ -108,10 +147,22 @@ def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
     return out
 
 
+# openssl CLI 경로에서도 같은 X.509 v3 확장을 넣는다 (3.13 strict 통과).
+_LEAF_EXT = ("basicConstraints=critical,CA:FALSE\n"
+             "subjectKeyIdentifier=hash\n"
+             "authorityKeyIdentifier=keyid:always,issuer\n"
+             "keyUsage=critical,digitalSignature,keyEncipherment\n"
+             "extendedKeyUsage=serverAuth\n")
+_CA_EXT = ("basicConstraints=critical,CA:TRUE\n"
+           "subjectKeyIdentifier=hash\n"
+           "authorityKeyIdentifier=keyid:always,issuer\n"
+           "keyUsage=critical,keyCertSign,cRLSign\n")
+
+
 def _openssl_leaf(root: Path, tag: str, bits: int, san: str) -> tuple[Path, Path]:
     """openssl 명령으로 CA 서명 리프 인증서를 만든다 (약한 키용)."""
-    cnf = root / "leaf.cnf"
-    cnf.write_text(f"subjectAltName={san}\n", encoding="utf-8")
+    cnf = root / f"{tag}.cnf"
+    cnf.write_text(f"subjectAltName={san}\n{_LEAF_EXT}", encoding="utf-8")
 
     def run(*args: str) -> None:
         subprocess.run(["openssl", *args], check=True, cwd=root,
@@ -124,16 +175,42 @@ def _openssl_leaf(root: Path, tag: str, bits: int, san: str) -> tuple[Path, Path
     return root / f"{tag}.pem", root / f"{tag}.key"
 
 
+def _has_v3_extensions(pem: Path) -> list[str]:
+    """AKI·SKI·basicConstraints·keyUsage 중 빠진 것을 돌려준다 (없으면 빈 목록)."""
+    try:
+        from cryptography import x509
+    except ImportError:  # pragma: no cover - cryptography 가 없으면 이 검사는 건너뛴다
+        return []
+    cert = x509.load_pem_x509_certificate(pem.read_bytes())
+    missing: list[str] = []
+    for cls in (x509.AuthorityKeyIdentifier, x509.SubjectKeyIdentifier,
+                x509.BasicConstraints, x509.KeyUsage):
+        try:
+            cert.extensions.get_extension_for_class(cls)
+        except x509.ExtensionNotFound:
+            missing.append(cls.__name__)
+    return missing
+
+
+def _openssl_available() -> bool:
+    import shutil
+
+    return shutil.which("openssl") is not None
+
+
 def _certs_with_openssl(root: Path) -> dict[str, tuple[Path, Path]]:
     def run(*args: str) -> None:
         subprocess.run(["openssl", *args], check=True, cwd=root,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    (root / "good.cnf").write_text(f"subjectAltName={SAN_GOOD}\n", encoding="utf-8")
-    (root / "wrong.cnf").write_text(f"subjectAltName={SAN_WRONG}\n", encoding="utf-8")
+    (root / "good.cnf").write_text(f"subjectAltName={SAN_GOOD}\n{_LEAF_EXT}", encoding="utf-8")
+    (root / "wrong.cnf").write_text(f"subjectAltName={SAN_WRONG}\n{_LEAF_EXT}", encoding="utf-8")
     run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key",
         "-out", "ca.pem", "-days", "36500", "-subj", "/CN=SA Labs Test CA",
-        "-addext", "basicConstraints=critical,CA:TRUE")
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "subjectKeyIdentifier=hash",
+        "-addext", "authorityKeyIdentifier=keyid:always,issuer",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign")
 
     def leaf(tag: str, bits: int, cnf: str) -> tuple[Path, Path]:
         run("req", "-newkey", f"rsa:{bits}", "-nodes", "-keyout", f"{tag}.key",
@@ -219,6 +296,31 @@ def _get(url: str, *, context: Any = None) -> Any:
         return resp.read()
 
 
+class _Env:
+    """pytest.monkeypatch 대신 쓰는 최소 구현 — 환경 변수만 되돌린다."""
+
+    def __init__(self) -> None:
+        self.saved: dict[str, str | None] = {}
+
+    def setenv(self, key: str, value: str) -> None:
+        self.saved.setdefault(key, os.environ.get(key))
+        os.environ[key] = value
+
+    def delenv(self, key: str, raising: bool = False) -> None:
+        self.saved.setdefault(key, os.environ.get(key))
+        os.environ.pop(key, None)
+
+    def undo(self) -> None:
+        from app import net
+
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        net.reset_contexts()
+
+
 def _trust(monkey: Any, cafile: Path | None) -> None:
     """기본 컨텍스트가 신뢰할 CA 를 바꾼다 (SSL_CERT_FILE) + 캐시 비운다."""
     from app import net
@@ -237,27 +339,6 @@ def test_v214_net_ssl() -> None:
     root = Path(tempfile.mkdtemp(prefix="sa_v214_ssl_"))
     certs = _cert_pairs(root)
     ca_file = certs["ca"][0]
-
-    class _Env:
-        """pytest.monkeypatch 대신 쓰는 최소 구현 — 환경 변수만 되돌린다."""
-        def __init__(self) -> None:
-            self.saved: dict[str, str | None] = {}
-
-        def setenv(self, key: str, value: str) -> None:
-            self.saved.setdefault(key, os.environ.get(key))
-            os.environ[key] = value
-
-        def delenv(self, key: str, raising: bool = False) -> None:
-            self.saved.setdefault(key, os.environ.get(key))
-            os.environ.pop(key, None)
-
-        def undo(self) -> None:
-            for key, value in self.saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-            net.reset_contexts()
 
     env = _Env()
     try:
@@ -352,6 +433,34 @@ def test_v214_net_ssl() -> None:
                 fallback_error = exc
             check("v2.1.4 SSL 5: SECLEVEL 1 은 RSA 512 를 거부",
                   fallback_error is not None, str(fallback_error)[:160])
+
+        # 6) 인증서 자체가 표준 X.509 v3 (3.13 VERIFY_X509_STRICT 요구)
+        for tag in ("ca", "good", "wrongname"):
+            missing = _has_v3_extensions(certs[tag][0])
+            check(f"v2.1.4 SSL 6: {tag} 인증서에 AKI·SKI·basicConstraints·keyUsage",
+                  not missing, str(missing))
+
+        # 7) cryptography 가 없을 때 쓰는 openssl CLI 경로도 같은 확장을 넣는다
+        if _openssl_available():
+            cli = _certs_with_openssl(Path(tempfile.mkdtemp(prefix="sa_v214_ssl_cli_")))
+            missing = _has_v3_extensions(cli["ca"][0]) + _has_v3_extensions(cli["good"][0])
+            check("v2.1.4 SSL 7: openssl CLI 인증서도 AKI·SKI·basicConstraints·keyUsage",
+                  not missing, str(missing))
+            _trust(env, cli["ca"][0])
+            with _Server(*cli["good"]) as srv:
+                error = None
+                body = b""
+                try:
+                    with net.urlopen(srv.url, timeout=5) as resp:
+                        body = resp.read()
+                except Exception as exc:  # noqa: BLE001
+                    error = exc
+                check("v2.1.4 SSL 7: openssl CLI 인증서로 strict 검증 통과",
+                      error is None and body == b"ok",
+                      "" if error is None else str(error)[:160])
+            _trust(env, ca_file)
+        else:
+            print("SKIP v2.1.4 SSL 7: openssl CLI 가 없어 건너뜁니다")
 
         # 안내 문구 · 판별 헬퍼
         check("v2.1.4 SSL: 사용자 안내 문구",
