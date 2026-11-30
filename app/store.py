@@ -31,6 +31,11 @@ SCHEMA_VERSION = 2
 BACKUP_MAX_BYTES = 20 * 1024 * 1024
 BACKUP_MAX_DEPTH = 12
 
+# v2.2.3 — 완전히 없앤 기능의 잔재.  예전 data.json·백업·클라우드에 남아 있어도
+#   읽는 즉시 걷어 낸다 (연패 브레이크·트레이 알림 · 고정 5인 프리셋).
+DEAD_SETTINGS = ("notify", "tilt_watch", "tilt_interval")
+DEAD_SECTIONS = ("party_presets",)
+
 # 백업 파일에 절대 들어가면 안 되는 키 (settings 안쪽 이름 기준)
 SECRET_KEYS = ("api_key", "access_token", "refresh_token", "token_blob", "password", "anon_key",
                "service_key")
@@ -46,11 +51,8 @@ DEFAULTS: dict[str, Any] = {
     "settings": {
         "nickname": "",
         "auto_sync": True,
-        "notify": True,
         "hotkey_enabled": True,
         "onboarded": False,
-        "tilt_watch": True,
-        "tilt_interval": 240,
         "goals": {"win": 55.0, "kd": 60.0, "dmg": 1400, "rp": 4000},
         "supabase": {"url": DEFAULT_URL, "anon_key": DEFAULT_ANON_KEY},
         "cloud_email": "",
@@ -85,7 +87,6 @@ DEFAULTS: dict[str, Any] = {
     "cloud_auto": {"last_at": None, "last_reason": None},
     "account": {"plan": "free", "pro_until": None, "checked_at": None, "email": None},
     "usage": {"date": None, "count": 0},
-    "party_presets": [],
     "f8_scan": {"last_scan_at": None, "last_scan": []},
     "cache_cleanup_at": None,
 }
@@ -107,6 +108,17 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
         else:
             out[k] = copy.deepcopy(v)
     return out
+
+
+def drop_dead_features(data: dict[str, Any]) -> dict[str, Any]:
+    """없앤 기능의 설정값·구역을 데이터에서 걷어 낸다 (제자리 수정)."""
+    settings = data.get("settings")
+    if isinstance(settings, dict) and settings:
+        for key in DEAD_SETTINGS:
+            settings.pop(key, None)
+    for key in DEAD_SECTIONS:
+        data.pop(key, None)
+    return data
 
 
 def scrub_secrets(data: dict[str, Any]) -> dict[str, Any]:
@@ -177,7 +189,7 @@ def _validate_backup(data: dict[str, Any], raw: dict[str, Any] | None = None) ->
     for key in ("nickname", "theme", "f8_watch_dir"):
         if key in settings and not isinstance(settings[key], str):
             raise ValueError(f"백업 settings.{key} 값이 문자형이 아닙니다")
-    for key in ("ui_scale", "tilt_interval"):
+    for key in ("ui_scale",):
         if key not in settings:
             continue
         value = settings[key]
@@ -191,7 +203,7 @@ def _validate_backup(data: dict[str, Any], raw: dict[str, Any] | None = None) ->
     for key in ("memos", "barracks", "barracks_ids", "play_days", "utils", "f8_scan", "cloud"):
         if key in data and not isinstance(data[key], dict):
             raise ValueError(f"백업의 {key} 가 객체가 아닙니다")
-    for key in ("barracks_history", "condition_history", "party_presets"):
+    for key in ("barracks_history", "condition_history"):
         if key in data and not isinstance(data[key], list):
             raise ValueError(f"백업의 {key} 가 목록이 아닙니다")
     if "account" in data and not isinstance(data["account"], dict):
@@ -232,6 +244,8 @@ class Store:
             # v1 백업/데이터에 남아 있던 에임 연습 구역은 더 이상 쓰지 않는다.
             for legacy in ("records", "rotation", "more", "attendance", "custom_scenarios"):
                 self.data.pop(legacy, None)
+            # v2.2.3 — 알림·프리셋은 없앴다.  예전 data.json 에 켜짐(True)·목록이 남아 있어도 버린다.
+            drop_dead_features(self.data)
             if not self.data.get("created_at"):
                 self.data["created_at"] = now_iso()
             return self.data
@@ -489,34 +503,6 @@ class Store:
         with self._lock:
             return self.data.setdefault("barracks_ids", {})
 
-    def party_presets(self) -> list[dict[str, Any]]:
-        with self._lock:
-            return self.data.setdefault("party_presets", [])
-
-    def save_party_preset(self, name: str, members: Any) -> dict[str, Any]:
-        from . import party_lobby
-
-        label = party_lobby.clean_preset_name(name)
-        rows = party_lobby.clean_members(members)
-        with self._lock:
-            presets = [row for row in self.party_presets() if isinstance(row, dict)]
-            presets = [row for row in presets if str(row.get("name") or "") != label]
-            entry = {"name": label, "members": rows, "created": now_iso()}
-            presets.append(entry)
-            self.data["party_presets"] = presets[-20:]
-            self.save()
-            return entry
-
-    def delete_party_preset(self, name: str) -> bool:
-        with self._lock:
-            rows = [row for row in self.party_presets()
-                    if str((row or {}).get("name") or "") != str(name or "").strip()]
-            changed = len(rows) != len(self.party_presets())
-            self.data["party_presets"] = rows
-            if changed:
-                self.save()
-            return changed
-
     def scan_cache(self) -> dict[str, Any]:
         """마지막 스크린샷 스캔 결과 — 매치 보드가 새로 뜰 때 쓴다 (v2.1.0)."""
         with self._lock:
@@ -751,6 +737,7 @@ class Store:
                 merged["cloud"] = cloud
             for legacy in ("records", "rotation", "more", "attendance", "custom_scenarios"):
                 merged.pop(legacy, None)
+            drop_dead_features(merged)      # v2.2.3 — 옛 백업의 알림·프리셋 설정도 버린다
             merged["created_at"] = self.data.get("created_at") or merged.get("created_at")
             self.data = merged
             self.utils()["last_restore_at"] = now_iso()

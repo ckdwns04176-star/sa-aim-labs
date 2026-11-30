@@ -1,7 +1,7 @@
 """클라우드 payload 병합 — 로그인 직후 어느 쪽 기록도 지우지 않는다 (v2.1.5).
 
 ``cloud_push`` 는 payload 를 통째로 올리므로(upsert), 기록이 빈 PC 에서 로그인하면
-클라우드에 있던 순위표·병영 기록·프리셋·메모·플레이 날짜가 그대로 사라졌다.
+클라우드에 있던 순위표·병영 기록·메모·플레이 날짜가 그대로 사라졌다.
 이 모듈은 **섹션별로** 로컬과 클라우드를 합치는 순수 함수만 둔다(네트워크 없음).
 
 원칙
@@ -17,10 +17,13 @@ from typing import Any, Callable
 
 # 클라우드 payload 에 담기는 기록 섹션 (백업 범위와 같다)
 RECORD_SECTIONS = ("leaderboard", "barracks", "barracks_ids", "barracks_history",
-                   "play_days", "party_presets", "memos")
+                   "play_days", "memos")
 
 # 기기마다 달라야 하는 설정 — 클라우드 값으로 덮지 않는다
 DEVICE_SETTINGS = ("supabase", "api_key", "api_key_masked", "f8_watch_dir", "auto_cloud")
+
+# v2.2.3 — 없앤 기능(연패 브레이크·트레이 알림)의 옛 설정값은 클라우드에서 내려와도 되살리지 않는다
+DEAD_SETTINGS = ("notify", "tilt_watch", "tilt_interval")
 
 
 def nick_key(value: Any) -> str:
@@ -61,12 +64,6 @@ def _history_key(row: Any) -> str:
     if isinstance(row, dict):
         return "|".join([nick_key(row.get("nickname")), str(row.get("date") or ""),
                          str(row.get("at") or "")])
-    return _stick(row)
-
-
-def _preset_key(row: Any) -> str:
-    if isinstance(row, dict):
-        return nick_key(row.get("name"))
     return _stick(row)
 
 
@@ -134,8 +131,6 @@ def merge_payload(local: dict[str, Any], remote: dict[str, Any]) -> dict[str, An
 
     out["barracks_history"] = _merge_rows(local.get("barracks_history") or [],
                                           remote.get("barracks_history") or [], _history_key)
-    out["party_presets"] = _merge_rows(local.get("party_presets") or [],
-                                       remote.get("party_presets") or [], _preset_key)[-20:]
     out["play_days"] = _merge_play_days(local.get("play_days") or {}, remote.get("play_days") or {})
 
     for key in ("exported_at", "app_version"):
@@ -145,8 +140,11 @@ def merge_payload(local: dict[str, Any], remote: dict[str, Any]) -> dict[str, An
 
 def merge_settings(local: dict[str, Any], remote: dict[str, Any]) -> dict[str, Any]:
     """설정 합치기 — 로컬이 우선, 비어 있는 값만 클라우드로 채운다(기기 설정은 제외)."""
-    merged = {k: copy.deepcopy(v) for k, v in (remote or {}).items() if k not in DEVICE_SETTINGS}
+    merged = {k: copy.deepcopy(v) for k, v in (remote or {}).items()
+              if k not in DEVICE_SETTINGS and k not in DEAD_SETTINGS}
     for key, value in (local or {}).items():
+        if key in DEAD_SETTINGS:
+            continue
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
             merged[key] = _fill_missing(value, merged[key])
         else:
@@ -163,7 +161,7 @@ def apply_payload_to_store(payload: dict[str, Any], target: dict[str, Any],
         value = payload.get(key)
         if isinstance(value, dict):
             data[key] = copy.deepcopy(value)
-    for key in ("barracks_history", "party_presets"):
+    for key in ("barracks_history",):
         value = payload.get(key)
         if isinstance(value, list):
             data[key] = copy.deepcopy(value)
@@ -185,7 +183,7 @@ def record_items(payload: dict[str, Any] | None) -> int:
         value = payload.get(key)
         if isinstance(value, dict):
             total += len(value)
-    for key in ("barracks_history", "party_presets"):
+    for key in ("barracks_history",):
         value = payload.get(key)
         if isinstance(value, list):
             total += len(value)

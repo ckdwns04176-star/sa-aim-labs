@@ -2409,10 +2409,6 @@ button.hm-chip:hover{border-color:var(--ac22);color:var(--txt)}
 .key-input{height:28px;border-radius:7px;background:#0F121A;border:1px solid var(--line);color:var(--txt);
   font-size:11px;padding:0 9px;outline:none;width:100%;font-family:var(--num)}
 .overlay-note{font-size:9.5px;line-height:1.6;color:#6E7F95;margin-top:6px}
-.preset-line{display:flex;align-items:center;gap:6px;height:26px;font-size:10.5px;color:#C7D3E4}
-.preset-line b{font-weight:800}
-.preset-line .sp{flex:1}
-.preset-line .mini{font-size:9.5px;color:#6E7F95}
 .attr-foot{padding:8px 2px 2px;font-size:9px;color:#4E5B6E;letter-spacing:.02em}
 
 /* 순위표 — 20명 · 한 화면 5명 · 휠 스크롤 */
@@ -3127,7 +3123,7 @@ body.ad-off .mask{right:0;bottom:0}
 #settings-mask .set-card{background:none;border:0;padding:0}
 #settings-mask .set-actions{display:flex;gap:6px;flex-wrap:wrap;margin:0}
 /* ================= v2.2.2 · 기능 모달 확대 =================
-   알림·안내·로그인·확인용 작은 창(confirm·auth·nick·update·digest·onboarding·tilt)은 그대로 두고,
+   알림·안내·로그인·확인용 작은 창(confirm·auth·nick·update·digest·onboarding)은 그대로 두고,
    실제로 작업하는 모달(내전 팀짜기·듀오·상대분석·비교·맵 전적·설정 등)만 앱 화면을 거의 채우게 키운다. */
 .mask .modal.func{width:min(1240px,95%);height:min(780px,88%);max-height:88%}
 .mask .modal.func .modal-bd{flex:1;min-height:0;overflow-y:auto}
@@ -3883,7 +3879,7 @@ body.ad-off .mask{right:0;bottom:0}
                 <button class="bk-btn btn-primary" id="bk-save">백업</button>
                 <button class="bk-btn btn-cyan" id="bk-load">복원</button>
               </div>
-              <div class="bk-foot" style="margin-top:0;padding-top:2px;border:0"><span>순위표 <b id="bk-members">0명</b> · 파티 프리셋 <b id="bk-records">0</b>개</span><span>최근 백업 <b id="bk-last">—</b> · 복원 <b id="bk-restore">—</b></span></div>
+              <div class="bk-foot" style="margin-top:0;padding-top:2px;border:0"><span>순위표 <b id="bk-members">0명</b></span><span>최근 백업 <b id="bk-last">—</b> · 복원 <b id="bk-restore">—</b></span></div>
             </div>
           </div>
 
@@ -4426,26 +4422,6 @@ body.ad-off .mask{right:0;bottom:0}
         <button class="btn btn-ghost" id="balance-copy">복사</button>
         <button class="btn btn-cyan" id="balance-share">카톡·디코 복사</button>
         <button class="btn btn-primary" id="balance-run">팀 짜기</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ================= v1.4.0 · 연패 브레이크 알림 ================= -->
-  <div class="mask" id="tilt-mask">
-    <div class="modal" style="width:440px;max-width:94%">
-      <div class="modal-hd">
-        <div><h3 id="tilt-title">🧯 연패 브레이크</h3><span id="tilt-sub">잠깐 쉬어 가는 게 좋습니다</span></div>
-        <button class="x" data-close="tilt-mask">✕</button>
-      </div>
-      <div class="modal-bd">
-        <div class="digest-advice" style="background:var(--ac06);border-color:var(--ac40);color:#FDE8BD">
-          <span class="ic">🧯</span><span id="tilt-text">최근 3연패 · 오늘은 킬보다 생존 우선입니다.</span>
-        </div>
-        <div class="mnote" id="tilt-note">설정에서 이 알림을 끌 수 있습니다 · 상대 매치 1건만 확인합니다.</div>
-      </div>
-      <div class="modal-ft">
-        <button class="btn btn-ghost" data-close="tilt-mask">닫기</button>
-        <button class="btn btn-primary" id="tilt-rest">워밍업</button>
       </div>
     </div>
   </div>

@@ -39,7 +39,6 @@ NIM_DELETE = 0x00000002
 NIF_MESSAGE = 0x00000001
 NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
-NIF_INFO = 0x00000010
 
 IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x00000010
@@ -269,21 +268,6 @@ class TrayIcon:
         except Exception as exc:  # noqa: BLE001
             self._error = str(exc)
             return False
-
-    def notify(self, title: str, message: str, level: str = "info") -> None:
-        """풍선 알림(NIF_INFO).  level: info / warning / error.  실패해도 무시."""
-        if not self._hwnd or not available():
-            return
-        flags = {"warning": 0x2, "error": 0x3}.get(str(level or "info"), 0x1)
-        try:
-            data = self._nid()
-            data.uFlags = NIF_INFO
-            data.szInfo = str(message)[:250]
-            data.szInfoTitle = str(title)[:60]
-            data.dwInfoFlags = flags  # NIIF_INFO / NIIF_WARNING / NIIF_ERROR
-            ctypes.windll.shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(data))
-        except Exception:  # noqa: BLE001
-            pass
 
     # ---------------------------------------------------------------- internals
     def _nid(self):

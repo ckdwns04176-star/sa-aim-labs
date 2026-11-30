@@ -24,7 +24,7 @@ from typing import Any, Callable, Sequence
 
 from . import (audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, cloudmerge,
                f8watch, insights, netopt, nexon, nvidia, paddle_ocr, party_lobby, paths, scouting,
-               supabase_sync, tilt, tray, updates, v140, v150, winutil)
+               supabase_sync, tray, updates, v140, v150, winutil)
 from .store import Store, now_iso, scrub_secrets as store_scrub, today_str
 
 # v1.0.1 (#12) — 내 전적 자동 최신화 주기 = 1분 5초
@@ -388,9 +388,6 @@ class Api:
         self._perf_state: dict[str, Any] | None = None
         self._busy: str | None = None
         self._last_progress = 0.0
-        # v1.4.0 — 연패 브레이크 감시 (설정 ON + 서든 실행 중일 때만 동작)
-        self._tilt: tilt.TiltWatcher | None = None
-        self._tilt_lock = __import__("threading").Lock()
         # v2.0.0 — 클라우드 자동 백업 · 회원 등급
         self._cloud_stop = __import__("threading").Event()
         self._cloud_thread: Any = None
@@ -914,8 +911,6 @@ class Api:
         map_index_payload = self._safe_state("map index", v150.map_index_payload, {})
         update_payload = self._safe_state("update", updates.cached, {})
         tray_payload = self._safe_state("tray", self._tray_state, {})
-        presets_payload = self._safe_state(
-            "party presets", lambda: party_lobby.preset_payload(store.party_presets()), {})
         steam_ok = self._safe_state("steam", winutil.steam_installed, False)
         admin_ok = self._safe_state("admin", winutil.is_admin, False)
         net_payload = self._safe_state(
@@ -1006,9 +1001,6 @@ class Api:
             "cloud_config": {"url": (settings.get("supabase") or {}).get("url", ""),
                              "email": (cloud_state or {}).get("email")},
             "update_gate": gate_state,
-            "tilt": {"enabled": bool(settings.get("tilt_watch", True)),
-                     "interval": int(settings.get("tilt_interval") or tilt.DEFAULT_INTERVAL),
-                     "supported": os.name == "nt"},
             "v2": True,
             "theme": theme_key,
             "themes": [dict(t) for t in v150.THEMES.values()],
@@ -1025,7 +1017,6 @@ class Api:
             "f8": {**f8_state, "last_scan": list(store.scan_cache().get("last_scan") or [])[:5],
                    "last_scan_at": store.scan_cache().get("last_scan_at"),
                    "feedback_form": banners_mod.FEEDBACK_FORM_SHORT_URL},
-            "party_presets": presets_payload,
             "attribution": "Data based on NEXON Open API",
             "cache_cleanup": self._cache_cleanup or {"ok": True, "skipped": True},
             "guest": not bool((store.settings.get("nickname") or "").strip()) and not bool(barracks),
@@ -1346,8 +1337,8 @@ class Api:
                 "stats": state.get("stats")}
 
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        allowed = {"nickname", "auto_sync", "notify", "hotkey_enabled", "goals", "cloud_email",
-                   "tilt_watch", "tilt_interval", "onboarded", "auto_cloud",
+        allowed = {"nickname", "auto_sync", "hotkey_enabled", "goals", "cloud_email",
+                   "onboarded", "auto_cloud",
                    "theme", "ui_scale", "ui_scale_auto",
                    "f8_watch_enabled", "f8_watch_dir", "ocr_engine",
                    "banner_enabled", "banner_hide_pro", "banner_source", "banner_json_url",
@@ -1381,15 +1372,6 @@ class Api:
             elif isinstance(value, bool):
                 value = bool(value)
             clean[key] = value
-        if "tilt_watch" in clean:
-            try:
-                watcher = self._tilt_watcher()
-                if clean.get("tilt_watch"):
-                    watcher.start()
-                else:
-                    watcher.stop()
-            except Exception:  # noqa: BLE001 - 감시 토글이 저장을 막지 않는다
-                log.debug("tilt watcher toggle failed", exc_info=True)
         self.store.update_settings(clean)
         if "nickname" in clean:
             # 계정 3칸과 항상 같은 상태를 유지한다 (설정창에서 바꿔도 슬롯에 반영).
@@ -2409,7 +2391,6 @@ class Api:
             "barracks_ids": clean.get("barracks_ids") or {},
             "barracks_history": clean.get("barracks_history") or [],
             "play_days": clean.get("play_days") or {},
-            "party_presets": clean.get("party_presets") or [],
             "memos": clean.get("memos") or {},
             "exported_at": now_iso(),
             "app_version": paths.APP_VERSION,
@@ -3004,87 +2985,6 @@ class Api:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    # 5) 연패 브레이크 감시
-    def _tilt_watcher(self) -> tilt.TiltWatcher:
-        with self._tilt_lock:
-            if self._tilt is None:
-                try:
-                    interval = int(self.store.settings.get("tilt_interval") or tilt.DEFAULT_INTERVAL)
-                except (TypeError, ValueError):
-                    interval = tilt.DEFAULT_INTERVAL
-                def _notify(title: str, message: str, level: str = "info") -> None:
-                    icon = tray_ref()
-                    if icon is not None:
-                        icon.notify(title, message, level)
-
-                self._tilt = tilt.TiltWatcher(
-                    self._tilt_matches, interval=interval,
-                    enabled=lambda: bool(self.store.settings.get("tilt_watch", True)),
-                    notify=_notify,
-                )
-            return self._tilt
-
-    def _tilt_matches(self) -> list[dict[str, Any]]:
-        """가벼운 확인 — 최신 솔로·파티 매치 목록 1회씩(캐시 TTL 2분)."""
-        nick = (self.store.settings.get("nickname") or "").strip()
-        if not nick:
-            return []
-        client = self._client()
-        ouid = client.resolve_ouid(nick)
-        rows: list[dict[str, Any]] = []
-        for mtype in nexon.MATCH_TYPES:
-            try:
-                rows.extend(client.matches(ouid, mtype, ttl=120))
-            except nexon.NexonError:
-                continue
-        rows.sort(key=nexon.match_time, reverse=True)
-        return rows[:20]
-
-    def start_tilt_watch(self) -> None:
-        """main.py 가 앱 시작 시 한 번 호출 — 설정이 OFF 면 스레드는 놀고 있는다."""
-        try:
-            self._tilt_watcher().start()
-        except Exception:  # noqa: BLE001 - 감시 실패는 앱을 막지 않는다
-            log.debug("tilt watcher could not start", exc_info=True)
-
-    start_tilt_watch._serializable = False  # type: ignore[attr-defined]
-
-    def tilt_state(self) -> dict[str, Any]:
-        try:
-            watcher = self._tilt_watcher()
-            if bool(self.store.settings.get("tilt_watch", True)) and not watcher.running:
-                watcher.start()
-            state = watcher.state()
-            state["enabled"] = bool(self.store.settings.get("tilt_watch", True))
-            return self._ok(tilt=state)
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc, tilt={})
-
-    def set_tilt_watch(self, enabled: bool = True, interval: int | None = None) -> dict[str, Any]:
-        try:
-            patch: dict[str, Any] = {"tilt_watch": bool(enabled)}
-            if interval is not None:
-                patch["tilt_interval"] = max(tilt.MIN_INTERVAL, min(tilt.MAX_INTERVAL, int(interval)))
-            self.store.update_settings(patch)
-            watcher = self._tilt_watcher()
-            if interval is not None:
-                watcher.interval = int(patch["tilt_interval"])
-            if enabled:
-                watcher.start()
-            else:
-                watcher.stop()
-            return self._ok(tilt={**watcher.state(), "enabled": bool(enabled)}, state=self._build_state(),
-                            message="연패 브레이크 감시를 켰습니다" if enabled else "연패 브레이크 감시를 껐습니다")
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
-
-    def ack_tilt(self, alert_id: str = "") -> dict[str, Any]:
-        try:
-            alerts = self._tilt_watcher().ack(alert_id or "")
-            return self._ok(alerts=alerts, message="")
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
-
     # 6) 원클릭 자동 업데이트 + 구버전 차단
     def update_gate(self, force: bool = False) -> dict[str, Any]:
         try:
@@ -3321,7 +3221,7 @@ class Api:
 
     # ------------------------------------------------------------ v1.0.0 · 인게임 오버레이
     def _cleanup_cache_once(self) -> None:
-        """하루 한 번, 30일 지난 넥슨 매치 캐시만 정리한다 (기록·잔디·프리셋 불변)."""
+        """하루 한 번, 30일 지난 넥슨 매치 캐시만 정리한다 (기록·잔디 불변)."""
         try:
             last = str(self.store.data.get("cache_cleanup_at") or "")[:10]
             if last == today_str():
@@ -3338,7 +3238,7 @@ class Api:
     _cleanup_cache_once._serializable = False  # type: ignore[attr-defined]
 
     def _known_names(self) -> list[str]:
-        """OCR 보정에 쓸 이름 — 순위표 · 최근 파티원 · 프리셋 · 내 닉네임."""
+        """OCR 보정에 쓸 이름 — 순위표 · 최근 파티원 · 내 닉네임."""
         names: list[str] = []
         me = (self.store.settings.get("nickname") or "").strip()
         if me:
@@ -3353,9 +3253,6 @@ class Api:
                     names.append(str(row["name"]))
         except Exception:  # noqa: BLE001
             pass
-        for preset in self.store.party_presets():
-            for member in (preset or {}).get("members") or []:
-                names.append(str(member))
         return list(dict.fromkeys(n for n in names if n))[:80]
 
     _known_names._serializable = False  # type: ignore[attr-defined]
@@ -3529,40 +3426,6 @@ class Api:
 
     _store_nick._serializable = False  # type: ignore[attr-defined]
 
-    # ------------------------------------------------------------ 파티 대기실 OCR
-    def party_presets(self) -> dict[str, Any]:
-        return {"ok": True, "presets": party_lobby.preset_payload(self.store.party_presets())}
-
-    def save_party_preset(self, name: str = "", members: Any = None, use_scan: bool = True) -> dict[str, Any]:
-        try:
-            rows = party_lobby.clean_members(members)
-            if not rows and use_scan and self._last_scan:
-                rows = [str(r.get("name") or "") for r in self._last_scan if r.get("name")]
-            if not rows:
-                rows = party_lobby.clean_members([self._store_nick()])
-            entry = self.store.save_party_preset(name, rows)
-            return self._ok(preset=entry, presets=self.party_presets()["presets"],
-                            state=self._build_state(), message=f"프리셋 저장 · {entry['name']} ({len(entry['members'])}명)")
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
-
-    def delete_party_preset(self, name: str = "") -> dict[str, Any]:
-        try:
-            removed = self.store.delete_party_preset(name)
-            return self._ok(removed=removed, presets=self.party_presets()["presets"],
-                            message="프리셋을 삭제했습니다" if removed else "해당 프리셋이 없습니다")
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
-
-    def load_party_preset(self, name: str = "") -> dict[str, Any]:
-        rows = party_lobby.preset_payload(self.store.party_presets())
-        hit = next((r for r in rows if r["name"] == str(name or "").strip()), None)
-        if not hit:
-            return self._err("프리셋을 찾지 못했습니다")
-        return self._ok(preset=hit, members=hit["members"],
-                        message=f"프리셋 · {hit['name']} ({len(hit['members'])}명)")
-
-    # ------------------------------------------------------------ 매치 보드
     def _mb_scan_names(self, limit: int = 10) -> list[str]:
         """대기실 OCR 로 마지막에 읽은 5칸 (메모리 → 저장된 스캔)."""
         rows = list(getattr(self, "_last_scan", None) or [])

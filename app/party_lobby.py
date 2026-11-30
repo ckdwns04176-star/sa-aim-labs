@@ -652,37 +652,3 @@ def last_match_teams(client: nexon.NexonClient, my_nick: str) -> dict[str, Any]:
     return {"ok": bool(mine or opp), "rows": mine + opp,
             "map": (detail or {}).get("match_map") or "",
             "message": f"직전 판 · 우리 팀 {len(mine)}명 · 상대 {len(opp)}명"}
-
-
-# ---------------------------------------------------------------- 프리셋
-def clean_preset_name(value: Any, fallback: str = "고정 파티") -> str:
-    text = str(value or "").strip()
-    if not text:
-        return fallback
-    return text[:20]
-
-
-def clean_members(value: Any, limit: int = PARTY_SLOTS) -> list[str]:
-    rows: list[str] = []
-    if isinstance(value, str):
-        value = [v for v in re.split(r"[,\n/]+", value)]
-    for item in (value or []):
-        name = str(item or "").strip()
-        if not name:
-            continue
-        if name.lower() in {r.lower() for r in rows}:
-            continue
-        rows.append(name[:NICK_MAX])
-    return rows[:limit]
-
-
-def preset_payload(presets: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    out = []
-    for row in presets:
-        members = clean_members(row.get("members"))
-        if not members:
-            continue
-        out.append({"name": clean_preset_name(row.get("name")),
-                    "members": members, "count": len(members),
-                    "created": str(row.get("created") or "")})
-    return out

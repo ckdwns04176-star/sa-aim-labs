@@ -765,7 +765,6 @@
     safeRender('update gate', () => maybeShowUpdateGate(st));
     safeRender('login', () => maybeShowLogin(st));
     safeRender('nick link', () => maybeShowNickLink(st));
-    safeRender('tilt', startTiltPoll);
   }
   AL.applyState = applyState;
 
@@ -1486,7 +1485,7 @@
         secHd('more', '앱 · 데이터', '저장 위치 · 백업 · 단축키'),
         setItem('데이터 폴더', `<b style="word-break:break-all">${esc(meta.data_dir || '')}</b>`,
           `<button class="btn btn-ghost" data-act="open-folder">폴더 열기</button>`),
-        setItem('백업 · 복원', '설정 · 순위표 · 병영수첩 캐시 · 파티 프리셋 · 플레이 잔디를 한 파일로 저장합니다 (API 키 · 토큰은 빠짐)',
+        setItem('백업 · 복원', '설정 · 순위표 · 병영수첩 캐시 · 플레이 잔디를 한 파일로 저장합니다 (API 키 · 토큰은 빠짐)',
           `<button class="btn btn-ghost" data-act="backup">백업 저장</button><button class="btn btn-ghost" data-act="restore">백업 복원</button>`),
         setItem('단축키', '앱 창 숨기기 / 다시 열기', `<span class="lbl">Ctrl + Shift + A</span>${setSwitch('hotkey_enabled', set.hotkey_enabled !== false)}`),
         setNote(`버전 <b>v${meta.version || '2.2.2'}</b> · ${esc(meta.platform || '')}`),
@@ -1525,7 +1524,6 @@
     if (themeBtn) patch.theme = themeBtn.dataset.themeKey;
     /* v2.0.7 — 화면 배율은 100% 고정 (설정 UI 숨김) */
     const f8dir = read('set-f8-dir'); if (f8dir !== undefined) patch.f8_watch_dir = f8dir;
-    const tiltInt = num('set-tilt-int'); if (tiltInt !== undefined) patch.tilt_interval = tiltInt;
     const goals = {};
     ['win', 'kd', 'dmg', 'rp'].forEach((k) => {
       const v = num('set-goal-' + k);
@@ -2854,47 +2852,6 @@
     if (later) { later.hidden = false; later.textContent = '프로그램 종료'; }
   }
 
-  /* ---------- 연패 브레이크 알림 ---------- */
-  let tiltTimer = null;
-  let tiltShown = null;
-  function startTiltPoll() {
-    if (tiltTimer || !AL.real) return;
-    tiltTimer = setInterval(async () => {
-      if (!AL.real) return;
-      const res = await call('tilt_state');
-      if (!res || !res.tilt) return;
-      AL.tilt = res.tilt;
-      const alerts = res.tilt.alerts || [];
-      const last = alerts[alerts.length - 1];
-      if (!last || !last.id || tiltShown === last.id) return;
-      tiltShown = last.id;
-      showTilt(last);
-    }, 60000);
-  }
-
-  function showTilt(a) {
-    const mask = $('#tilt-mask');
-    if (!mask) return;
-    const danger = a.tone === 'danger';
-    const hot = a.tone === 'hot';
-    const title = $('#tilt-title');
-    if (title) title.textContent = danger ? '🚨 위험 · 5연패 이상' : hot ? '🔥 연승 상승세' : '🧯 연패 브레이크 · 주의';
-    const sub = $('#tilt-sub');
-    if (sub) sub.textContent = danger ? '지금은 랭크를 멈추고 쉬어야 합니다'
-      : hot ? '지금 폼이 좋습니다 · 감도·무기는 그대로' : '잠깐 숨 고르고 다시 들어가세요';
-    const box = mask.querySelector('.digest-advice');
-    if (box) {
-      box.style.background = danger ? 'rgba(239,68,68,.10)' : hot ? 'rgba(52,211,153,.08)' : 'rgba(245,158,11,.08)';
-      box.style.borderColor = danger ? 'rgba(239,68,68,.42)' : hot ? 'rgba(52,211,153,.34)' : 'rgba(245,158,11,.30)';
-      box.style.color = danger ? '#FFD7D5' : hot ? '#CFF6E6' : '#FDE8BD';
-    }
-    const text = $('#tilt-text');
-    if (text) text.innerHTML = `<b>${a.title || ''}</b><br>${a.message || ''}`;
-    mask.classList.add('show');
-    toast(`${danger ? '🚨' : hot ? '🔥' : '🧯'} ${a.title || '연패 알림'}`, !(danger), 6000);
-    if (AL.real) call('ack_tilt', a.id || '').catch(() => {});
-  }
-
   function openScout() {
     const mask = $('#scout-mask');
     if (mask) mask.classList.add('show');
@@ -3573,7 +3530,7 @@
     $$('#onb-weapons button').forEach((b) => b.addEventListener('click', () => { onbPick.weapon = b.dataset.onbWeapon; paintOnb(); }));
     $$('#onb-games button').forEach((b) => b.addEventListener('click', () => { onbPick.game = b.dataset.onbGame; paintOnb(); }));
 
-    /* ---------- v1.4.0 · 업데이트 게이트 · 연패 알림 ---------- */
+    /* ---------- v1.4.0 · 업데이트 게이트 ---------- */
     const upGo = $('#update-go');
     if (upGo) upGo.addEventListener('click', () => runUpdate());
     const upPage = $('#update-page');
@@ -3587,14 +3544,6 @@
       if ((AL.gate || {}).blocked) { call('close_window'); return; }
       const mask = $('#update-mask');
       if (mask) mask.classList.remove('show');
-    });
-    const tiltRest = $('#tilt-rest');
-    if (tiltRest) tiltRest.addEventListener('click', () => {
-      const mask = $('#tilt-mask');
-      if (mask) mask.classList.remove('show');
-      /* v2.0.1 — v1 훈련(warmup) 화면은 없어졌다. 홈으로 돌아가 기록을 보여 준다. */
-      if (typeof window.showScreen === 'function') window.showScreen('home');
-      toast('한 판 쉬고 최근 전적을 확인해 보세요', true, 4200);
     });
 
     /* ---------- 모달 닫기 ---------- */
@@ -3761,14 +3710,6 @@
             return toast((r && r.message) || '기본 폴더로 되돌렸습니다', !!(r && r.ok), 4200);
           }
           if (key === 'feedback') { openFeedback(); return; }
-          if (key === 'preset-save') {
-            if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
-            const name = ($('#ov-preset-name') || {}).value || '';
-            const r = await call('save_party_preset', name, null, true);
-            if (!r || !r.ok) return fail(r, '프리셋을 저장하지 못했습니다');
-            if (r.state) applyState(r.state);
-            return toast(r.message || '프리셋을 저장했습니다', true);
-          }
           if (key === 'auth-open') { openAuth('login'); return; }
           if (key === 'auth-out') {
             if (!AL.real) return toast('앱(.exe)에서 로그아웃합니다', false);
@@ -3797,8 +3738,8 @@
           toggle.setAttribute('aria-checked', (!on) ? 'true' : 'false');
           if (result && result.state) applyState(result.state);
           const labels = {
-            auto_launch: '자동 실행', autosave: '점수 자동 저장', auto_sync: '자동 동기화', notify: '알림',
-            hotkey_enabled: 'Ctrl+Shift+A 단축키', tilt_watch: '연패 브레이크', auto_cloud: '자동 백업', f8_watch_enabled: 'F8 스크린샷 자동 분석'
+            auto_launch: '자동 실행', autosave: '점수 자동 저장', auto_sync: '자동 동기화',
+            hotkey_enabled: 'Ctrl+Shift+A 단축키', auto_cloud: '자동 백업', f8_watch_enabled: 'F8 스크린샷 자동 분석'
           };
           toast(`${labels[key] || key} ${!on ? '켜짐' : '꺼짐'}`, true);
           return;
@@ -3819,31 +3760,6 @@
           const result = await call('save_settings', collectSettings());
           if (result && result.state) applyState(result.state);
           return toast('✅ 실행 설정을 저장했습니다', true);
-        }
-        if (e.target.closest('#ov-preset-save')) {
-          if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
-          const nameEl = $('#ov-preset-name');
-          const name = nameEl ? nameEl.value : '';
-          const r = await call('save_party_preset', name, null, true);
-          if (!r || !r.ok) return fail(r, '프리셋을 저장하지 못했습니다');
-          if (r.state) applyState(r.state);
-          return toast(r.message || '프리셋을 저장했습니다', true);
-        }
-        const presetLoad = e.target.closest('[data-preset-load]');
-        if (presetLoad) {
-          const r = await call('load_party_preset', presetLoad.dataset.presetLoad);
-          if (!r || !r.ok) return fail(r, '프리셋을 불러오지 못했습니다');
-          const input = $('#party-names');
-          if (input) input.value = (r.members || []).join(', ');
-          if (r.mapban) { AL.partyMap = r.mapban; renderPartyMap(r.mapban); }
-          return toast(`${r.message} · 전술 도구에 채웠습니다`, true);
-        }
-        const presetDel = e.target.closest('[data-preset-del]');
-        if (presetDel) {
-          const r = await call('delete_party_preset', presetDel.dataset.presetDel);
-          if (r && r.state) applyState(r.state);
-          else if (r && r.presets) { const st = Object.assign({}, AL.state || {}); st.party_presets = r.presets; AL.state = st; renderSettings(st); }
-          return toast(r && r.message || '삭제했습니다', !!(r && r.ok));
         }
         if (e.target.closest('#set-open-folder')) {
           const result = await call('open_data_folder');

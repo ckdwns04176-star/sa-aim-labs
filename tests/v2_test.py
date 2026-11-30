@@ -2075,7 +2075,7 @@ def test_v209_bridge_json() -> None:
              ("f8_watch_state", api.f8_watch_state), ("tray_state", api.tray_state),
              ("app_info", api.app_info), ("net_state", lambda: api.net_state(force=True)),
              ("audio_state", lambda: api.audio_state(force=True)),
-             ("nvidia_state", api.get_nvidia_state), ("tilt_state", api.tilt_state)]
+             ("nvidia_state", api.get_nvidia_state)]
     bad: list[str] = []
     for name, fn in calls:
         try:
@@ -4207,6 +4207,111 @@ def test_v222_nick_input() -> None:
         check(f"v2.2.2 닉네임: {el} 안내 문구에 병영수첩", "병영수첩" in block, block[:80])
 
 
+def test_v223_notify_off_presets_gone() -> None:
+    """v2.2.3 — 연패·트레이 알림 완전 OFF · 고정 5인 프리셋 완전 제거."""
+    from app import store as store_mod, tray
+    from app.store import Store
+
+    # 1) 기본값: 알림 설정 자체가 없다 (앱은 절대 스스로 알리지 않는다)
+    fresh = Store(Path(tempfile.mkdtemp(prefix="sa_v223a_")) / "data.json")
+    check("v2.2.3 알림: 기본 설정에 notify 없음", "notify" not in fresh.settings, str(list(fresh.settings)))
+    check("v2.2.3 알림: 기본 설정에 tilt_watch 없음", "tilt_watch" not in fresh.settings, str(list(fresh.settings)))
+    check("v2.2.3 알림: 기본 설정에 tilt_interval 없음", "tilt_interval" not in fresh.settings, str(list(fresh.settings)))
+    check("v2.2.3 프리셋: 기본 데이터에 party_presets 없음",
+          "party_presets" not in fresh.data, str(list(fresh.data)))
+
+    # 2) 예전 data.json 에 켜짐(True)·프리셋이 남아 있어도 읽는 순간 닫힌다
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v223b_"))
+    path = tmp / "data.json"
+    path.write_text(json.dumps({
+        "version": 2,
+        "settings": {"nickname": "테스트닉", "notify": True, "tilt_watch": True, "tilt_interval": 240},
+        "party_presets": [{"name": "고정 파티", "members": ["가나", "다라"]}],
+        "leaderboard": [{"nickname": "가나", "solo": 3000}],
+    }, ensure_ascii=False), encoding="utf-8")
+    old_store = Store(path)
+    check("v2.2.3 알림: 예전 True 설정은 꺼진다",
+          "notify" not in old_store.settings and "tilt_watch" not in old_store.settings,
+          str(old_store.settings))
+    check("v2.2.3 프리셋: 예전 저장 목록은 버린다",
+          "party_presets" not in old_store.data, str(list(old_store.data)))
+    check("v2.2.3 프리셋: 나머지 기록은 그대로",
+          [row.get("nickname") for row in old_store.leaderboard()] == ["가나"]
+          and old_store.settings.get("nickname") == "테스트닉", str(old_store.data))
+    old_store.save()
+    check("v2.2.3 프리셋: 다음 저장 때 파일에서도 사라진다",
+          "party_presets" not in json.loads(path.read_text(encoding="utf-8")),
+          str(list(json.loads(path.read_text(encoding="utf-8")).keys())))
+
+    # 3) API 표면: 알림·프리셋 메서드가 없고, 화면 상태에도 없다
+    from app.api import Api
+    api = Api(store=Store(tmp / "data2.json"))
+    for name in ("start_tilt_watch", "tilt_state", "set_tilt_watch", "ack_tilt",
+                 "party_presets", "save_party_preset", "delete_party_preset", "load_party_preset"):
+        check(f"v2.2.3 API: {name} 제거", not hasattr(api, name))
+    screen = api.get_state().get("state") or {}
+    check("v2.2.3 API: 화면 상태에 tilt 없음", "tilt" not in screen, str(list(screen))[:300])
+    check("v2.2.3 API: 화면 상태에 party_presets 없음",
+          "party_presets" not in screen, str(list(screen))[:300])
+    api.save_settings({"tilt_watch": True, "notify": True, "tilt_interval": 180})
+    saved = api.store.settings
+    check("v2.2.3 알림: 설정 저장으로도 다시 켜지지 않는다",
+          "tilt_watch" not in saved and "notify" not in saved and "tilt_interval" not in saved,
+          str(saved))
+
+    # 4) 옛 백업 · 클라우드 payload 도 알림 설정·프리셋을 되살리지 못한다
+    from app import cloudmerge
+    merged = cloudmerge.merge_payload(
+        {"settings": {"nickname": "나"}, "leaderboard": []},
+        {"settings": {"nickname": "너", "notify": True, "tilt_watch": True, "tilt_interval": 200},
+         "party_presets": [{"name": "옛 파티", "members": ["가나"]}]})
+    check("v2.2.3 알림: 클라우드 설정 병합에도 알림 키 없음",
+          not any(k in (merged.get("settings") or {}) for k in ("notify", "tilt_watch", "tilt_interval")),
+          str(merged.get("settings")))
+    check("v2.2.3 프리셋: 클라우드 병합에 프리셋 없음",
+          "party_presets" not in merged, str(list(merged)))
+
+    backup = tmp / "old_backup.json"
+    backup.write_text(json.dumps({"app": "SA_Aim_Labs", "version": 2, "data": {
+        "settings": {"nickname": "백업닉", "notify": True, "tilt_watch": True},
+        "party_presets": [{"name": "옛 파티", "members": ["가나"]}],
+        "memos": {"가나": "메모"}}}, ensure_ascii=False), encoding="utf-8")
+    restored = Store(tmp / "data3.json")
+    restored.import_backup(backup)
+    check("v2.2.3 알림: 옛 백업 복원에도 알림 키 없음",
+          "notify" not in restored.settings and "tilt_watch" not in restored.settings,
+          str(restored.settings))
+    check("v2.2.3 프리셋: 옛 백업 복원에도 프리셋 없음",
+          "party_presets" not in restored.data and restored.memos().get("가나") == "메모",
+          str(list(restored.data)))
+
+    # 5) 모듈·트레이: 감시 스레드와 풍선 알림 코드가 없다
+    import importlib.util
+    check("v2.2.3 알림: app.tilt 모듈 삭제", importlib.util.find_spec("app.tilt") is None)
+    check("v2.2.3 알림: 트레이 풍선 알림 삭제", not hasattr(tray.TrayIcon, "notify"))
+    src = (ROOT / "app" / "api.py").read_text(encoding="utf-8")
+    check("v2.2.3 알림: api 에 tilt 코드 없음", "tilt" not in src)
+    main_src = (ROOT / "main.py").read_text(encoding="utf-8")
+    check("v2.2.3 알림: main 이 워처를 켜지 않는다", "start_tilt_watch" not in main_src)
+    store_src = (ROOT / "app" / "store.py").read_text(encoding="utf-8")
+    check("v2.2.3 프리셋: store 에 프리셋 저장·조회 없음",
+          not any(n in store_src for n in ("def party_presets", "def save_party_preset",
+                                          "def delete_party_preset", '"party_presets": []')))
+    check("v2.2.3 프리셋: cloudmerge 가 프리셋을 옮기지 않음",
+          "party_presets" not in (ROOT / "app" / "cloudmerge.py").read_text(encoding="utf-8"))
+    check("v2.2.3 프리셋: party_lobby 에 프리셋 헬퍼 없음",
+          not any(n in (ROOT / "app" / "party_lobby.py").read_text(encoding="utf-8")
+                  for n in ("preset_payload", "clean_preset_name", "clean_members")))
+
+    # 6) 화면: 알림 창·프리셋 호출이 남아 있지 않다
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    check("v2.2.3 알림: 연패 알림 창 삭제", "tilt-mask" not in html and "tilt" not in js)
+    check("v2.2.3 프리셋: 설정 푸터 카운터 삭제", "bk-records" not in html)
+    check("v2.2.3 프리셋: 프리셋 호출 삭제",
+          "party_preset" not in js and "preset-load" not in js and "preset-del" not in js)
+
+
 def test_v223_ui_settings() -> None:
     """v2.2.3 — 설정 1페이지: 섹션 구분선 · 왼쪽 메뉴 앵커 점프 · 검색 · 테마 칩 · 삭제 항목."""
     from playwright.sync_api import sync_playwright
@@ -4489,7 +4594,7 @@ def main() -> int:
                test_v215_cloud_first_sync, test_v215_cloud_merge_both, test_v215_cloud_no_remote,
                test_v215_cloud_race, test_v215_cloud_push_guard, test_v215_auth_login_sync,
                test_v215_keep_off, test_v215_keep_on, test_v215_legacy_token_migration,
-               test_v215_ui_keep_checkbox):
+               test_v215_ui_keep_checkbox, test_v223_notify_off_presets_gone):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

@@ -181,8 +181,8 @@ def test_v215_cloud_first_sync() -> None:
           store.memos().get("가나") == "클라우드 메모", str(store.memos()))
     check("v2.1.5 빈 PC 로그인: 플레이 날짜도 내려받음",
           (store.play_days().get("2026-11-30") or {}).get("games") == 3, str(store.play_days()))
-    check("v2.1.5 빈 PC 로그인: 프리셋 유지",
-          [p.get("name") for p in store.party_presets()] == ["클라우드 파티"], str(store.party_presets()))
+    check("v2.2.3 빈 PC 로그인: 없앤 프리셋은 내려받지 않음",
+          "party_presets" not in store.data, str(list(store.data.keys())))
 
 
 def test_v215_cloud_merge_both() -> None:
@@ -216,9 +216,8 @@ def test_v215_cloud_merge_both() -> None:
     check("v2.1.5 병합: 플레이 날짜 양쪽 유지",
           set((uploaded.get("play_days") or {}).keys()) == {"2026-11-29", "2026-11-30"},
           str(list((uploaded.get("play_days") or {}).keys())))
-    check("v2.1.5 병합: 프리셋 유지",
-          [p.get("name") for p in uploaded.get("party_presets") or []] == ["클라우드 파티"],
-          str(uploaded.get("party_presets")))
+    check("v2.2.3 병합: 없앤 프리셋은 올리지 않음",
+          "party_presets" not in uploaded, str(uploaded.get("party_presets")))
     check("v2.1.5 병합: 로컬 저장소에도 클라우드 항목 반영",
           "마바" in _nicks(store.leaderboard()), str(_nicks(store.leaderboard())))
 
@@ -280,7 +279,6 @@ def test_v215_cloud_push_guard() -> None:
         store.data["leaderboard"] = []
         store.data["memos"] = {}
         store.data["play_days"] = {}
-        store.data["party_presets"] = []
         store.data["barracks_history"] = []
         store.save()
         before = len(bucket["upserts"])
