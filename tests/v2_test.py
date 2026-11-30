@@ -1509,7 +1509,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.1.4: 버전 2.1.4", paths_mod.APP_VERSION == "2.1.4", paths_mod.APP_VERSION)
+    check("v2.2.1: 버전 2.2.1", paths_mod.APP_VERSION == "2.2.1", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -3597,6 +3597,396 @@ def test_v213_concurrent_rescan() -> None:
         watcher.stop()
 
 
+def _v221_fake_client(app_scouting, *, known=None, canonical=None):
+    """v2.2.1 테스트용 NEXON 클라이언트 — 10명 × 5콜을 실제처럼 돌려준다."""
+    from app.nexon import NexonError
+
+    class Fake:
+        def __init__(self) -> None:
+            self.force = False
+            self.force_seen = False
+            self.names: list[str] = []
+            self.known = None if known is None else set(known)
+            self.canonical = dict(canonical or {})
+
+        def resolve_ouid(self, name):
+            self.names.append(name)
+            if self.force:
+                self.force_seen = True
+            if self.known is not None and name not in self.known:
+                raise NexonError("없는 닉네임")
+            return "ouid-" + name
+
+        def user_basic(self, ouid):
+            name = ouid.replace("ouid-", "")
+            return {"user_name": self.canonical.get(name, name), "clan_name": "리드"}
+
+        def user_tier(self, ouid):
+            return {"solo_rank_match_tier": "그랜드마스터 II", "solo_rank_match_score": 3200,
+                    "party_rank_match_tier": "마스터 I", "party_rank_match_score": 3100}
+
+        def matches(self, ouid, mtype, ttl=None, fresh=False):
+            tag = 1 if mtype == app_scouting.nexon.MATCH_TYPES[0] else 0
+            return [{"match_id": f"{ouid}-{i}", "match_result": "1" if (i + tag) % 2 else "0",
+                     "kill": 10 + i, "death": 8 + i,
+                     "date_match": f"2026-11-3{i}T20:1{i}:00Z"} for i in range(6)]
+
+        def user_recent(self, ouid):
+            return {"recent_win_rate": 50.0, "recent_kill_death_rate": 55.0,
+                    "recent_sniper_rate": 60.0, "recent_assault_rate": 40.0}
+
+    return Fake()
+
+
+def test_v221_f8_teams_scout() -> None:
+    """v2.2.1 — 10인 상단/하단 분리 · 전적 12초 예산 · 스카우팅 행 짝짓기."""
+    from app import scouting
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v221a_"))
+    os.environ["SA_AL_DATA_DIR"] = str(tmp)
+    store = Store(tmp / "data.json")
+    store.update_settings({"nickname": "나야", "onboarded": True})
+    api = Api(store=store)
+
+    fake = _v221_fake_client(scouting, canonical={"블루1": "BLUE1"})
+    api._client = lambda *a, **k: fake  # type: ignore[assignment]
+    top = ["레드1", "레드2", "레드3", "레드4"]
+    bottom = ["블루1", "블루2", "블루3", "블루4", "블루5"]
+    result = {"ok": True, "screen": "match10", "label": "10인 매치",
+              "path": str(tmp / "shot.png"), "top": top, "bottom": bottom,
+              "names": top + bottom}
+
+    budgets: list[float] = []
+    original = scouting.quick_scout
+
+    def spy(client, names, map_name="", **kwargs):
+        budgets.append(float(kwargs.get("budget") or 0.0))
+        return original(client, names, map_name, **kwargs)
+
+    scouting.quick_scout = spy  # type: ignore[assignment]
+    try:
+        built = api._f8_build(result, live=True)
+    finally:
+        scouting.quick_scout = original  # type: ignore[assignment]
+
+    board = built.get("board") or {}
+    teams = board.get("teams") or {}
+    ours = (teams.get("ours") or {}).get("players") or []
+    theirs = (teams.get("theirs") or {}).get("players") or []
+    check("v2.2.1 10인: 상단 4명을 그대로 유지",
+          [c.get("name") for c in ours] == top, str([c.get("name") for c in ours]))
+    check("v2.2.1 10인: 하단 5명이 상단으로 새지 않음",
+          [c.get("name") for c in theirs] == ["BLUE1"] + bottom[1:],
+          str([c.get("name") for c in theirs]))
+    check("v2.2.1 10인: 하단 선수는 '상단 5명'에 없다",
+          not any(str(c.get("name")).startswith(("블루", "BLUE")) for c in ours))
+    check("v2.2.1 10인: 카드마다 팀·칸 번호",
+          [c.get("slot") for c in ours] == [0, 1, 2, 3]
+          and [c.get("slot") for c in theirs] == [0, 1, 2, 3, 4]
+          and ours[0].get("team") == "ours" and theirs[0].get("team") == "theirs",
+          str([(c.get("team"), c.get("slot")) for c in ours + theirs]))
+    check("v2.2.1 전적: 10명 조회 예산 12초 이상",
+          bool(budgets) and budgets[0] >= 12.0, str(budgets))
+    check("v2.2.1 전적: 9칸 모두 채움 (빈 카드 없음)",
+          len([c for c in ours + theirs if not c.get("error")]) == 9,
+          str([(c.get("name"), c.get("error")) for c in ours + theirs]))
+    card = ours[0]
+    check("v2.2.1 전적: 솔로·파티 RP",
+          (card.get("solo") or {}).get("rp") == 3200
+          and (card.get("party") or {}).get("rp") == 3100, str(card.get("solo")) + str(card.get("party")))
+    check("v2.2.1 전적: 솔로·파티 승률·판수",
+          (card.get("solo") or {}).get("win") is not None
+          and (card.get("solo") or {}).get("games") == 6
+          and (card.get("party") or {}).get("games") == 6, str(card.get("solo")))
+    check("v2.2.1 전적: 최근 5판 W/L 칩",
+          len(card.get("recent") or []) == 5 and set(card["recent"]) <= {"W", "L"},
+          str(card.get("recent")))
+    check("v2.2.1 전적: 무기 키 유지 (스나/라플)", card.get("weapon") == "sniper", str(card.get("weapon")))
+    check("v2.2.1 전적: 정식 표기가 달라도 같은 칸에 붙는다",
+          (theirs[0].get("name") == "BLUE1" and not theirs[0].get("error")
+           and (theirs[0].get("solo") or {}).get("rp") == 3200), str(theirs[0])[:140])
+
+
+def test_v221_matchboard_requery() -> None:
+    """v2.2.1 — 체크한 칸만 다시 조회 (다른 칸·팀 배치 그대로)."""
+    from app import scouting
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v221b_"))
+    os.environ["SA_AL_DATA_DIR"] = str(tmp)
+    store = Store(tmp / "data.json")
+    store.update_settings({"nickname": "나야", "onboarded": True})
+    api = Api(store=store)
+
+    top = ["레드1", "레드2", "레드3", "레드4", "레드5"]
+    bottom = ["블루1", "블루2", "블루3", "블루4", "블루5"]
+    broken = _v221_fake_client(scouting, known=set(top) | {"블루1", "블루2", "블루5"})
+    api._client = lambda *a, **k: broken  # type: ignore[assignment]
+    built = api._f8_build({"ok": True, "screen": "match10", "top": top, "bottom": bottom,
+                           "names": top + bottom, "path": str(tmp / "s.png")}, live=True)
+    before = built["board"]
+    before_theirs = [(c.get("name"), (c.get("solo") or {}).get("rp"), c.get("error"))
+                     for c in before["teams"]["theirs"]["players"]]
+    check("v2.2.1 재조회 준비: 못 찾은 칸은 오류 카드",
+          any(c.get("error") for c in before["teams"]["theirs"]["players"]), str(before_theirs))
+
+    fixed = _v221_fake_client(scouting)
+    api._client = lambda *a, **k: fixed  # type: ignore[assignment]
+    res = api.mb_requery([{"team": "theirs", "slot": 2, "name": "블루3"}])
+    check("v2.2.1 재조회: 응답 성공", res.get("ok") is True, str(res.get("message")))
+    check("v2.2.1 재조회: 요청한 1명만 새로 조회", fixed.names == ["블루3"], str(fixed.names))
+    check("v2.2.1 재조회: 오래된 캐시 무시(force)", fixed.force_seen is True, str(fixed.force_seen))
+    after = (res.get("board") or {})
+    after_theirs = after["teams"]["theirs"]["players"]
+    check("v2.2.1 재조회: 대상 칸만 채워짐",
+          (after_theirs[2].get("name") == "블루3" and not after_theirs[2].get("error")
+           and (after_theirs[2].get("solo") or {}).get("rp") == 3200), str(after_theirs[2])[:140])
+    check("v2.2.1 재조회: 다른 칸 그대로",
+          [after_theirs[i].get("name") for i in (0, 1, 3, 4)]
+          == [before_theirs[i][0] for i in (0, 1, 3, 4)],
+          str([after_theirs[i].get("name") for i in (0, 1, 3, 4)]))
+    check("v2.2.1 재조회: 하단 5명 그대로 (팀 안 섞임)",
+          [c.get("name") for c in after["teams"]["ours"]["players"]] == top
+          and len(after_theirs) == 5, str([c.get("name") for c in after["teams"]["ours"]["players"]]))
+    check("v2.2.1 재조회: 슬롯·팀 번호 유지",
+          [(c.get("team"), c.get("slot")) for c in after_theirs]
+          == [("theirs", i) for i in range(5)], str([(c.get("team"), c.get("slot")) for c in after_theirs]))
+    check("v2.2.1 재조회: 안내 문구", "1" in str(res.get("message")), str(res.get("message")))
+
+    empty = api.mb_requery([])
+    check("v2.2.1 재조회: 지정이 없으면 남은 오류 칸만",
+          empty.get("ok") is True and fixed.names[-1] == "블루4",
+          str(fixed.names) + " / " + str(empty.get("message")))
+    fresh = _v221_fake_client(scouting)
+    api._client = lambda *a, **k: fresh  # type: ignore[assignment]
+    again = api.mb_requery([])
+    check("v2.2.1 재조회: 고를 칸이 없으면 안내", again.get("ok") is False
+          and "고르" in str(again.get("message")), str(again.get("message")))
+    picky = _v221_fake_client(scouting, known=set(top) | set(bottom))
+    api._client = lambda *a, **k: picky  # type: ignore[assignment]
+    missing = api.mb_requery([{"team": "ours", "slot": 0, "name": "없는사람"}])
+    card0 = ((missing.get("board") or {}).get("teams", {}).get("ours", {}).get("players") or [{}])[0]
+    check("v2.2.1 재조회: 없는 닉네임은 오류 카드로 남는다",
+          missing.get("ok") is True and card0.get("error") and card0.get("name") == "없는사람",
+          str(card0)[:120])
+
+
+def _v221_cards(path: Path, size: tuple[int, int], rows: list[tuple[float, float]],
+                *, cards: int = 5, x0: float = 0.13, x1: float = 0.87,
+                background: tuple[int, int, int] = (16, 18, 24)) -> Path:
+    """카드 줄만 그린 가짜 화면 — 배치(지오메트리) 판별용."""
+    from PIL import Image, ImageDraw
+
+    width, height = size
+    image = Image.new("RGB", (width, height), background)
+    draw = ImageDraw.Draw(image)
+    span = (x1 - x0) / cards
+    colors = [(236, 64, 122), (64, 196, 255), (255, 208, 64), (120, 230, 120), (200, 120, 255)]
+    for top, bottom in rows:
+        for index in range(cards):
+            left = int(width * (x0 + span * index + span * 0.04))
+            right = int(width * (x0 + span * (index + 1) - span * 0.04))
+            draw.rectangle([left, int(height * top), right, int(height * bottom)],
+                           fill=colors[index % len(colors)])
+    image.save(path, "PNG")
+    return path
+
+
+def test_v221_layout_fallback() -> None:
+    """v2.2.1 — 글자를 못 읽어도 카드 줄 높이로 대기실/10인을 가른다."""
+    from app import capture, f8watch
+
+    root = Path(tempfile.mkdtemp(prefix="sa_v221c_"))
+    lobby = _v221_cards(root / "lobby.png", (1920, 1080), [(0.15, 0.38)], x0=0.03, x1=0.97)
+    match = _v221_cards(root / "match10.png", (1280, 720), [(0.20, 0.32), (0.74, 0.82)])
+    match43 = _v221_cards(root / "match10-43.png", (1024, 768), [(0.39, 0.42), (0.83, 0.87)])
+    plain = _v221_cards(root / "plain.png", (1280, 720), [], background=(120, 124, 132))
+    panel = _v221_cards(root / "panel.png", (1280, 720), [(0.70, 0.80)], cards=1, x0=0.55, x1=0.90)
+
+    check("v2.2.1 배치: 대기실 한 줄 → lobby",
+          f8watch.layout_screen(str(lobby)) == "lobby_party", str(f8watch.layout_screen(str(lobby))))
+    check("v2.2.1 배치: 10인 두 줄 → match10",
+          f8watch.layout_screen(str(match)) == "match10", str(f8watch.layout_screen(str(match))))
+    check("v2.2.1 배치: 4:3 10인도 두 줄로 판별",
+          f8watch.layout_screen(str(match43)) == "match10", str(f8watch.layout_screen(str(match43))))
+    check("v2.2.1 배치: 게임 화면이 아니면 None",
+          f8watch.layout_screen(str(plain)) is None and f8watch.layout_screen(str(panel)) is None,
+          f"{f8watch.layout_screen(str(plain))} / {f8watch.layout_screen(str(panel))}")
+
+    # 실제 스크린샷이 이 PC 에 있으면 전수 확인 (CI 에는 없으므로 있을 때만)
+    ws = ROOT.parent.parent
+    real = [(ws / "downloads/c2-shots/lobby", "lobby_party"),
+            (ws / "downloads/c2-shots/match10", "match10")]
+    wrong: list[str] = []
+    seen = 0
+    for folder, want in real:
+        for shot in sorted(folder.glob("*")) if folder.is_dir() else []:
+            if shot.suffix.lower() not in (".png", ".bmp", ".jpg"):
+                continue
+            seen += 1
+            got = f8watch.layout_screen(str(shot))
+            if got != want:
+                wrong.append(f"{shot.name}→{got}")
+    if seen:
+        check(f"v2.2.1 배치: 실제 스크린샷 {seen}장 100%", not wrong, str(wrong))
+
+    # analyze() — 글자 판별이 실패하면 배치 폴백으로 넘어가고 읽기까지 이어진다
+    saved = {name: getattr(capture, name) for name in ("available", "ocr_image", "ocr_crops_batch")}
+    saved_team = f8watch._match10_rows
+    saved_lobby = f8watch._lobby_from_batch
+    try:
+        capture.available = lambda: True  # type: ignore[assignment]
+        capture.ocr_image = lambda *a, **k: {"ok": True, "lines": [], "message": ""}  # type: ignore[assignment]
+        capture.ocr_crops_batch = lambda *a, **k: []  # type: ignore[assignment]
+        team_calls: list[Any] = []
+
+        def fake_team(path, size, **kwargs):
+            team_calls.append(size)
+            return ([{"slot": 0, "name": "레드1", "team": "top",
+                      "ranked": [("레드1", 9.0)]}],
+                    [{"slot": 0, "name": "블루1", "team": "bottom",
+                      "ranked": [("블루1", 9.0)]}], "")
+
+        f8watch._match10_rows = fake_team  # type: ignore[assignment]
+        out = f8watch.analyze(str(match), known=[], engine="windows")
+        check("v2.2.1 analyze: 글자 없이도 10인 판별",
+              out.get("screen") == "match10" and out.get("classify_by") == "layout",
+              f"{out.get('screen')} / {out.get('classify_by')} / {out.get('message')}")
+        check("v2.2.1 analyze: 판별 후 10인 읽기로 이어짐",
+              bool(team_calls) and out.get("top") == ["레드1"] and out.get("bottom") == ["블루1"],
+              str(out.get("top")) + str(out.get("bottom")))
+        check("v2.2.1 analyze: 배치로 판별했다는 표시",
+              "배치" in str(out.get("message")), str(out.get("message")))
+
+        f8watch._lobby_from_batch = lambda path, size, rects, **kw: (  # type: ignore[assignment]
+            [{"slot": 0, "name": "가나다", "clan": "", "ranked": [("가나다", 9.0)]}] + [
+                {"slot": i, "name": "", "clan": "", "ranked": []} for i in range(1, 5)])
+        lob = f8watch.analyze(str(lobby), known=[], engine="windows")
+        check("v2.2.1 analyze: 배치 폴백으로 대기실 읽기",
+              lob.get("screen") == "lobby_party" and lob.get("classify_by") == "layout"
+              and (lob.get("names") or []) == ["가나다"],
+              f"{lob.get('screen')} / {lob.get('names')}")
+    finally:
+        for name, value in saved.items():
+            setattr(capture, name, value)
+        f8watch._match10_rows = saved_team  # type: ignore[assignment]
+        f8watch._lobby_from_batch = saved_lobby  # type: ignore[assignment]
+
+
+def test_v221_matchboard_fit() -> None:
+    """v2.2.1 — 10인 보드 세로 잘림 없음 · 칸 체크 → 선택 재조회 UI."""
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True}
+
+    def card(name, i, team, error=""):
+        return {"name": name, "clan": "리드", "weapon": "sniper", "team": team, "slot": i,
+                "solo": {"tier": "마스터 I", "rp": 3000 + i, "win": 52.0, "kd": 50.0, "games": 20},
+                "party": {"tier": "언랭크", "rp": 0, "win": None, "kd": None, "games": 0},
+                "recent": ["W", "L", "W", "W", "L"], "games": 20, **({"error": error} if error else {})}
+
+    ours = [card(f"상단{i}", i, "ours") for i in range(5)]
+    theirs = [card(f"하단{i}", i, "theirs") for i in range(5)]
+    theirs[2] = card("하단2", 2, "theirs", error="조회 시간 초과")
+    board = {"mode": "match10", "source": "f8", "at": "2026-11-30T23:13:00",
+             "message": "매치 보드 · 10인 매치 · 9명",
+             "maps": {"picks": [], "bans": [], "sample": 0}, "players": ours + theirs,
+             "teams": {"ours": {"label": "상단 5명", "role": "우리 팀", "players": ours},
+                       "theirs": {"label": "하단 5명", "role": "상대 팀", "players": theirs}}}
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        try:
+            for width, height in ((1440, 880), (1280, 620)):
+                page = browser.new_page(viewport={"width": width, "height": height})
+                errors: list[str] = []
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                page.add_init_script(mock_js(state))
+                page.goto((ROOT / "ui" / "index.html").as_uri())
+                page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+                page.wait_for_timeout(600)
+                page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+                page.evaluate("p=>{window.__MB_BOARD=p; window.AL.showMatchBoard('match10', p, 'f8');}", board)
+                page.wait_for_timeout(400)
+                info = page.evaluate(
+                    """()=>{const v=document.getElementById('mb-match10');
+                         const rows=[...document.querySelectorAll('#mb-match10 .mb-row')];
+                         return {overflow:getComputedStyle(v).overflowY, rows:rows.length,
+                           heights:rows.map(r=>Math.round(r.getBoundingClientRect().height)),
+                           clipped:rows.filter(r=>r.scrollHeight>r.clientHeight+1).length};}""")
+                check(f"v2.2.1 보드({height}px): 세로 스크롤 허용",
+                      info.get("overflow") == "auto", str(info.get("overflow")))
+                check(f"v2.2.1 보드({height}px): 10줄", info.get("rows") == 10, str(info.get("rows")))
+                check(f"v2.2.1 보드({height}px): 줄이 찌그러지지 않음",
+                      all(h >= 96 for h in info.get("heights") or []), str(info.get("heights")))
+                check(f"v2.2.1 보드({height}px): 줄 내용 잘림 없음",
+                      info.get("clipped") == 0, str(info.get("clipped")))
+                reach = page.evaluate(
+                    """()=>{const v=document.getElementById('mb-match10');
+                         const rows=[...document.querySelectorAll('#mb-match10 .mb-row')];
+                         const first=rows[0].getBoundingClientRect();
+                         const box=v.getBoundingClientRect();
+                         const topOk=first.top>=box.top-1;
+                         v.scrollTop=v.scrollHeight;
+                         const lastB=rows[rows.length-1].getBoundingClientRect().bottom;
+                         const boxB=v.getBoundingClientRect().bottom;
+                         return {topOk:topOk, bottomOk:lastB<=boxB+1};}""")
+                check(f"v2.2.1 보드({height}px): 위·아래 모두 닿는다",
+                      reach.get("topOk") and reach.get("bottomOk"), str(reach))
+                check(f"v2.2.1 보드({height}px): 오류 없음", not errors, str(errors[:1]))
+                page.close()
+
+            # ---- 칸 체크 → 선택 재조회 (1440×880)
+            page = browser.new_page(viewport={"width": 1440, "height": 880})
+            errors2: list[str] = []
+            page.on("pageerror", lambda exc: errors2.append(str(exc)))
+            page.add_init_script(mock_js(state))
+            page.goto((ROOT / "ui" / "index.html").as_uri())
+            page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+            page.wait_for_timeout(600)
+            page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+            page.evaluate("p=>{window.__MB_BOARD=p; window.AL.showMatchBoard('match10', p, 'f8');}", board)
+            page.wait_for_timeout(400)
+            boxes = page.eval_on_selector_all("#mb-match10 .mb-row .mb-pick input", "els=>els.length")
+            check("v2.2.1 재조회 UI: 카드마다 체크박스", boxes == 10, str(boxes))
+            checked = page.eval_on_selector_all("#mb-match10 .mb-pick input:checked", "els=>els.length")
+            check("v2.2.1 재조회 UI: 못 찾은 카드는 기본 체크", checked == 1, str(checked))
+            check("v2.2.1 재조회 UI: 버튼 활성 · 개수 1",
+                  page.eval_on_selector("#mb-requery", "el=>el.disabled") is False
+                  and page.inner_text("#mb-requery-n").strip() == "1",
+                  page.inner_text("#mb-requery-n"))
+            check("v2.2.1 재조회 UI: 체크하면 닉네임 입력이 열린다",
+                  page.eval_on_selector("#mb-match10 .mb-row.picked .mb-fix",
+                                        "el=>getComputedStyle(el).display") == "flex")
+            page.fill("#mb-match10 .mb-row.picked .mb-fix-inp", "하단2고침")
+            page.wait_for_timeout(120)
+            page.click("#mb-requery")
+            page.wait_for_timeout(700)
+            calls = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='mb_requery')")
+            check("v2.2.1 재조회 UI: 체크한 칸만 보낸다",
+                  bool(calls) and calls[-1][1] == [{"team": "theirs", "slot": 2, "name": "하단2고침"}],
+                  str(calls))
+            names = page.eval_on_selector_all("#mb-match10 .mb-rname .n",
+                                              "els=>els.map(e=>e.textContent)")
+            check("v2.2.1 재조회 UI: 그 칸만 새 이름으로",
+                  len(names) == 10 and names[7] == "하단2고침" and names[0] == "상단0" and names[9] == "하단4",
+                  str(names))
+            check("v2.2.1 재조회 UI: 재조회 뒤 체크 초기화",
+                  page.eval_on_selector_all("#mb-match10 .mb-pick input:checked", "els=>els.length") == 0
+                  and page.eval_on_selector("#mb-requery", "el=>el.disabled") is True,
+                  page.inner_text("#mb-requery-n"))
+            check("v2.2.1 재조회 UI: 오류 없음", not errors2, str(errors2[:1]))
+            page.close()
+        finally:
+            browser.close()
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_api,
@@ -3633,7 +4023,9 @@ def main() -> int:
             traceback.print_exc()
             check(f"{fn.__name__} 실행", False, str(exc))
     for fn in (test_v220_ocr_rects, test_v220_paddle_ocr, test_v220_engine_wiring,
-               test_v220_tools, test_v220_ui_ocr):
+               test_v220_tools, test_v220_ui_ocr,
+               test_v221_f8_teams_scout, test_v221_matchboard_requery,
+               test_v221_layout_fallback, test_v221_matchboard_fit):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

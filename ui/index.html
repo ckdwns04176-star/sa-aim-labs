@@ -2758,6 +2758,8 @@ body.ad-off .main{margin-right:0}
    · 1440×880 에서 세로 스크롤 없이 5+5 가 한 화면에 들어가게 밀도를 맞췄다.
    ================================================================== */
 #s-matchboard{padding:11px 16px 13px;gap:9px;overflow:hidden}
+/* v2.2.1 — 창이 낮아도 매치 보드를 끝까지 볼 수 있게 화면 자체도 스크롤을 허용한다. */
+#s-matchboard{overflow-y:auto;overflow-x:hidden}
 #s-matchboard .head{height:38px;flex:0 0 38px;align-items:center}
 #s-matchboard .head h1{font-size:19px}
 .mb-live{height:17px;padding:0 6px;border-radius:5px;display:inline-flex;align-items:center;gap:4px;
@@ -2808,6 +2810,38 @@ body.ad-off .main{margin-right:0}
 .mb-wl i.l{color:#FFA8A2;background:rgba(239,68,68,.13);border:1px solid rgba(239,68,68,.30)}
 .mb-wl i.n{color:#6F7E94;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10)}
 .mb-wl.sm i{width:16px;height:16px;font-size:8.5px;border-radius:3px}
+
+/* ---------- v2.2.1: 칸마다 체크 → 선택 재조회 ---------- */
+.mb-pick{position:absolute;top:6px;right:6px;z-index:3;display:inline-flex;align-items:center;
+  cursor:pointer;line-height:1}
+.mb-pick.in{position:static;flex:0 0 auto;margin-right:1px}
+.mb-pick input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.mb-pick i{width:15px;height:15px;border-radius:4px;display:grid;place-items:center;
+  background:rgba(9,14,22,.72);border:1px solid rgba(255,255,255,.26);transition:.14s}
+.mb-pick i::after{content:'';width:7px;height:4px;margin-top:-1px;
+  border-left:2px solid #0B0D12;border-bottom:2px solid #0B0D12;
+  transform:rotate(-45deg) scale(.55);opacity:0;transition:.12s}
+.mb-pick:hover i{border-color:var(--ac60)}
+.mb-pick input:checked + i{background:linear-gradient(180deg,#F6F8FC,var(--ac));border-color:transparent}
+.mb-pick input:checked + i::after{opacity:1;transform:rotate(-45deg) scale(1)}
+.mb-pick input:focus-visible + i{outline:2px solid var(--ac40);outline-offset:1px}
+.mb-fix{display:none;align-items:center;gap:6px}
+.mb-pc.picked .mb-fix,.mb-row.picked .mb-fix{display:flex}
+.mb-pc .mb-fix{margin-top:auto;padding-top:7px;border-top:1px dashed rgba(255,255,255,.09)}
+.mb-row .mb-fix{margin-top:4px}
+.mb-fix .lb{font-size:9px;font-weight:800;color:#7C8AA0;white-space:nowrap}
+.mb-fix input{flex:1;min-width:0;height:22px;padding:0 7px;border-radius:6px;
+  font-family:'Pretendard',sans-serif;font-size:10.5px;font-weight:700;color:var(--txt);
+  background:rgba(7,11,19,.78);border:1px solid rgba(255,255,255,.18)}
+.mb-fix input:focus{outline:none;border-color:var(--ac60);background:rgba(7,11,19,.95)}
+.mb-pc.picked,.mb-row.picked{border-color:var(--ac40)}
+.mb-rname .er,.mb-id-sub .er{font-size:9px;font-weight:800;color:#FF9C96;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;max-width:100%}
+#mb-requery{display:inline-flex;align-items:center;gap:5px}
+#mb-requery b{margin-left:1px;padding:0 5px;height:15px;border-radius:5px;display:inline-flex;
+  align-items:center;font-family:var(--num);font-size:9.5px;font-weight:800;
+  color:var(--ac);background:var(--ac14);border:1px solid var(--ac22)}
+#mb-requery:disabled{opacity:.5;cursor:default}
 
 /* ---------- 모드 1: 대기실 5인 ---------- */
 .mb-view{flex:1;min-height:0;display:flex;flex-direction:column;gap:9px}
@@ -2900,6 +2934,18 @@ body.ad-off .main{margin-right:0}
 
 /* ---------- 모드 2: 10인 매치 보드 ---------- */
 .mb-board{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:26px;position:relative}
+/* v2.2.1 — 10명(5+5)이 다 뜨면 v2.1.x 는 보드를 남은 높이에 욱여넣어(flex:1/min-height:0)
+   다섯 줄이 같이 줄고 카드 위·아래가 잘렸다(제보: "창이 꽉차서 위아래로 짤려").
+   이제 카드 줄은 **내용 높이**를 지키고(flex:0 0 auto), 보드가 화면보다 길면
+   매치 보드 화면 안에서 스크롤되어 10명 전부에 닿을 수 있다. */
+#mb-match10{overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;
+  scrollbar-color:rgba(255,255,255,0.16) transparent;padding-right:2px}
+#mb-match10::-webkit-scrollbar{width:7px}
+#mb-match10::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.16);border-radius:6px}
+#mb-match10 .mb-board{flex:0 0 auto;min-height:0;align-items:start}
+#mb-match10 .mb-col{flex:0 0 auto;min-height:0;gap:4px}
+#mb-match10 .mb-row{flex:0 0 auto;min-height:96px;padding:7px 10px 7px 8px;gap:6px}
+#mb-match10 .mb-row.empty{min-height:96px}
 .mb-col{display:flex;flex-direction:column;min-height:0;min-width:0;gap:5px}
 .mb-team{flex:0 0 30px;height:30px;display:flex;align-items:center;gap:7px;padding:0 10px;
   border-radius:9px;border:1px solid rgba(255,255,255,.08);
@@ -3297,8 +3343,8 @@ body.ad-off .main{margin-right:0}
               <button data-mode="lobby" class="on">대기실 5인</button>
               <button data-mode="match10">10인 매치</button>
             </div>
-            <button class="btn btn-ghost" id="mb-sample" title="테스트용 샘플 데이터로 채우기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-sync"/></svg>샘플 채우기</button>
-            <button class="btn btn-primary" id="mb-copy" title="지금 보드를 카톡·디스코드에 붙여넣을 문구로 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-list"/></svg>카톡·디코 복사</button>
+            <button class="btn btn-ghost" id="mb-requery" disabled title="체크한 카드만 NEXON 에서 다시 조회합니다 · 오래된 캐시는 건너뛰고 상단/하단 배치는 그대로"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-sync"/></svg>선택 재조회 <b id="mb-requery-n">0</b></button>
+            <button class="btn btn-ghost" id="mb-sample" title="테스트용 샘플 데이터로 채우기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-sync"/></svg>샘플 채우기</button>            <button class="btn btn-primary" id="mb-copy" title="지금 보드를 카톡·디스코드에 붙여넣을 문구로 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-list"/></svg>카톡·디코 복사</button>
           </div>
         </div>
         <div class="mb-view" id="mb-lobby"></div>
@@ -5418,6 +5464,12 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
       party: mbRK(partySrc, true),
       recent: mbRecent(raw),
       games: Number(raw.games) || (Number((soloSrc || {}).games) || 0) + (Number((partySrc || {}).games) || 0),
+      /* v2.2.1 — 선택 재조회: 실패한 카드는 처음부터 체크되어 있고, 사용자가 끄거나 켤 수 있다 */
+      error: raw.error ? String(raw.error) : '',
+      pick: raw.pick === true || (raw.pick !== false && !!raw.error),
+      pickName: String(raw.pickName || ''),
+      team: raw.team === 'theirs' ? 'theirs' : 'ours',
+      slot: raw.slot == null ? null : Number(raw.slot),
     };
   }
 
@@ -5471,28 +5523,49 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     </div>`;
   }
 
+  /* ---------- v2.2.1: 칸 체크박스 · 닉네임 고침 입력 ---------- */
+  function mbPickInput(team, slot, name, picked, inline) {
+    return `<label class="mb-pick${inline ? ' in' : ''}" title="이 칸만 다시 조회">
+      <input type="checkbox" data-team="${team}" data-slot="${slot}" data-name="${escAttr(name || '')}"${picked ? ' checked' : ''}><i></i>
+    </label>`;
+  }
+  function mbFixInput(team, slot, value) {
+    return `<div class="mb-fix">
+      <span class="lb">닉네임</span>
+      <input class="mb-fix-inp" data-team="${team}" data-slot="${slot}" maxlength="24" spellcheck="false"
+        value="${escAttr(value || '')}" placeholder="OCR이 틀렸으면 고쳐 주세요">
+    </div>`;
+  }
+
   /* ---------- 대기실 카드 ---------- */
   function mbCardEmpty(i) {
     return `<div class="mb-pc empty"><span class="ph">${i + 1}번 자리</span><span class="ph-sub">아직 정보 없음</span></div>`;
   }
   function mbCard(p, i) {
     const weapon = p.weapon === 'rifle' ? '라플' : p.weapon === 'sniper' ? '스나' : '무기 미상';
-    return `<div class="mb-pc${p.me ? ' me' : ''}">
+    const team = p.team || 'ours';
+    const slot = p.slot == null ? i : p.slot;
+    return `<div class="mb-pc${p.me ? ' me' : ''}${p.pick ? ' picked' : ''}" data-card="${team}:${slot}">
+      ${mbPickInput(team, slot, p.name, p.pick)}
       <div class="mb-pc-top">
         <span class="mb-slot">${i + 1}</span>
         <span class="mb-ava">${escAttr(mbAva(p.name))}</span>
         <div class="mb-id">
           <div class="mb-nm">${escAttr(p.name || '—')}</div>
-          <div class="mb-id-sub">${p.me ? '<span class="mb-tag">나</span>' : ''}<span>${escAttr(p.clan || '클랜 없음')}</span><span class="s">·</span><span>${weapon}</span></div>
+          <div class="mb-id-sub">${p.me ? '<span class="mb-tag">나</span>' : ''}${p.error
+            ? `<span class="er">${escAttr(p.error)}</span>`
+            : `<span>${escAttr(p.clan || '클랜 없음')}</span><span class="s">·</span><span>${weapon}</span>`}</div>
         </div>
       </div>
       ${mbRankBlock('솔로 랭크', p.solo, false)}
       ${mbRankBlock('파티 랭크', p.party, true)}
-      <div class="mb-form">
+      ${p.pick
+        ? mbFixInput(team, slot, p.pickName || p.name)
+        : `<div class="mb-form">
         <span class="lb">최근 5판</span>
         ${mbWl(p.recent)}
         <b>${mbRecord(p.recent)}</b>
-      </div>
+      </div>`}
     </div>`;
   }
 
@@ -5598,16 +5671,21 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
   function mbRow(p, i, side) {
     const info = SIDE[side];
     const weapon = p.weapon === 'rifle' ? '라플' : p.weapon === 'sniper' ? '스나' : '';
-    return `<div class="mb-row${p.me ? ' me' : ''}" style="--mb-side:${info.color}">
+    const slot = p.slot == null ? i : p.slot;
+    return `<div class="mb-row${p.me ? ' me' : ''}${p.pick ? ' picked' : ''}" data-card="${side}:${slot}" style="--mb-side:${info.color}">
       <div class="mb-r-top">
+        ${mbPickInput(side, slot, p.name, p.pick, true)}
         <span class="mb-rnum">${i + 1}</span>
         <span class="mb-rav">${escAttr(mbAva(p.name))}</span>
         <div class="mb-rname">
           <div class="n">${p.me ? '<span class="mb-tag">나</span>' : ''}<span>${escAttr(p.name || '—')}</span></div>
-          <div class="c"><span>${escAttr(p.clan || '—')}</span>${weapon ? '<span class="s">·</span><span>' + weapon + '</span>' : ''}<span class="s">·</span><span>${p.games ? mbN(p.games) + '판' : '표본 없음'}</span></div>
+          <div class="c">${p.error
+            ? `<span class="er">${escAttr(p.error)}</span>`
+            : `<span>${escAttr(p.clan || '—')}</span>${weapon ? '<span class="s">·</span><span>' + weapon + '</span>' : ''}<span class="s">·</span><span>${p.games ? mbN(p.games) + '판' : '표본 없음'}</span>`}</div>
         </div>
         <div class="mb-rform">${mbWl(p.recent, 'sm')}<span class="mb-rec">${mbRecord(p.recent)}</span></div>
       </div>
+      ${mbFixInput(side, slot, p.pickName || p.name)}
       <div class="mb-r-bot">
         ${mbRankBlock('솔로', p.solo, false, true)}
         ${mbRankBlock('파티', p.party, true, true)}
@@ -5764,6 +5842,63 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
       const at = d && d.at ? String(d.at).replace('T', ' ') : '';
       stamp.textContent = at ? `${at.slice(0, 16)} 기준` : '데이터 대기 중';
     }
+    MB.refreshPicks();
+  };
+
+  /* ---------- v2.2.1: 칸마다 체크 → 선택 재조회 ---------- */
+  function mbHost() {
+    return document.getElementById(MB.mode === 'lobby' ? 'mb-lobby' : 'mb-match10');
+  }
+  function mbRawCard(team, slot) {
+    const d = MB.data[MB.mode];
+    if (!d) return null;
+    if (MB.mode === 'lobby') return (d.players || [])[slot] || null;
+    const teams = d.teams || {};
+    return (((teams[team === 'theirs' ? 'theirs' : 'ours'] || {}).players) || [])[slot] || null;
+  }
+  MB.refreshPicks = function () {
+    const host = mbHost();
+    const n = host ? host.querySelectorAll('.mb-pick input:checked').length : 0;
+    const btn = document.getElementById('mb-requery');
+    const badge = document.getElementById('mb-requery-n');
+    if (badge) badge.textContent = String(n);
+    if (btn) btn.disabled = n === 0;
+    return n;
+  };
+  MB.requery = async function () {
+    const host = mbHost();
+    if (!host || !MB.data[MB.mode]) return null;
+    const targets = [];
+    host.querySelectorAll('.mb-pick input:checked').forEach(function (cb) {
+      const team = cb.dataset.team === 'theirs' ? 'theirs' : 'ours';
+      const slot = Number(cb.dataset.slot);
+      const card = host.querySelector('[data-card="' + team + ':' + slot + '"]');
+      const inp = card && card.querySelector('.mb-fix-inp');
+      const name = ((inp && inp.value) || cb.dataset.name || '').trim();
+      if (name) targets.push({ team: team, slot: slot, name: name });
+    });
+    if (!targets.length) {
+      if (window.AL && AL.toast) AL.toast('다시 조회할 카드를 먼저 체크해 주세요', false, 3600);
+      return null;
+    }
+    const btn = document.getElementById('mb-requery');
+    if (btn) btn.disabled = true;
+    if (window.AL && AL.toast) AL.toast('선택한 ' + targets.length + '칸을 다시 조회하는 중…', true, 2600);
+    try {
+      if (!(window.AL && AL.mbRequery)) throw new Error('bridge 없음');
+      const res = await AL.mbRequery(targets);
+      if (res && res.ok && res.board) {
+        MB.setData(MB.mode, res.board, res.board.source || 'live');
+        return res;
+      }
+      if (window.AL && AL.toast) AL.toast((res && res.message) || '선택 재조회에 실패했습니다', false, 4200);
+      return res || null;
+    } catch (e) {
+      if (window.AL && AL.toast) AL.toast('선택 재조회는 앱(.exe)에서 동작합니다', false, 4200);
+      return null;
+    } finally {
+      MB.refreshPicks();
+    }
   };
 
   /* ---------- 복사 문구 ---------- */
@@ -5859,7 +5994,29 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
       if (window.AL && AL.toast) AL.toast('샘플 데이터로 채웠습니다 · 확인용입니다', true);
       return;
     }
-    if (e.target.closest('#mb-copy')) { MB.copy(); }
+    if (e.target.closest('#mb-copy')) { MB.copy(); return; }
+    if (e.target.closest('#mb-requery')) { MB.requery(); return; }
+  });
+
+  /* 칸 체크 · 닉네임 고침 */
+  document.addEventListener('change', function (e) {
+    const cb = e.target.closest && e.target.closest('.mb-pick input');
+    if (!cb) return;
+    const team = cb.dataset.team === 'theirs' ? 'theirs' : 'ours';
+    const slot = Number(cb.dataset.slot);
+    const raw = mbRawCard(team, slot);
+    if (raw) raw.pick = !!cb.checked;
+    const card = cb.closest('[data-card]');
+    if (card) card.classList.toggle('picked', !!cb.checked);
+    /* 대기실 카드는 최근 5판 줄과 닉네임 입력이 자리를 바꿉니다 */
+    if (MB.mode === 'lobby') MB.render();
+    MB.refreshPicks();
+  });
+  document.addEventListener('input', function (e) {
+    const inp = e.target.closest && e.target.closest('.mb-fix-inp');
+    if (!inp) return;
+    const raw = mbRawCard(inp.dataset.team === 'theirs' ? 'theirs' : 'ours', Number(inp.dataset.slot));
+    if (raw) raw.pickName = String(inp.value || '').trim();
   });
 
   MB.setMode('lobby', true);

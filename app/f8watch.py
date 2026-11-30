@@ -74,6 +74,22 @@ NOISE_WORDS = ("초대", "일반초대", "용병초대", "초대하기", "파티
                "승", "패", "킬", "팀",
                "redteam", "blueteam", "team", "rank", "match", "무기밴", "스나")
 
+# 화면 배치(지오메트리) 만으로 대기실/10인을 가르는 폴백 (v2.2.1)
+#   Windows OCR 이 `Red Team`/`Blue Team` 을 못 읽어 classify() 가 None 이 되는 일이
+#   있다(제보 — 2026-11-30 23:13 스크린샷).  그때는 **카드 줄이 몇 줄, 어느 높이에
+#   있는지**로 가른다.  사용자 아이디어("바 색상말고, 위아래 높이차이로 하면되지
+#   않을까?")를 그대로 구현한 것 — 글자를 하나도 읽지 않는다.
+#     · 10인 = 카드 줄이 두 줄 (위 ≈ 20~32% / 아래 ≈ 74~86%) — 팝업 폭만큼만 차지
+#     · 대기실 = 카드 줄이 한 줄 (≈ 15~38%) — 화면 가로를 거의 다 채운다
+LAYOUT_WIDTH = 320         # 분석용 축소 폭 (px)
+LAYOUT_VALUE = 90          # 밝기 하한(0~255) — 카드 아트·팀 색 띠는 밝다
+LAYOUT_SAT = 120           # 채도 하한 — 회색 배경·모래 바닥을 걸러 낸다
+LAYOUT_COVER = 0.15        # 한 줄 폭의 15% 이상이 카드여야 '카드 줄'
+LAYOUT_MIN_BAND = 0.030    # 카드 줄 최소 높이(화면 높이의 3%)
+LAYOUT_MAX_GAP = 0.020     # 이보다 가까운 띠는 한 줄로 합친다(카드 중간의 어두운 틈)
+LAYOUT_CELL_COVER = 0.25   # 칸(카드) 판정 세로 평균
+LAYOUT_CELL_MIN = 0.020    # 칸 최소 폭(화면 폭의 2%)
+
 SCREEN_LABEL = {
     "lobby_party": "파티랭크 대기실",
     "lobby_tournament": "토너먼트 대기실",
@@ -187,6 +203,102 @@ def team_label(text: Any) -> str:
     if letters[:1] in ("r", "n"):
         return "red"
     return ""
+
+
+# ---------------------------------------------------------------- 배치 폴백 (v2.2.1)
+def _runs(values: Sequence[float], threshold: float) -> list[list[int]]:
+    """값이 기준 이상인 구간 목록 — ``[[시작, 끝], ...]``."""
+    runs: list[list[int]] = []
+    start: int | None = None
+    for index, value in enumerate(values):
+        if value >= threshold and start is None:
+            start = index
+        elif value < threshold and start is not None:
+            runs.append([start, index])
+            start = None
+    if start is not None:
+        runs.append([start, len(values)])
+    return runs
+
+
+def _card_mask(picture: Any) -> Any:
+    """밝고 색이 진 픽셀만 남긴다 — 카드 아트·팀 색 띠가 남고 배경은 빠진다."""
+    from PIL import ImageChops
+
+    _hue, sat, val = picture.convert("HSV").split()
+    bright = val.point(lambda p: 255 if p >= LAYOUT_VALUE else 0)
+    vivid = sat.point(lambda p: 255 if p >= LAYOUT_SAT else 0)
+    return ImageChops.multiply(bright, vivid)
+
+
+def card_bands(path: str | os.PathLike[str], size: tuple[int, int] | None = None
+               ) -> list[dict[str, Any]]:
+    """화면의 '카드 줄' 목록 — 높이(비율)·칸 수·가로 폭.  글자는 읽지 않는다.
+
+    10인 화면은 카드 줄이 **두 줄**(위 ≈20~32%, 아래 ≈74~86%)이고 팝업 폭만큼만
+    차지한다(가로 ≈0.5~0.7).  대기실은 카드 줄이 **한 줄**(≈15~38%)이며 화면
+    가로를 거의 다 채운다(≈0.9).  해상도·창 크기가 달라도 비율은 같다.
+    ``size`` 는 호출부 호환용 — 실제 크기는 파일에서 읽는다.
+    """
+    from PIL import Image
+
+    picture = Image.open(path).convert("RGB")
+    width, height = picture.size
+    if width <= 0 or height <= 0:
+        return []
+    small_height = max(2, int(round(LAYOUT_WIDTH * height / width)))
+    small = picture.resize((LAYOUT_WIDTH, small_height), Image.BOX)
+    band_width, rows_px = small.size
+    mask = _card_mask(small)
+    cover = [value / 255.0 for value in mask.resize((1, rows_px), Image.BOX).tobytes()]
+    merged: list[list[int]] = []
+    for run in _runs(cover, LAYOUT_COVER):
+        if merged and run[0] - merged[-1][1] <= LAYOUT_MAX_GAP * rows_px:
+            merged[-1][1] = run[1]
+        else:
+            merged.append([run[0], run[1]])
+    bands: list[dict[str, Any]] = []
+    for top, bottom in merged:
+        if bottom - top < LAYOUT_MIN_BAND * rows_px:
+            continue
+        strip = mask.crop((0, top, band_width, bottom))
+        columns = [value / 255.0 for value in strip.resize((band_width, 1), Image.BOX).tobytes()]
+        cells = [run for run in _runs(columns, LAYOUT_CELL_COVER)
+                 if run[1] - run[0] >= LAYOUT_CELL_MIN * band_width]
+        left = min((run[0] for run in cells), default=band_width)
+        right = max((run[1] for run in cells), default=0)
+        bands.append({
+            "top": round(top / rows_px, 4), "bottom": round(bottom / rows_px, 4),
+            "center": round((top + bottom) / 2.0 / rows_px, 4),
+            "height": round((bottom - top) / rows_px, 4),
+            "cells": len(cells),
+            "span": round(max(0.0, right - left) / band_width, 4),
+        })
+    return bands
+
+
+def layout_screen(path: str | os.PathLike[str], size: tuple[int, int] | None = None) -> str | None:
+    """카드 줄 배치만으로 화면 종류 추정 — ``match10`` / ``lobby_party`` / ``None``.
+
+    Windows OCR 이 `Red Team`/`Blue Team` 을 못 읽었을 때의 **결정적 폴백**이다.
+    근거가 약하면(카드 줄이 하나도 없거나 애매하면) ``None`` — 지어내지 않는다.
+    """
+    try:
+        bands = card_bands(path, size)
+    except Exception:  # noqa: BLE001 - 파일·PIL 문제로 판별을 막지 않는다
+        log.debug("f8 layout read failed · %s", path, exc_info=True)
+        return None
+    lower = [band for band in bands
+             if 0.62 <= band["center"] <= 0.95 and band["cells"] >= 3
+             and band["span"] >= 0.40 and band["height"] <= 0.24]
+    if lower:
+        return "match10"
+    wide = [band for band in bands
+            if band["cells"] >= 4 and band["span"] >= 0.75
+            and 0.15 <= band["center"] <= 0.58 and band["height"] <= 0.35]
+    if len(wide) == 1:
+        return "lobby_party"
+    return None
 
 
 def lobby_slot_rects(size: tuple[int, int] | None) -> list[tuple[int, int, int, int]]:
@@ -841,15 +953,22 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
                     "reason": str(head.get("message") or "")[:200],
                     "elapsed": round(time.monotonic() - started, 2)}
     screen = classify(lines)
+    by = "ocr" if screen else ""
     if screen is None:
         # 전체 읽기에서 확신이 없으면 상단·중앙 띠를 2배 다중 전처리로 다시 읽는다
         screen, wide = _classify_wide(target, size)
         lines = list(wide) + lines
+        by = "ocr-wide" if screen else ""
+    if screen is None:
+        # v2.2.1 — 글자를 못 읽어도 **카드 줄의 높이(한 줄/두 줄)** 만으로 가른다.
+        # 사용자 제보: 대기실 10인 화면을 '알아보지 못했습니다'로 놓쳤다.
+        screen = layout_screen(target, size)
+        by = "layout" if screen else ""
     out: dict[str, Any] = {
         "ok": False, "screen": screen, "label": SCREEN_LABEL.get(screen or "", ""),
         "path": target, "size": list(size) if size else None,
         "ocr_lines": len(lines), "names": [], "rows": [], "engine": "",
-        "message": "", "elapsed": 0.0,
+        "classify_by": by, "message": "", "elapsed": 0.0,
     }
     if screen is None:
         out["message"] = "대기실·10인 화면을 알아보지 못했습니다"
@@ -890,6 +1009,9 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
                                + (f" · {note}" if note and not names else "")})
     out["label"] = SCREEN_LABEL.get(out["screen"] or "", "")
     out["elapsed"] = round(time.monotonic() - started, 2)
+    if by == "layout":
+        # 화면 종류를 글자가 아니라 카드 줄 배치로 정했다는 것을 화면·로그에 남긴다.
+        out["message"] = (out.get("message") or "") + " · 배치로 판별"
     if logged:
         log.info("f8 analyze · %s · %s", out.get("screen"), out.get("message"))
     return out

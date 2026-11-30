@@ -3900,6 +3900,21 @@
       return null;
     };
 
+    /* v2.2.1 — 매치 보드 '선택 재조회': 체크한 칸만 NEXON 에서 다시 조회한다.
+       백엔드(app/api.py mb_requery)가 그 칸만 갈아끼우고 상단/하단 배치는 유지한다. */
+    AL.mbRequery = async function (targets) {
+      if (!AL.real) return null;
+      try {
+        const res = await call('mb_requery', targets || []);
+        if (res && res.ok && res.board) return res;
+        if (res && res.message) toast(res.message, false, 4600);
+        return res || null;
+      } catch (err) {
+        toast('선택 재조회에 실패했습니다 · 잠시 후 다시 시도해 주세요', false, 4200);
+        return null;
+      }
+    };
+
     /* ==================================================================
        v2.1.0 — F8 스크린샷 분석 (오버레이 대체)
        ================================================================== */
