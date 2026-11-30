@@ -1,5 +1,11 @@
 pywebview>=5.0
 requests>=2.31
 # v2.2.0 C-1 — PaddleOCR 한국어 인식(rec) 엔진 · ONNX Runtime CPU
-onnxruntime>=1.17
+# 1.19.2 로 고정한 이유: 1.18 부터 onnxruntime.dll 과 pybind 모듈이 따로 빌드되어
+# onefile 실행 파일이 약 5.4MB 커진다(1.19.2 압축 9.8MiB vs 1.31 15.7MiB).
+# 추론 결과는 1.31 과 같다(실기 스크린샷 3장 30칸 예측 동일 — README 참고).
+onnxruntime==1.19.2
 pillow>=10.0
+# PyInstaller 훅 (실행 파일 크기 줄이기). build-windows.yml 은 workflows 권한이 없어
+# 고칠 수 없으므로, pyinstaller40 진입점으로 훅 디렉터리를 등록해 끼워 넣는다.
+./tools/pyi_hooks
