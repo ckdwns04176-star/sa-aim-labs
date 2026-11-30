@@ -703,8 +703,8 @@ def paddle_match10_rows(path: str | os.PathLike[str], size: tuple[int, int] | No
 def engine_of(setting: Any) -> str:
     """설정값 → 이번에 쓸 엔진.  ``None`` 은 옛 경로(Windows OCR) — 기존 호출부·테스트 호환.
 
-    앱은 항상 설정값(기본 ``auto``)을 넘긴다.  ``auto`` 는 PaddleOCR 이 준비됐을 때만
-    새 엔진을 고르고, 준비가 안 됐으면 Windows OCR 을 쓴다.
+    앱은 항상 설정값(기본 ``windows``)을 넘긴다.  ``windows`` 는 Windows OCR 만 쓰고,
+    ``auto`` 는 PaddleOCR 이 준비됐을 때만 새 엔진을 골라 실패하면 Windows OCR 로 넘긴다.
     """
     if setting is None:
         return paddle_ocr.ENGINE_WINDOWS
@@ -813,7 +813,7 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
     (앱은 NEXON API, 테스트는 가짜 함수).  없으면 투표 결과만 쓴다.
     ``known`` = 저장된 닉네임(순위표 · 최근 파티원 · 프리셋 · 내 닉네임).  투표
     동률 처리에 쓰고, 투표 1위와 한 글자 차이인 이름은 NEXON 확인 후보에 더한다.
-    ``engine`` = ``auto``(기본 설정) / ``windows``.  생략(None)하면 옛 Windows 경로를
+    ``engine`` = ``windows``(기본 설정) / ``auto``.  생략(None)하면 옛 Windows 경로를
     쓴다 — 앱은 항상 설정값을 넘긴다.  ``auto`` 는 PaddleOCR 우선, 실패하면 Windows.
     """
     started = time.monotonic()

@@ -1251,7 +1251,7 @@
     const presets = (st && st.party_presets) || [];
     /* v2.2.0 — 글자 인식 엔진(PaddleOCR / Windows OCR) */
     const ocr = (st && st.ocr) || {};
-    const ocrEngine = ocr.engine || 'auto';
+    const ocrEngine = ocr.engine || 'windows';
     const ocrChoices = ocr.choices || [{ value: 'auto', label: '자동(PaddleOCR 우선)' },
                                        { value: 'windows', label: 'Windows OCR' }];
 
@@ -1310,6 +1310,7 @@
               ${ocrChoices.map((c) => `<option value="${escAttr(c.value)}" ${c.value === ocrEngine ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
             </select>
             <div class="set-note">
+              기본은 <b>Windows OCR</b> 입니다(가장 안전한 경로).
               <b>자동</b>은 PaddleOCR(한국어 인식 모델 내장)로 먼저 읽고, 오류가 나면 Windows OCR 로 넘어갑니다.
               · PaddleOCR: ${ocr.paddle_available ? `<b>사용 가능</b> (모델 ${ocr.model_mb || 0}MB)` : '모델 없음'}
               · Windows OCR: ${ocr.windows_available ? '사용 가능' : '미지원 환경'}
@@ -3667,7 +3668,7 @@
           if (key === 'ocr-engine-save') {
             if (!AL.real) return toast('앱(.exe)에서 저장할 수 있습니다', false);
             const el = $('#set-ocr-engine');
-            const value = el ? el.value : 'auto';
+            const value = el ? el.value : 'windows';
             const saved = await call('save_settings', { ocr_engine: value });
             if (!saved || !saved.ok) return fail(saved, '엔진 설정을 저장하지 못했습니다');
             if (saved.state) applyState(saved.state);

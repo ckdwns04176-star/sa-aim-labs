@@ -13,8 +13,10 @@ NEXON Open API 병영수첩(솔로/파티 RP · 랭크 컨디션 · 플레이 �
 **v2.2.0 C-1 — PaddleOCR 한국어 인식 엔진 도입 + 학습 도구 (로컬 작업, 릴리스 전).**
 ① **새 엔진** — `korean_PP-OCRv5_mobile_rec`(ONNX 12.8MB)를 앱에 넣어 **칸 글자만** 인식합니다
 (검출 없이 화면 배치로 칸을 자르므로 빠르고 작은 한글에 강함 · 칸당 약 17~20ms).
-② **엔진 선택** — 설정 → F8 스크린샷 → **글자 인식 엔진**: `자동(PaddleOCR 우선)`(기본) / `Windows OCR`.
+② **엔진 선택** — 설정 → F8 스크린샷 → **글자 인식 엔진**: `Windows OCR`(기본) / `자동(PaddleOCR 우선)`.
 새 엔진이 오류·빈 결과면 **자동으로 Windows OCR 로 넘어가고** 그 사유를 분석 결과에 남깁니다.
+실기 스크린샷 3장(25칸) 평가에서 칸 좌표가 실제 닉네임 위치와 어긋나 새 엔진 성능을 확인하지 못했으므로,
+**기본값은 Windows OCR** 로 두고 새 엔진은 `자동` 선택지로만 남겼습니다(좌표·모델 보정은 C-2/C-3).
 ③ **후처리 그대로** — 잡음 필터 · 투표 · 저장 이름 보정 · NEXON 확인은 기존 `party_lobby` 를 재사용합니다.
 ④ **학습 도구** — 합성 데이터 생성(`synth.py`) · 라벨링 HTML(`label.py`) · fine-tune(`train.py`,
 `finetune_cpu.py`) · ONNX 변환(`export_onnx.py`) · 평가(`eval_onnx.py`) → `tools/ocr_train/train.md`.

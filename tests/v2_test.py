@@ -3063,8 +3063,8 @@ def test_v220_paddle_ocr() -> None:
     from app import paddle_ocr as P
 
     check("v220 엔진: 모델 내장", P.available(), str(P.model_path()))
-    check("v220 엔진: 기본 설정 auto", P.normalize_engine(None) == "auto"
-          and P.normalize_engine("AUTO") == "auto" and P.normalize_engine("이상한값") == "auto")
+    check("v220 엔진: 기본 설정 windows", P.normalize_engine(None) == "windows"
+          and P.normalize_engine("WINDOWS") == "windows" and P.normalize_engine("이상한값") == "windows")
     check("v220 엔진: 설정 선택지 2개", [c["value"] for c in P.engine_labels()] == ["auto", "windows"],
           str(P.engine_labels()))
     check("v220 엔진: 자동 = PaddleOCR 우선", P.resolve_engine("auto") == "paddle")
@@ -3073,6 +3073,9 @@ def test_v220_paddle_ocr() -> None:
     check("v220 엔진: 상태 — 모델 크기·가용성",
           status["paddle_available"] and status["model_mb"] > 5 and status["resolved"] == "paddle",
           str(status)[:120])
+    check("v220 엔진: 생략 시 상태도 windows",
+          P.status(None)["engine"] == "windows" and P.status(None)["resolved"] == "windows",
+          str(P.status(None))[:120])
 
     chars = P.load_dict()
     check("v220 엔진: 사전 11,947 클래스 (blank + 글자 + 공백)", len(chars) == 11947, str(len(chars)))
@@ -3139,7 +3142,7 @@ def test_v220_engine_wiring() -> None:
     from app import store as store_mod
     from app.store import Store
 
-    check("v220 연결: 설정 기본값 auto", store_mod.DEFAULTS["settings"]["ocr_engine"] == "auto",
+    check("v220 연결: 설정 기본값 windows", store_mod.DEFAULTS["settings"]["ocr_engine"] == "windows",
           str(store_mod.DEFAULTS["settings"].get("ocr_engine")))
     check("v220 연결: 인자 생략은 옛 Windows 경로", f8watch.engine_of(None) == "windows")
     check("v220 연결: auto → paddle", f8watch.engine_of("auto") == "paddle")
@@ -3215,13 +3218,13 @@ def test_v220_engine_wiring() -> None:
     check("v220 앱: 상태에 ocr 블록", isinstance(state.get("state", state).get("ocr"), dict),
           str(list(state))[:120])
     saved_state = state.get("state", state)
-    check("v220 앱: 상태 엔진 = auto", saved_state["ocr"]["engine"] == "auto",
+    check("v220 앱: 상태 엔진 = windows", saved_state["ocr"]["engine"] == "windows",
           str(saved_state["ocr"].get("engine")))
     result = app.save_settings({"ocr_engine": "windows"})
     check("v220 앱: 엔진 설정 저장", store.settings.get("ocr_engine") == "windows",
           str(store.settings.get("ocr_engine")))
     app.save_settings({"ocr_engine": "해킹"})
-    check("v220 앱: 이상한 값은 auto 로", store.settings.get("ocr_engine") == "auto",
+    check("v220 앱: 이상한 값은 windows 로", store.settings.get("ocr_engine") == "windows",
           str(store.settings.get("ocr_engine")))
 
 
