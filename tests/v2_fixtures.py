@@ -262,6 +262,38 @@ def mock_js(state: dict) -> str:
       async f8_set_dir(dir) { window.__CALLS.push(['f8_set_dir', dir]); return {ok:true, state:S(), message:'감시 폴더'}; },
       async f8_open_dir() { window.__CALLS.push(['f8_open_dir']); return {ok:true, folder:'C:/Users/x/Documents/SuddenAttack/ScreenShot'}; },
       async f8_scan(path) { window.__CALLS.push(['f8_scan', path]); return {ok:true, analysis:{ok:true, screen:'lobby_party', label:'파티랭크 대기실', names:['스나이퍼01']}, board:null, message:'1/5명 인식'}; },
+      async match_board(mode, names, live) { window.__CALLS.push(['match_board', mode]);
+        const m = mode === 'match10' ? 'match10' : 'lobby';
+        const one = (name, i, team) => ({name:name, clan:'리드', weapon:'sniper', team:team || 'ours', slot:i,
+          solo:{tier:'마스터 I', rp:3000 + i, win:50.0, kd:52.0, games:12},
+          party:{tier:'언랭크', rp:0, win:null, kd:null, games:0}, recent:['W','L','W','W','L'], games:12});
+        const ours = [0,1,2,3,4].map(i => one('캐시' + (i + 1), i, 'ours'));
+        const theirs = [0,1,2,3,4].map(i => one('상대' + (i + 1), i, 'theirs'));
+        return {ok:true, mode:m, players: m === 'match10' ? ours.concat(theirs) : ours,
+          teams:{ours:{label:'상단 5명', players:ours},
+                 theirs:{label:'하단 5명', players: m === 'match10' ? theirs : []}},
+          maps:{picks:[{map:'제3보급창고', win:63.6, games:11, kd:58.2},
+                       {map:'지하철', win:55.6, games:9, kd:55.2},
+                       {map:'드래곤로드', win:54.5, games:11, kd:51.3}],
+                bans:[{map:'프로방스', win:25.0, games:12, kd:51.0},
+                      {map:'이탈리아-폭파', win:33.3, games:6, kd:43.5},
+                      {map:'올드타운', win:37.5, games:8, kd:56.1}], sample:57},
+          source:'scan', at:'2026-11-30T20:10:00',
+          message:'매치 보드 · ' + (m === 'match10' ? '10인 매치' : '대기실 5인')}; },
+      async mb_requery(targets) { window.__CALLS.push(['mb_requery', targets]);
+        const board = JSON.parse(JSON.stringify(window.__MB_BOARD || {mode:'match10',
+          teams:{ours:{players:[]}, theirs:{players:[]}}}));
+        const teams = board.teams || (board.teams = {ours:{players:[]}, theirs:{players:[]}});
+        (Array.isArray(targets) ? targets : []).forEach(function (t) {
+          const team = t.team === 'theirs' ? 'theirs' : 'ours';
+          const bucket = teams[team] = teams[team] || {players:[]};
+          bucket.players = bucket.players || [];
+          bucket.players[t.slot] = {name:String(t.name || ''), clan:'리드', weapon:'sniper', team:team, slot:t.slot,
+            solo:{tier:'마스터 I', rp:2500, win:52.0, kd:50.0, games:12},
+            party:{tier:'언랭크', rp:0, win:null, kd:null, games:0}, recent:['W','L','W','W','L'], games:12};
+        });
+        return {ok:true, board:board, requeried:(targets || []).map(function (t) { return t.name; }),
+          message:'선택 ' + ((targets || []).length) + '칸 재조회 · 완료'}; },
       async save_party_preset() { return {ok:true, state:S(), message:'프리셋'}; },
       async delete_party_preset() { return {ok:true, state:S()}; },
       async load_party_preset() { return {ok:true, members:['0.1초의각'], message:'불러옴'}; },

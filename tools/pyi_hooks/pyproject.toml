@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sa-labs-pyi-hooks"
+version = "1.0.0"
+description = "SA Labs — PyInstaller 훅 (실행 파일 크기 줄이기)"
+requires-python = ">=3.11"
+
+# PyInstaller 4.0+ 는 pyinstaller40 진입점에서 훅 디렉터리를 찾는다.
+# .github/workflows/build-windows.yml 을 고칠 수 없어(workflows 권한 없음) 이 방식으로
+# --exclude-module 없이도 훅을 갈아끼운다. 우선순위는 훅 파일 첫 줄
+# `# $PyInstaller-Hook-Priority: 10` 으로 올린다(내장 -2000 · contrib -1000 · 패키지 0 보다 높다).
+[project.entry-points."pyinstaller40"]
+hook-dirs = "pyi_salabs_hooks:get_hook_dirs"
+
+[tool.setuptools]
+packages = ["pyi_salabs_hooks"]
+
+[tool.setuptools.package-data]
+pyi_salabs_hooks = ["hooks/*.py"]

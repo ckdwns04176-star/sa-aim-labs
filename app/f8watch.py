@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from . import capture, party_lobby, paths
+from . import capture, ocr_rects, paddle_ocr, party_lobby, paths
 
 log = logging.getLogger("f8watch")
 
@@ -73,6 +73,22 @@ NOISE_WORDS = ("초대", "일반초대", "용병초대", "초대하기", "파티
                "파티이탈", "게임시작", "준비", "준비하기", "준비취소",
                "승", "패", "킬", "팀",
                "redteam", "blueteam", "team", "rank", "match", "무기밴", "스나")
+
+# 화면 배치(지오메트리) 만으로 대기실/10인을 가르는 폴백 (v2.2.1)
+#   Windows OCR 이 `Red Team`/`Blue Team` 을 못 읽어 classify() 가 None 이 되는 일이
+#   있다(제보 — 2026-11-30 23:13 스크린샷).  그때는 **카드 줄이 몇 줄, 어느 높이에
+#   있는지**로 가른다.  사용자 아이디어("바 색상말고, 위아래 높이차이로 하면되지
+#   않을까?")를 그대로 구현한 것 — 글자를 하나도 읽지 않는다.
+#     · 10인 = 카드 줄이 두 줄 (위 ≈ 20~32% / 아래 ≈ 74~86%) — 팝업 폭만큼만 차지
+#     · 대기실 = 카드 줄이 한 줄 (≈ 15~38%) — 화면 가로를 거의 다 채운다
+LAYOUT_WIDTH = 320         # 분석용 축소 폭 (px)
+LAYOUT_VALUE = 90          # 밝기 하한(0~255) — 카드 아트·팀 색 띠는 밝다
+LAYOUT_SAT = 120           # 채도 하한 — 회색 배경·모래 바닥을 걸러 낸다
+LAYOUT_COVER = 0.15        # 한 줄 폭의 15% 이상이 카드여야 '카드 줄'
+LAYOUT_MIN_BAND = 0.030    # 카드 줄 최소 높이(화면 높이의 3%)
+LAYOUT_MAX_GAP = 0.020     # 이보다 가까운 띠는 한 줄로 합친다(카드 중간의 어두운 틈)
+LAYOUT_CELL_COVER = 0.25   # 칸(카드) 판정 세로 평균
+LAYOUT_CELL_MIN = 0.020    # 칸 최소 폭(화면 폭의 2%)
 
 SCREEN_LABEL = {
     "lobby_party": "파티랭크 대기실",
@@ -187,6 +203,102 @@ def team_label(text: Any) -> str:
     if letters[:1] in ("r", "n"):
         return "red"
     return ""
+
+
+# ---------------------------------------------------------------- 배치 폴백 (v2.2.1)
+def _runs(values: Sequence[float], threshold: float) -> list[list[int]]:
+    """값이 기준 이상인 구간 목록 — ``[[시작, 끝], ...]``."""
+    runs: list[list[int]] = []
+    start: int | None = None
+    for index, value in enumerate(values):
+        if value >= threshold and start is None:
+            start = index
+        elif value < threshold and start is not None:
+            runs.append([start, index])
+            start = None
+    if start is not None:
+        runs.append([start, len(values)])
+    return runs
+
+
+def _card_mask(picture: Any) -> Any:
+    """밝고 색이 진 픽셀만 남긴다 — 카드 아트·팀 색 띠가 남고 배경은 빠진다."""
+    from PIL import ImageChops
+
+    _hue, sat, val = picture.convert("HSV").split()
+    bright = val.point(lambda p: 255 if p >= LAYOUT_VALUE else 0)
+    vivid = sat.point(lambda p: 255 if p >= LAYOUT_SAT else 0)
+    return ImageChops.multiply(bright, vivid)
+
+
+def card_bands(path: str | os.PathLike[str], size: tuple[int, int] | None = None
+               ) -> list[dict[str, Any]]:
+    """화면의 '카드 줄' 목록 — 높이(비율)·칸 수·가로 폭.  글자는 읽지 않는다.
+
+    10인 화면은 카드 줄이 **두 줄**(위 ≈20~32%, 아래 ≈74~86%)이고 팝업 폭만큼만
+    차지한다(가로 ≈0.5~0.7).  대기실은 카드 줄이 **한 줄**(≈15~38%)이며 화면
+    가로를 거의 다 채운다(≈0.9).  해상도·창 크기가 달라도 비율은 같다.
+    ``size`` 는 호출부 호환용 — 실제 크기는 파일에서 읽는다.
+    """
+    from PIL import Image
+
+    picture = Image.open(path).convert("RGB")
+    width, height = picture.size
+    if width <= 0 or height <= 0:
+        return []
+    small_height = max(2, int(round(LAYOUT_WIDTH * height / width)))
+    small = picture.resize((LAYOUT_WIDTH, small_height), Image.BOX)
+    band_width, rows_px = small.size
+    mask = _card_mask(small)
+    cover = [value / 255.0 for value in mask.resize((1, rows_px), Image.BOX).tobytes()]
+    merged: list[list[int]] = []
+    for run in _runs(cover, LAYOUT_COVER):
+        if merged and run[0] - merged[-1][1] <= LAYOUT_MAX_GAP * rows_px:
+            merged[-1][1] = run[1]
+        else:
+            merged.append([run[0], run[1]])
+    bands: list[dict[str, Any]] = []
+    for top, bottom in merged:
+        if bottom - top < LAYOUT_MIN_BAND * rows_px:
+            continue
+        strip = mask.crop((0, top, band_width, bottom))
+        columns = [value / 255.0 for value in strip.resize((band_width, 1), Image.BOX).tobytes()]
+        cells = [run for run in _runs(columns, LAYOUT_CELL_COVER)
+                 if run[1] - run[0] >= LAYOUT_CELL_MIN * band_width]
+        left = min((run[0] for run in cells), default=band_width)
+        right = max((run[1] for run in cells), default=0)
+        bands.append({
+            "top": round(top / rows_px, 4), "bottom": round(bottom / rows_px, 4),
+            "center": round((top + bottom) / 2.0 / rows_px, 4),
+            "height": round((bottom - top) / rows_px, 4),
+            "cells": len(cells),
+            "span": round(max(0.0, right - left) / band_width, 4),
+        })
+    return bands
+
+
+def layout_screen(path: str | os.PathLike[str], size: tuple[int, int] | None = None) -> str | None:
+    """카드 줄 배치만으로 화면 종류 추정 — ``match10`` / ``lobby_party`` / ``None``.
+
+    Windows OCR 이 `Red Team`/`Blue Team` 을 못 읽었을 때의 **결정적 폴백**이다.
+    근거가 약하면(카드 줄이 하나도 없거나 애매하면) ``None`` — 지어내지 않는다.
+    """
+    try:
+        bands = card_bands(path, size)
+    except Exception:  # noqa: BLE001 - 파일·PIL 문제로 판별을 막지 않는다
+        log.debug("f8 layout read failed · %s", path, exc_info=True)
+        return None
+    lower = [band for band in bands
+             if 0.62 <= band["center"] <= 0.95 and band["cells"] >= 3
+             and band["span"] >= 0.40 and band["height"] <= 0.24]
+    if lower:
+        return "match10"
+    wide = [band for band in bands
+            if band["cells"] >= 4 and band["span"] >= 0.75
+            and 0.15 <= band["center"] <= 0.58 and band["height"] <= 0.35]
+    if len(wide) == 1:
+        return "lobby_party"
+    return None
 
 
 def lobby_slot_rects(size: tuple[int, int] | None) -> list[tuple[int, int, int, int]]:
@@ -638,6 +750,118 @@ def _match10_rows(path: str, size: tuple[int, int] | None,
     return top, bottom, note
 
 
+# ---------------------------------------------------------------- PaddleOCR 경로 (v2.2.0 C-1)
+def paddle_lobby_rows(path: str | os.PathLike[str], size: tuple[int, int] | None,
+                      *, known: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """대기실 5칸을 **고정 좌표(PaddleOCR rec)** 로 읽는다 — 이름 5 + 클랜 5.
+
+    기존 ``_lobby_from_batch`` 와 같은 모양의 행을 돌려준다(투표·보정·NEXON 확인은
+    호출부가 그대로 재사용).  엔진이 실패하면 예외를 올려 Windows OCR 로 넘긴다.
+    """
+    boxes = ocr_rects.slot_boxes(ocr_rects.SCREEN_LOBBY, size)
+    result = paddle_ocr.recognize(path, boxes)
+    if not result.get("ok"):
+        raise RuntimeError(result.get("message") or "PaddleOCR 결과 없음")
+    found = {str(slot.get("id")): slot for slot in (result.get("slots") or [])}
+    rows: list[dict[str, Any]] = []
+    for index in range(LOBBY_SLOTS):
+        name_slot = found.get(f"name{index}") or {}
+        clan_slot = found.get(f"clan{index}") or {}
+        name = party_lobby.clean_ocr_text(str(name_slot.get("text") or ""))
+        clan = party_lobby.clean_ocr_text(str(clan_slot.get("text") or ""))
+        if is_noise(name):
+            name = ""
+        if is_noise(clan):
+            clan = ""
+        variants = {"paddle": [name]} if name else {}
+        ranked, _cleaned = party_lobby.rank_variants(variants, known)
+        rows.append({"slot": index, "name": ranked[0][0] if ranked else "", "clan": clan,
+                     "ocr_raw": name, "raw": name[:40] or clan[:40],
+                     "confidence": float(name_slot.get("confidence") or 0.0),
+                     "candidates": [candidate for candidate, _score in ranked],
+                     "ranked": ranked})
+    return rows
+
+
+def paddle_match10_rows(path: str | os.PathLike[str], size: tuple[int, int] | None,
+                        *, known: Iterable[str] = ()) -> tuple[list[dict[str, Any]],
+                                                                list[dict[str, Any]]]:
+    """10인 화면 10칸을 **고정 좌표**로 읽는다 → (상단=Red, 하단=Blue) 행."""
+    boxes = ocr_rects.slot_boxes(ocr_rects.SCREEN_MATCH10, size)
+    result = paddle_ocr.recognize(path, boxes)
+    if not result.get("ok"):
+        raise RuntimeError(result.get("message") or "PaddleOCR 결과 없음")
+    found = {str(slot.get("id")): slot for slot in (result.get("slots") or [])}
+    top: list[dict[str, Any]] = []
+    bottom: list[dict[str, Any]] = []
+    for box in boxes:
+        slot_id = str(box.get("id"))
+        found_slot = found.get(slot_id) or {}
+        raw = party_lobby.clean_ocr_text(str(found_slot.get("text") or ""))
+        name = "" if is_noise(raw) else raw
+        variants = {"paddle": [name]} if name else {}
+        ranked, _cleaned = party_lobby.rank_variants(variants, known)
+        team = "top" if box.get("team") == "red" else "bottom"
+        row = {"slot": int(box.get("slot") or 0), "team": team,
+               "x": int(box["rect"][0]), "y": int(box["rect"][1]),
+               "w": int(box["rect"][2]), "h": int(box["rect"][3]),
+               "name": ranked[0][0] if ranked else "", "ocr_raw": name,
+               "raw": name[:40], "confidence": float(found_slot.get("confidence") or 0.0),
+               "candidates": [candidate for candidate, _score in ranked], "ranked": ranked}
+        (top if team == "top" else bottom).append(row)
+    return top, bottom
+
+
+def engine_of(setting: Any) -> str:
+    """설정값 → 이번에 쓸 엔진.  ``None`` 은 옛 경로(Windows OCR) — 기존 호출부·테스트 호환.
+
+    앱은 항상 설정값(기본 ``windows``)을 넘긴다.  ``windows`` 는 Windows OCR 만 쓰고,
+    ``auto`` 는 PaddleOCR 이 준비됐을 때만 새 엔진을 골라 실패하면 Windows OCR 로 넘긴다.
+    """
+    if setting is None:
+        return paddle_ocr.ENGINE_WINDOWS
+    return paddle_ocr.resolve_engine(setting)
+
+
+def _read_lobby(path: str, size: tuple[int, int] | None, *, known: Iterable[str] = (),
+                engine: Any = None) -> tuple[list[dict[str, Any]], str, str]:
+    """대기실 행 + 실제로 쓴 엔진 + 비고.  새 엔진 오류·빈 결과면 Windows OCR 로 넘어간다."""
+    rects = [pad_rect(rect, size) for rect in lobby_slot_rects(size)]
+    note = ""
+    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
+        try:
+            rows = paddle_lobby_rows(path, size, known=known)
+            if any(row.get("name") or row.get("clan") for row in rows):
+                return rows, paddle_ocr.ENGINE_PADDLE, ""
+            note = "PaddleOCR 결과 없음"
+        except Exception as exc:  # noqa: BLE001 - 새 엔진 오류는 폴백 신호다
+            log.debug("paddle lobby failed · %s", exc)
+            note = f"PaddleOCR 실패 · {exc}"
+    entries = _lobby_from_batch(path, size, rects, known=known)
+    if not any(row.get("name") or row.get("clan") for row in entries):
+        fallback = _lobby_one_by_one(path, size, rects, known=known)
+        if any(row.get("name") for row in fallback):
+            entries = fallback
+    return entries, paddle_ocr.ENGINE_WINDOWS, note
+
+
+def _read_match10(path: str, size: tuple[int, int] | None, *, known: Iterable[str] = (),
+                  engine: Any = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, str]:
+    """10인 (상단, 하단) 행 + 엔진 + 비고 — 새 엔진이 비면 Windows OCR 로 되돌린다."""
+    note = ""
+    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
+        try:
+            top, bottom = paddle_match10_rows(path, size, known=known)
+            if any(row.get("name") for row in top + bottom):
+                return top, bottom, paddle_ocr.ENGINE_PADDLE, ""
+            note = "PaddleOCR 결과 없음"
+        except Exception as exc:  # noqa: BLE001 - 새 엔진 오류는 폴백 신호다
+            log.debug("paddle match10 failed · %s", exc)
+            note = f"PaddleOCR 실패 · {exc}"
+    top, bottom, windows_note = _match10_rows(path, size, known=known)
+    return top, bottom, paddle_ocr.ENGINE_WINDOWS, note or windows_note
+
+
 def _ask_confirm(verify: Callable[[Sequence[str]], Iterable[str]] | None,
                  ranked_by_key: dict[Any, Sequence[tuple[str, float]]],
                  *, top_n: int = 3) -> set[str]:
@@ -694,19 +918,26 @@ def _confirm_targets(rows: Sequence[dict[str, Any]], known: Iterable[str]) \
 
 def analyze(path: str | os.PathLike[str], *, logged: bool = False,
             verify: Callable[[Sequence[str]], Iterable[str]] | None = None,
-            known: Iterable[str] = ()) -> dict[str, Any]:
+            known: Iterable[str] = (), engine: Any = None) -> dict[str, Any]:
     """스크린샷 한 장 → 화면 종류 + 닉네임.  OCR 실패는 실패로 돌려준다.
 
     ``verify`` = 닉네임 후보 목록을 받아 **실제 존재하는 것만** 돌려주는 함수
     (앱은 NEXON API, 테스트는 가짜 함수).  없으면 투표 결과만 쓴다.
     ``known`` = 저장된 닉네임(순위표 · 최근 파티원 · 프리셋 · 내 닉네임).  투표
     동률 처리에 쓰고, 투표 1위와 한 글자 차이인 이름은 NEXON 확인 후보에 더한다.
+    ``engine`` = ``windows``(기본 설정) / ``auto``.  생략(None)하면 옛 Windows 경로를
+    쓴다 — 앱은 항상 설정값을 넘긴다.  ``auto`` 는 PaddleOCR 우선, 실패하면 Windows.
     """
     started = time.monotonic()
     target = os.fspath(path)
-    if not capture.available():
+    use_engine = engine_of(engine)
+    if not capture.available() and use_engine != paddle_ocr.ENGINE_PADDLE:
         return {"ok": False, "screen": None, "names": [], "path": target,
                 "message": "스크린샷 분석은 Windows 에서만 동작합니다"}
+    if not capture.available() and not paddle_ocr.available():
+        return {"ok": False, "screen": None, "names": [], "path": target,
+                "engine": use_engine,
+                "message": "글자 인식 엔진을 쓸 수 없습니다 · Windows OCR 없음 · PaddleOCR 모델 없음"}
     size = capture.image_size(target)
     head = capture.ocr_image(target, scale=1, min_lines=0, timeout=capture.PS_TIMEOUT)
     lines = list(head.get("lines") or [])
@@ -718,19 +949,26 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
             log.warning("f8 analyze 환경 문제 · %s", head.get("message"))
             return {"ok": False, "screen": None, "label": "", "path": target,
                     "size": list(size) if size else None, "ocr_lines": 0,
-                    "names": [], "rows": [], "message": hint,
+                    "names": [], "rows": [], "message": hint, "engine": use_engine,
                     "reason": str(head.get("message") or "")[:200],
                     "elapsed": round(time.monotonic() - started, 2)}
     screen = classify(lines)
+    by = "ocr" if screen else ""
     if screen is None:
         # 전체 읽기에서 확신이 없으면 상단·중앙 띠를 2배 다중 전처리로 다시 읽는다
         screen, wide = _classify_wide(target, size)
         lines = list(wide) + lines
+        by = "ocr-wide" if screen else ""
+    if screen is None:
+        # v2.2.1 — 글자를 못 읽어도 **카드 줄의 높이(한 줄/두 줄)** 만으로 가른다.
+        # 사용자 제보: 대기실 10인 화면을 '알아보지 못했습니다'로 놓쳤다.
+        screen = layout_screen(target, size)
+        by = "layout" if screen else ""
     out: dict[str, Any] = {
         "ok": False, "screen": screen, "label": SCREEN_LABEL.get(screen or "", ""),
         "path": target, "size": list(size) if size else None,
-        "ocr_lines": len(lines), "names": [], "rows": [],
-        "message": "", "elapsed": 0.0,
+        "ocr_lines": len(lines), "names": [], "rows": [], "engine": "",
+        "classify_by": by, "message": "", "elapsed": 0.0,
     }
     if screen is None:
         out["message"] = "대기실·10인 화면을 알아보지 못했습니다"
@@ -738,7 +976,8 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
         return out
 
     if screen == "match10":
-        top_rows, bottom_rows, note = _match10_rows(target, size, known=known)
+        top_rows, bottom_rows, used, note = _read_match10(target, size, known=known, engine=engine)
+        out["engine"] = used
         rows = top_rows + bottom_rows
         requested, extras = _confirm_targets(rows, known)
         confirmed = _ask_confirm(verify, requested, top_n=4)
@@ -755,12 +994,8 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
                     "message": f"상단 {len(top)}명 · 하단 {len(bottom)}명 인식"
                                + (f" · {note}" if note and not (top or bottom) else "")})
     else:
-        rects = [pad_rect(rect, size) for rect in lobby_slot_rects(size)]
-        entries = _lobby_from_batch(target, size, rects, known=known)
-        if not any(row.get("name") or row.get("clan") for row in entries):
-            fallback = _lobby_one_by_one(target, size, rects, known=known)
-            if any(row.get("name") for row in fallback):
-                entries = fallback
+        entries, used, note = _read_lobby(target, size, known=known, engine=engine)
+        out["engine"] = used
         requested, extras = _confirm_targets(entries, known)
         confirmed = _ask_confirm(verify, requested, top_n=4)
         for index, row in enumerate(entries):
@@ -770,9 +1005,13 @@ def analyze(path: str | os.PathLike[str], *, logged: bool = False,
             row.pop("ranked", None)
         names = [row["name"] for row in entries if row.get("name")]
         out.update({"names": names, "rows": entries, "ok": bool(names),
-                    "message": f"{len(names)}/{LOBBY_SLOTS}명 인식"})
+                    "message": f"{len(names)}/{LOBBY_SLOTS}명 인식"
+                               + (f" · {note}" if note and not names else "")})
     out["label"] = SCREEN_LABEL.get(out["screen"] or "", "")
     out["elapsed"] = round(time.monotonic() - started, 2)
+    if by == "layout":
+        # 화면 종류를 글자가 아니라 카드 줄 배치로 정했다는 것을 화면·로그에 남긴다.
+        out["message"] = (out.get("message") or "") + " · 배치로 판별"
     if logged:
         log.info("f8 analyze · %s · %s", out.get("screen"), out.get("message"))
     return out
