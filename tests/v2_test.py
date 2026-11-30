@@ -3089,6 +3089,42 @@ def test_v213_restart() -> None:
         paths.data_dir = saved_data_dir
 
 
+def test_v213_analyze_error() -> None:
+    """v2.1.3 2-3 — 분석이 예외를 던지면 같은 파일을 1.2초마다 무한 재시도한다."""
+    from app import f8watch
+
+    root = Path(tempfile.mkdtemp(prefix="sa_v213_error_"))
+    shots = root / "shots"
+    shots.mkdir()
+    calls: list[str] = []
+    results: list[dict] = []
+    saved = (f8watch.POLL_SECONDS, f8watch.SETTLE_SECONDS)
+    f8watch.POLL_SECONDS, f8watch.SETTLE_SECONDS = 0.2, 0.05   # 2초 안에 재시도가 보이게
+    watcher = f8watch.ScreenshotWatcher(
+        analyze=_v213_analyze(calls, fail=True), on_result=results.append,
+        folder_provider=lambda: shots, data_dir=root / "state")
+    try:
+        watcher.start()
+        (shots / "bad.jpg").write_bytes(b"x" * 200)
+        time.sleep(2.0)
+        check("v2.1.3 분석 오류: 실패한 파일을 다시 시도하지 않음(분석 1회)",
+              calls == ["bad.jpg"], str(calls))
+        check("v2.1.3 분석 오류: 실패 결과를 한 번 알린다",
+              len(results) == 1 and results[0].get("ok") is False
+              and results[0].get("message") == "분석 중 오류", str(results)[:160])
+        check("v2.1.3 분석 오류: 실패한 파일도 처리 목록에 남김",
+              watcher.state().get("processed") == 1, str(watcher.state().get("processed")))
+
+        watcher.rescan()          # 사용자가 '지금 확인' 을 누르면 그때는 다시 읽는다
+        check("v2.1.3 분석 오류: 사용자가 다시 확인하면 한 번 재시도",
+              len(calls) == 2, str(calls))
+        watcher.rescan()
+        check("v2.1.3 분석 오류: 재시도도 한 번만", len(calls) == 3, str(calls))
+    finally:
+        watcher.stop()
+        f8watch.POLL_SECONDS, f8watch.SETTLE_SECONDS = saved
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_api,
@@ -3129,7 +3165,7 @@ def main() -> int:
         import traceback
         traceback.print_exc()
         check("test_v208_ui_banners 실행", False, str(exc))
-    for fn in (test_v213_dir_change, test_v213_restart):
+    for fn in (test_v213_dir_change, test_v213_restart, test_v213_analyze_error):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

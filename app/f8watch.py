@@ -784,6 +784,8 @@ class ScreenshotWatcher:
         self._lock = threading.Lock()
         self._pending: dict[str, tuple[int, float]] = {}
         self._processed: dict[str, list[int]] = {}
+        # v2.1.3 2-3 — 마지막 분석이 실패한 파일.  '지금 확인'(rescan) 때만 다시 읽는다.
+        self._failed: set[str] = set()
         self._state: dict[str, Any] = {
             "running": False, "folder": str(folder_provider()), "exists": False,
             "last": None, "busy": False, "analyzed": 0, "error": None,
@@ -936,7 +938,8 @@ class ScreenshotWatcher:
         for path in self._candidates(folder):
             key = self._key(path)
             stamp = self._stamp(path)
-            if self._processed.get(key) == stamp:
+            # force(사용자가 '지금 확인')면 실패한 파일만 한 번 다시 읽는다.
+            if self._processed.get(key) == stamp and not (force and key in self._failed):
                 self._pending.pop(key, None)
                 continue
             pending = self._pending.get(key)
@@ -952,7 +955,16 @@ class ScreenshotWatcher:
         with self._lock:
             self._state["busy"] = True
         try:
-            result = self._analyze(os.fspath(path))
+            try:
+                result = self._analyze(os.fspath(path))
+            except Exception:  # noqa: BLE001 - 분석 실패가 감시를 멈추지 않는다
+                # v2.1.3 2-3 — 실패한 파일을 기록하지 않으면 1.2초마다 같은 파일을
+                # 무한 재시도한다. 처리 목록에 적고 실패를 한 번만 알린다.
+                log.exception("f8 analyze failed · %s", path.name)
+                result = {"ok": False, "message": "분석 중 오류"}
+                self._failed.add(self._key(path))
+            else:
+                self._failed.discard(self._key(path))
             result = {**result, "at": _now(), "file": path.name}
             self._processed[self._key(path)] = stamp
             self._save_seen()
