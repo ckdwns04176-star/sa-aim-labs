@@ -3169,7 +3169,11 @@ def test_v213_concurrent_rescan() -> None:
             thread.start()
         for thread in threads:
             thread.join(30)
-        time.sleep(1.0)                     # 감시 루프가 할 일이 남았으면 마저 처리
+        # 감시 루프 주기(1.2초)보다 1초만 기다리면, 동시 rescan 이 모두 '이미 확인 중'으로
+        # 비켜 갔을 때 처리가 끝나기 전에 검사해 간헐 실패했다 → 처리될 때까지(최대 5초) 기다린다.
+        deadline = time.time() + 5.0
+        while time.time() < deadline and watcher.state().get("processed") != 5:
+            time.sleep(0.05)
 
         check("v2.1.3 동시 접근: rescan 동시 호출에 예외 없음", not errors, str(errors[:3]))
         counts = {name: seen.count(name) for name in set(seen)}
