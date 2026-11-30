@@ -3824,6 +3824,10 @@ class Api:
                     log.debug("nexon force flag restore failed", exc_info=True)
             rows = [row for row in (got.get("raw") or got.get("rows") or [])
                     if isinstance(row, dict)]
+            if got.get("busy") or not rows:
+                # 같은 이름을 감시기가 지금 조회 중이면 결과가 비어 온다 — 그때 카드를
+                # 지우면 잘 보이던 전적이 '정보 없음'으로 바뀌므로 보드를 건드리지 않는다.
+                return self._err(got.get("message") or "지금 조회 중입니다 · 잠시 뒤 다시 시도해 주세요")
             found = {name: row for name, row in self._f8_scout_pairs(names, rows)}
             done = 0
             fixed: list[str] = []

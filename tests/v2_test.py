@@ -3773,6 +3773,20 @@ def test_v221_matchboard_requery() -> None:
           missing.get("ok") is True and card0.get("error") and card0.get("name") == "없는사람",
           str(card0)[:120])
 
+    busy_saved = ((missing.get("board") or {}).get("teams", {}).get("ours", {}).get("players") or [{}] * 2)[1]
+    original_qs = scouting.quick_scout
+    scouting.quick_scout = lambda *a, **k: {"ok": False, "busy": True, "rows": [],
+                                            "message": "같은 상대를 이미 분석 중입니다"}
+    try:
+        busy = api.mb_requery([{"team": "ours", "slot": 1, "name": "레드2"}])
+    finally:
+        scouting.quick_scout = original_qs  # type: ignore[assignment]
+    kept = ((api._f8_board or {}).get("teams", {}).get("ours", {}).get("players") or [{}])[1]
+    check("v2.2.1 재조회: 다른 조회가 도는 중이면 카드를 지우지 않는다",
+          busy.get("ok") is False and kept.get("error") in (None, "")
+          and kept.get("name") == busy_saved.get("name"),
+          f"{busy.get('message')} / {kept.get('name')} {kept.get('error')}")
+
 
 def _v221_cards(path: Path, size: tuple[int, int], rows: list[tuple[float, float]],
                 *, cards: int = 5, x0: float = 0.13, x1: float = 0.87,
