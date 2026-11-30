@@ -54,3 +54,13 @@ desktop.ini
 
 # --- 테스트 스크린샷(용량) -------------------------------------------
 tests/shots/
+
+# --- OCR 학습 데이터 (실제 플레이어 닉네임 · 스크린샷) -------------------
+# 공개 저장소이므로 학습 폴더는 절대 커밋하지 않습니다.
+tools/ocr_train/data/
+tools/ocr_train/out/
+tools/ocr_train/*.labels.json
+tools/ocr_train/**/labels*.json
+tools/ocr_train/shots/
+*.pdparams
+*.pdopt
