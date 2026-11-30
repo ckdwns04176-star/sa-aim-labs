@@ -1,4 +1,4 @@
-"""`F8` 스크린샷 폴더 감시 · 대기실/10인 자동 판별 (v2.1.2).
+"""`F8` 스크린샷 폴더 감시 · 대기실/10인 자동 판별 (v2.1.3).
 
 서든어택은 `F8` 을 누르면 스크린샷을 `내 문서\\SuddenAttack\\ScreenShot` 에 남긴다.
 이 모듈은 그 폴더를 조용히 지켜보다가 **새 파일이 완성되면 한 번만** 읽어서
@@ -782,6 +782,10 @@ class ScreenshotWatcher:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        # v2.1.3 2-4 — _processed·_pending·_failed 는 여러 스레드가 같이 만진다.
+        # 기록용 락과 '지금 한 번 훑는 중' 락을 _state 락과 따로 둔다.
+        self._data_lock = threading.RLock()
+        self._scan_lock = threading.Lock()
         self._pending: dict[str, tuple[int, float]] = {}
         self._processed: dict[str, list[int]] = {}
         # v2.1.3 2-3 — 마지막 분석이 실패한 파일.  '지금 확인'(rescan) 때만 다시 읽는다.
@@ -809,7 +813,8 @@ class ScreenshotWatcher:
 
     def _save_seen(self) -> None:
         try:
-            items = list(self._processed.items())[-KEEP_PROCESSED:]
+            with self._data_lock:
+                items = list(self._processed.items())[-KEEP_PROCESSED:]
             self._dir.mkdir(parents=True, exist_ok=True)
             self._seen_file().write_text(json.dumps(dict(items), ensure_ascii=False),
                                          encoding="utf-8")
@@ -829,7 +834,9 @@ class ScreenshotWatcher:
 
     def mark_seen(self, path: Path) -> None:
         """이미 있는 파일은 '처리됨'으로 적어 두고 다시 읽지 않는다."""
-        self._processed[self._key(path)] = self._stamp(path)
+        with self._data_lock:
+            self._processed[self._key(path)] = self._stamp(path)
+            self._failed.discard(self._key(path))
 
     # ---------------------------------------------------------- 공개 상태
     def state(self) -> dict[str, Any]:
@@ -838,8 +845,9 @@ class ScreenshotWatcher:
             state = dict(self._state)
             state["folder"] = str(folder)
             state["exists"] = folder.is_dir()
-            state["processed"] = len(self._processed)
-            state["pending"] = len(self._pending)
+            with self._data_lock:
+                state["processed"] = len(self._processed)
+                state["pending"] = len(self._pending)
             return state
 
     def start(self) -> bool:
@@ -926,30 +934,47 @@ class ScreenshotWatcher:
         return items[:MAX_FILES]
 
     def _scan_once(self, force: bool = False) -> dict[str, Any]:
-        folder = self._folder_provider()
-        now = time.time()
-        handled = 0
-        with self._lock:
-            self._state["checked_at"] = _now()
-            self._state["exists"] = folder.is_dir()
-            self._state["error"] = None
-        if not folder.is_dir():
-            return {"ok": False, "message": "스크린샷 폴더가 없습니다", "handled": 0}
-        for path in self._candidates(folder):
-            key = self._key(path)
-            stamp = self._stamp(path)
-            # force(사용자가 '지금 확인')면 실패한 파일만 한 번 다시 읽는다.
-            if self._processed.get(key) == stamp and not (force and key in self._failed):
-                self._pending.pop(key, None)
-                continue
-            pending = self._pending.get(key)
-            if force or (pending and pending[0] == stamp[0] and now - pending[1] >= SETTLE_SECONDS):
-                self._pending.pop(key, None)
-                self._process(path, stamp)
-                handled += 1
-                continue
-            self._pending[key] = (stamp[0], pending[1] if pending and pending[0] == stamp[0] else now)
-        return {"ok": True, "handled": handled, "folder": str(folder)}
+        # v2.1.3 2-4 — 감시 루프와 rescan 이 동시에 훑으면 같은 파일을 두 번 분석한다.
+        # 이미 훑는 중이면 이번 호출은 건너뛴다(다음 주기에 다시 본다).
+        if not self._scan_lock.acquire(blocking=False):
+            return {"ok": True, "handled": 0, "busy": True, "message": "이미 확인 중입니다"}
+        try:
+            folder = self._folder_provider()
+            now = time.time()
+            handled = 0
+            with self._lock:
+                self._state["checked_at"] = _now()
+                self._state["exists"] = folder.is_dir()
+                self._state["error"] = None
+            if not folder.is_dir():
+                return {"ok": False, "message": "스크린샷 폴더가 없습니다", "handled": 0}
+            for path in self._candidates(folder):
+                key = self._key(path)
+                stamp = self._stamp(path)
+                # force(사용자가 '지금 확인')면 실패한 파일만 한 번 다시 읽는다.
+                with self._data_lock:
+                    already = self._processed.get(key) == stamp
+                    retry = force and key in self._failed
+                if already and not retry:
+                    with self._data_lock:
+                        self._pending.pop(key, None)
+                    continue
+                with self._data_lock:
+                    pending = self._pending.get(key)
+                    settled = bool(pending and pending[0] == stamp[0]
+                                   and now - pending[1] >= SETTLE_SECONDS)
+                if force or settled:
+                    with self._data_lock:
+                        self._pending.pop(key, None)
+                    self._process(path, stamp)
+                    handled += 1
+                    continue
+                with self._data_lock:
+                    self._pending[key] = (stamp[0],
+                                          pending[1] if pending and pending[0] == stamp[0] else now)
+            return {"ok": True, "handled": handled, "folder": str(folder)}
+        finally:
+            self._scan_lock.release()
 
     def _process(self, path: Path, stamp: list[int]) -> None:
         with self._lock:
@@ -962,11 +987,14 @@ class ScreenshotWatcher:
                 # 무한 재시도한다. 처리 목록에 적고 실패를 한 번만 알린다.
                 log.exception("f8 analyze failed · %s", path.name)
                 result = {"ok": False, "message": "분석 중 오류"}
-                self._failed.add(self._key(path))
+                with self._data_lock:
+                    self._failed.add(self._key(path))
             else:
-                self._failed.discard(self._key(path))
+                with self._data_lock:
+                    self._failed.discard(self._key(path))
             result = {**result, "at": _now(), "file": path.name}
-            self._processed[self._key(path)] = stamp
+            with self._data_lock:
+                self._processed[self._key(path)] = stamp
             self._save_seen()
             with self._lock:
                 self._state["last"] = result
