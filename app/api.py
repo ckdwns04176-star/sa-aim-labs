@@ -2478,7 +2478,11 @@ class Api:
         """이메일·비밀번호 로그인 → Supabase 세션 + 등급(plan) 조회."""
         try:
             result = self.account.sign_in(email, password, keep)
-            return {**result, "state": self._build_state()}
+            # v2.1.5 — 회원 로그인 직후에도 클라우드 기록을 먼저 확인한다(빈 기록으로 덮어쓰기 방지)
+            sync = self.cloud_first_sync("signin")
+            if sync.get("ok") and sync.get("message"):
+                result["message"] = f"{result.get('message')} · {sync['message']}"
+            return {**result, "sync": sync, "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc, locked=False)
 
@@ -2487,6 +2491,8 @@ class Api:
         """회원가입 — 이메일 확인이 켜져 있으면 확인 메일 안내를 돌려준다."""
         try:
             result = self.account.sign_up(email, password, keep)
+            if not result.get("needs_confirmation"):
+                result["sync"] = self.cloud_first_sync("signup")
             return {**result, "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)

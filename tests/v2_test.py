@@ -25,7 +25,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 from v2_fixtures import build_state, check, mock_js, report, sample_barracks  # noqa: E402
 from v214_net_ssl import (test_v214_barracks_ssl, test_v214_net_ssl,  # noqa: E402
                           test_v214_pcbang_hints)
-from v215_cloud import (test_v215_cloud_first_sync, test_v215_cloud_merge_both,  # noqa: E402
+from v215_cloud import (test_v215_auth_login_sync, test_v215_cloud_first_sync,  # noqa: E402
+                        test_v215_cloud_merge_both,
                         test_v215_cloud_no_remote, test_v215_cloud_push_guard,
                         test_v215_cloud_race, test_v215_keep_off, test_v215_keep_on,
                         test_v215_legacy_token_migration, test_v215_ui_keep_checkbox)
@@ -4027,7 +4028,7 @@ def main() -> int:
                test_v210_win32_signatures, test_v214_net_ssl, test_v214_pcbang_hints,
                test_v214_barracks_ssl,
                test_v215_cloud_first_sync, test_v215_cloud_merge_both, test_v215_cloud_no_remote,
-               test_v215_cloud_race, test_v215_cloud_push_guard,
+               test_v215_cloud_race, test_v215_cloud_push_guard, test_v215_auth_login_sync,
                test_v215_keep_off, test_v215_keep_on, test_v215_legacy_token_migration,
                test_v215_ui_keep_checkbox):
         try:
