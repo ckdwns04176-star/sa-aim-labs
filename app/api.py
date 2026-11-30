@@ -3445,14 +3445,14 @@ class Api:
         enabled = bool(self.store.settings.get("f8_watch_enabled", True))
         watcher = self._f8_watcher()
         folder = self.f8_dir()
-        if enabled:
-            watcher.start()
-            if str(getattr(watcher, "_state", {}).get("folder") or "") != str(folder):
-                # 폴더가 바뀌었으면 새 폴더 기준으로 다시 시작한다
-                watcher.stop()
-                watcher.start()
-        else:
+        if not enabled:
             watcher.stop()
+        elif (not watcher.is_running()
+              or str(getattr(watcher, "_state", {}).get("folder") or "") != str(folder)):
+            # v2.1.3 2-2 — 폴더가 실제로 바뀌었을 때만 재시작한다.
+            # (start() 가 _state["folder"] 를 지금 폴더로 다시 적는다)
+            watcher.stop()
+            watcher.start()
         return {"ok": True, "enabled": enabled, "watch": watcher.state()}
 
     apply_f8_watch._serializable = False  # type: ignore[attr-defined]
@@ -3480,6 +3480,11 @@ class Api:
             if not os.access(folder, os.R_OK):
                 return self._err(f"폴더를 읽을 수 없습니다 · {folder}")
         self.store.update_settings({"f8_watch_dir": value})
+        # v2.1.3 2-1 — 옛 감시기를 그냥 버리면 옛 스레드가 계속 폴더를 훑어
+        # 스레드가 2개(이상)로 늘어난다. 교체 전에 멈추고 끝나기를 기다린다.
+        old = self._f8
+        if old is not None:
+            old.stop()
         self._f8 = None
         self.start_f8_watch()
         return {"ok": True, "state": self._build_state(),

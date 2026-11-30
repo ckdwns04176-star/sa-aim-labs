@@ -1507,7 +1507,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.1.2: 버전 2.1.2", paths_mod.APP_VERSION == "2.1.2", paths_mod.APP_VERSION)
+    check("v2.1.3: 버전 2.1.3", paths_mod.APP_VERSION == "2.1.3", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -3352,6 +3352,244 @@ def test_v220_ui_ocr() -> None:
     check("v220 UI: 자동 설명 문구", "오류가 나면 Windows OCR" in bridge)
 
 
+# ======================================================================
+# v2.1.3 — F8 감시 스레드 (중복 생성 · 재시작 · 예외 재시도 · 동시 접근)
+# ======================================================================
+def _v213_analyze(seen: list, *, delay: float = 0.0, fail: bool = False,
+                  started: "threading.Event | None" = None):
+    """F8 감시 테스트용 가짜 analyze — 호출 기록 · 지연 · 예외를 마음대로."""
+    def analyze(path: str) -> dict:
+        seen.append(Path(path).name)
+        if started is not None:
+            started.set()
+        if delay:
+            time.sleep(delay)
+        if fail:
+            raise RuntimeError("OCR 실패")
+        return {"ok": True, "screen": "lobby_party", "label": "파티랭크 대기실",
+                "names": ["A"], "message": "1/5명 인식"}
+    return analyze
+
+
+def _v213_threads(baseline: "set | None" = None) -> list:
+    """살아 있는 sa-f8-watch 스레드.  baseline 을 주면 그 뒤에 생긴 것만 센다."""
+    alive = [t for t in threading.enumerate()
+             if t.name == "sa-f8-watch" and t.is_alive()]
+    return alive if baseline is None else [t for t in alive if t not in baseline]
+
+
+def test_v213_dir_change() -> None:
+    """v2.1.3 2-1 — 폴더를 바꾸면 옛 감시 스레드가 살아 남아 2개가 된다."""
+    from app import api as api_mod, f8watch, paths
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v213_dir_"))
+    for name in ("one", "two"):
+        (tmp / name).mkdir()
+    seen: list[str] = []
+    base = set(_v213_threads())
+    saved_data_dir = paths.data_dir
+    paths.data_dir = lambda: tmp / "data"          # 감시 기록은 임시 폴더에만 쓴다
+    try:
+        api = api_mod.Api(Store(tmp / "data" / "data.json"))
+        # 새 감시기를 만드는 f8_set_dir 경로도 가짜 분석기를 쓰게 한다.
+        api._f8_analyze = _v213_analyze(seen)
+        api._f8_publish = lambda result: None
+        api._f8 = f8watch.ScreenshotWatcher(
+            analyze=api._f8_analyze, on_result=api._f8_publish,
+            folder_provider=api.f8_dir, data_dir=tmp / "f8")
+        api.start_f8_watch()
+        check("v2.1.3 폴더 변경: 시작 후 감시 스레드 1개", len(_v213_threads(base)) == 1,
+              str(_v213_threads(base)))
+
+        api.f8_set_dir(str(tmp / "one"))
+        api.f8_set_dir(str(tmp / "two"))
+        time.sleep(0.4)
+        alive = _v213_threads(base)
+        check("v2.1.3 폴더 변경: 감시 스레드 1개만 남음", len(alive) == 1, str(alive))
+
+        (tmp / "two" / "new.jpg").write_bytes(b"y" * 200)
+        api._f8.rescan()
+        check("v2.1.3 폴더 변경: 새 파일 분석 1회", seen == ["new.jpg"], str(seen))
+
+        api.stop_f8_watch()
+        time.sleep(0.3)
+        check("v2.1.3 폴더 변경: 정지하면 감시 스레드 0개", _v213_threads(base) == [],
+              str(_v213_threads(base)))
+    finally:
+        paths.data_dir = saved_data_dir
+
+
+def test_v213_restart() -> None:
+    """v2.1.3 2-2 — 분석 도중 stop() → start() 하면 옛 스레드가 안 죽는다."""
+    from app import api as api_mod, f8watch, paths
+    from app.store import Store
+
+    # ── ① 분석 중 재시작 ──────────────────────────────────────────
+    root = Path(tempfile.mkdtemp(prefix="sa_v213_restart_"))
+    shots = root / "shots"
+    shots.mkdir()
+    seen: list[str] = []
+    started = threading.Event()
+    base1 = set(_v213_threads())
+    watcher = f8watch.ScreenshotWatcher(
+        analyze=_v213_analyze(seen, delay=0.6, started=started),
+        on_result=lambda result: None, folder_provider=lambda: shots, data_dir=root / "state")
+    watcher.start()
+    (shots / "new.jpg").write_bytes(b"y" * 200)
+    check("v2.1.3 재시작: 분석 시작됨", started.wait(8.0) is True)
+    watcher.stop()          # 분석이 0.6초 도는 중
+    watcher.start()         # 곧바로 다시 시작
+    time.sleep(0.9)
+    alive = _v213_threads(base1)
+    check("v2.1.3 재시작: 분석 도중 재시작해도 감시 스레드 1개", len(alive) == 1, str(alive))
+    check("v2.1.3 재시작: 같은 스크린샷을 두 번 분석하지 않음", seen == ["new.jpg"], str(seen))
+    watcher.stop()
+    time.sleep(0.3)
+    check("v2.1.3 재시작: 정지하면 감시 스레드 0개", _v213_threads(base1) == [],
+          str(_v213_threads(base1)))
+
+    # ── ② 감시 스레드 자신이 stop() 을 부르면 join 하지 않는다 ─────────
+    root2 = Path(tempfile.mkdtemp(prefix="sa_v213_selfstop_"))
+    shots2 = root2 / "shots"
+    shots2.mkdir()
+    (shots2 / "inside.jpg").write_bytes(b"z" * 200)
+    holder: dict[str, Any] = {}
+    base2 = set(_v213_threads())
+    stopped = threading.Event()
+
+    def on_result(_result: dict) -> None:
+        stopped.set()
+        holder["watcher"].stop()     # 콜백 안에서 스톱 (감시 루프가 부르면 join 금지)
+
+    holder["watcher"] = f8watch.ScreenshotWatcher(
+        analyze=_v213_analyze([]), on_result=on_result,
+        folder_provider=lambda: shots2, data_dir=root2 / "state")
+    holder["watcher"].start()
+    (shots2 / "later.jpg").write_bytes(b"w" * 200)
+    deadline = time.time() + 6.0
+    while not stopped.is_set() and time.time() < deadline:
+        holder["watcher"].rescan()       # 감시 루프가 훑는 중이면 busy 로 돌아온다
+        time.sleep(0.05)
+    check("v2.1.3 재시작: 결과 콜백에서 stop() 이 불린다", stopped.is_set() is True)
+    time.sleep(0.5)
+    check("v2.1.3 재시작: 감시 스레드가 스스로 stop() 해도 멈춤(교착 없음)",
+          _v213_threads(base2) == [], str(_v213_threads(base2)))
+
+    # ── ③ 폴더가 같으면 apply_f8_watch 는 재시작하지 않는다 ─────────────
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v213_apply_"))
+    for name in ("a", "b"):
+        (tmp / name).mkdir()
+    base3 = set(_v213_threads())
+    saved_data_dir = paths.data_dir
+    paths.data_dir = lambda: tmp / "data"
+    try:
+        api = api_mod.Api(Store(tmp / "data" / "data.json"))
+        api._f8_analyze = _v213_analyze([])
+        api._f8_publish = lambda result: None
+        api.f8_set_dir(str(tmp / "a"))
+        first = api._f8._thread
+        check("v2.1.3 재시작: 폴더 설정 후 감시 스레드 1개", len(_v213_threads(base3)) == 1,
+              str(_v213_threads(base3)))
+        api.apply_f8_watch()
+        check("v2.1.3 재시작: 폴더가 같으면 apply_f8_watch 가 재시작 안 함",
+              api._f8._thread is first, f"{id(first)} vs {id(api._f8._thread)}")
+
+        api.save_settings({"f8_watch_dir": str(tmp / "b")})
+        time.sleep(0.4)
+        second = api._f8._thread
+        check("v2.1.3 재시작: 폴더가 바뀌면 새 스레드로 다시 시작",
+              second is not first and len(_v213_threads(base3)) == 1,
+              f"threads={_v213_threads(base3)}")
+        api.apply_f8_watch()
+        check("v2.1.3 재시작: 바뀐 폴더에서 다시 apply 해도 그대로",
+              api._f8._thread is second, f"{id(second)} vs {id(api._f8._thread)}")
+        api.stop_f8_watch()
+        time.sleep(0.3)
+        check("v2.1.3 재시작: 정지 후 스레드 0개", _v213_threads(base3) == [],
+              str(_v213_threads(base3)))
+    finally:
+        paths.data_dir = saved_data_dir
+
+
+def test_v213_analyze_error() -> None:
+    """v2.1.3 2-3 — 분석이 예외를 던지면 같은 파일을 1.2초마다 무한 재시도한다."""
+    from app import f8watch
+
+    root = Path(tempfile.mkdtemp(prefix="sa_v213_error_"))
+    shots = root / "shots"
+    shots.mkdir()
+    calls: list[str] = []
+    results: list[dict] = []
+    saved = (f8watch.POLL_SECONDS, f8watch.SETTLE_SECONDS)
+    f8watch.POLL_SECONDS, f8watch.SETTLE_SECONDS = 0.2, 0.05   # 2초 안에 재시도가 보이게
+    watcher = f8watch.ScreenshotWatcher(
+        analyze=_v213_analyze(calls, fail=True), on_result=results.append,
+        folder_provider=lambda: shots, data_dir=root / "state")
+    try:
+        watcher.start()
+        (shots / "bad.jpg").write_bytes(b"x" * 200)
+        time.sleep(2.0)
+        check("v2.1.3 분석 오류: 실패한 파일을 다시 시도하지 않음(분석 1회)",
+              calls == ["bad.jpg"], str(calls))
+        check("v2.1.3 분석 오류: 실패 결과를 한 번 알린다",
+              len(results) == 1 and results[0].get("ok") is False
+              and results[0].get("message") == "분석 중 오류", str(results)[:160])
+        check("v2.1.3 분석 오류: 실패한 파일도 처리 목록에 남김",
+              watcher.state().get("processed") == 1, str(watcher.state().get("processed")))
+
+        watcher.rescan()          # 사용자가 '지금 확인' 을 누르면 그때는 다시 읽는다
+        check("v2.1.3 분석 오류: 사용자가 다시 확인하면 한 번 재시도",
+              len(calls) == 2, str(calls))
+        watcher.rescan()
+        check("v2.1.3 분석 오류: 재시도도 한 번만", len(calls) == 3, str(calls))
+    finally:
+        watcher.stop()
+        f8watch.POLL_SECONDS, f8watch.SETTLE_SECONDS = saved
+
+
+def test_v213_concurrent_rescan() -> None:
+    """v2.1.3 2-4 — 여러 스레드가 동시에 rescan 하면 같은 파일을 중복 분석한다."""
+    from app import f8watch
+
+    root = Path(tempfile.mkdtemp(prefix="sa_v213_conc_"))
+    shots = root / "shots"
+    shots.mkdir()
+    seen: list[str] = []
+    errors: list[str] = []
+    watcher = f8watch.ScreenshotWatcher(
+        analyze=_v213_analyze(seen, delay=0.02), on_result=lambda result: None,
+        folder_provider=lambda: shots, data_dir=root / "state")
+    try:
+        watcher.start()
+        for i in range(5):
+            (shots / f"f{i}.jpg").write_bytes(b"x" * (100 + i))
+
+        def worker() -> None:
+            for _ in range(10):
+                try:
+                    watcher.rescan()
+                except Exception as exc:  # noqa: BLE001 - 동시 접근이 낸 예외를 모은다
+                    errors.append(repr(exc))
+
+        threads = [threading.Thread(target=worker, name=f"rescan-{i}") for i in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        time.sleep(1.0)                     # 감시 루프가 할 일이 남았으면 마저 처리
+
+        check("v2.1.3 동시 접근: rescan 동시 호출에 예외 없음", not errors, str(errors[:3]))
+        counts = {name: seen.count(name) for name in set(seen)}
+        check("v2.1.3 동시 접근: 같은 스크린샷은 1회만 분석",
+              len(counts) == 5 and all(count == 1 for count in counts.values()),
+              str(sorted(seen)))
+        check("v2.1.3 동시 접근: 처리 목록이 5건으로 일치",
+              watcher.state().get("processed") == 5, str(watcher.state().get("processed")))
+    finally:
+        watcher.stop()
+
+
 def main() -> int:
     for fn in (test_nvapi, test_store, test_auth, test_insights, test_duo, test_ocr,
                test_scouting, test_api,
@@ -3400,6 +3638,14 @@ def main() -> int:
         import traceback
         traceback.print_exc()
         check("test_v208_ui_banners 실행", False, str(exc))
+    for fn in (test_v213_dir_change, test_v213_restart, test_v213_analyze_error,
+               test_v213_concurrent_rescan):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
     try:
         shots = test_ui()
         print("screenshots:", len(shots))
