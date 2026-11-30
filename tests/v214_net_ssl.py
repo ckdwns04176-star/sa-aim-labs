@@ -1,0 +1,426 @@
+"""v2.1.4 — 공용 SSL 컨텍스트(`app/net.py`) 검사 5종.
+
+Linux 에서 **로컬 HTTPS 서버**를 띄우고, 직접 만든 CA · 약한 키(RSA 1024 / 512)
+인증서로 PC방 SSL 검사 상황을 흉내 낸다.
+
+  1. CA 를 신뢰해도 RSA 1024 서버 인증서는 기본 컨텍스트에서 `key too weak` 로 실패
+  2. 같은 상황에서 `net.urlopen` 은 SECLEVEL=1 대체 경로로 **성공**
+  3. CA 를 신뢰하지 않으면 **실패** (대체 경로로도 성공하지 않는다)
+  4. 호스트 이름이 다르면 **실패** (대체 경로로도 성공하지 않는다)
+  5. RSA 512 처럼 더 약한 키는 대체 경로(SECLEVEL 1)에서도 **실패**
+
+인증서는 `cryptography` 로 만들고, 없으면 `openssl` 명령으로 만든다.
+테스트는 로컬 서버만 쓰며 외부 네트워크에 나가지 않는다.
+"""
+from __future__ import annotations
+
+import ast
+import datetime as dt
+import http.server
+import os
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from v2_fixtures import check  # noqa: E402
+
+HOST = "127.0.0.1"
+SAN_GOOD = "DNS:localhost, IP:127.0.0.1"
+SAN_WRONG = "DNS:wrong.example"
+
+
+# ---------------------------------------------------------------- 인증서 만들기
+def _cert_pairs(root: Path) -> dict[str, tuple[Path, Path]]:
+    """(인증서, 키) PEM 파일 네 벌 — CA · RSA2048(정상 호스트) · RSA1024 · RSA512."""
+    try:
+        return _certs_with_cryptography(root)
+    except ImportError:
+        return _certs_with_openssl(root)
+
+
+def _certs_with_cryptography(root: Path) -> dict[str, tuple[Path, Path]]:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def key(bits: int):
+        return rsa.generate_private_key(public_exponent=65537, key_size=bits)
+
+    def name(cn: str) -> Any:
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+    def write(tag: str, cert: Any, priv: Any) -> tuple[Path, Path]:
+        cert_path, key_path = root / f"{tag}.pem", root / f"{tag}.key"
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(priv.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
+        return cert_path, key_path
+
+    ca_key = key(2048)
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(name("SA Labs Test CA")).issuer_name(name("SA Labs Test CA"))
+        .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=36500))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    def leaf(tag: str, bits: int, san: str) -> tuple[Path, Path]:
+        priv = key(bits)
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(name("localhost")).issuer_name(ca_cert.subject)
+            .public_key(priv.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - dt.timedelta(days=1))
+            .not_valid_after(now + dt.timedelta(days=36500))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName([
+                x509.DNSName("localhost"), x509.IPAddress(
+                    __import__("ipaddress").ip_address("127.0.0.1"))] if san == SAN_GOOD
+                else [x509.DNSName("wrong.example")]), critical=False)
+        )
+        return write(tag, builder.sign(ca_key, hashes.SHA256()), priv)
+    out = {"ca": write("ca", ca_cert, ca_key)}
+    out["good"] = leaf("good", 2048, SAN_GOOD)
+    out["weak1024"] = leaf("weak1024", 1024, SAN_GOOD)
+    out["wrongname"] = leaf("wrongname", 2048, SAN_WRONG)
+    try:
+        out["weak512"] = leaf("weak512", 512, SAN_GOOD)
+    except ValueError:
+        # cryptography 43+ 는 1024비트 미만 키 생성을 거부한다 → openssl 로 만든다.
+        out["weak512"] = _openssl_leaf(root, "weak512", 512, SAN_GOOD)
+    return out
+
+
+def _openssl_leaf(root: Path, tag: str, bits: int, san: str) -> tuple[Path, Path]:
+    """openssl 명령으로 CA 서명 리프 인증서를 만든다 (약한 키용)."""
+    cnf = root / "leaf.cnf"
+    cnf.write_text(f"subjectAltName={san}\n", encoding="utf-8")
+
+    def run(*args: str) -> None:
+        subprocess.run(["openssl", *args], check=True, cwd=root,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    run("req", "-newkey", f"rsa:{bits}", "-nodes", "-keyout", f"{tag}.key",
+        "-out", f"{tag}.csr", "-subj", "/CN=localhost")
+    run("x509", "-req", "-in", f"{tag}.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-CAcreateserial", "-out", f"{tag}.pem", "-days", "36500", "-extfile", cnf.name)
+    return root / f"{tag}.pem", root / f"{tag}.key"
+
+
+def _certs_with_openssl(root: Path) -> dict[str, tuple[Path, Path]]:
+    def run(*args: str) -> None:
+        subprocess.run(["openssl", *args], check=True, cwd=root,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    (root / "good.cnf").write_text(f"subjectAltName={SAN_GOOD}\n", encoding="utf-8")
+    (root / "wrong.cnf").write_text(f"subjectAltName={SAN_WRONG}\n", encoding="utf-8")
+    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key",
+        "-out", "ca.pem", "-days", "36500", "-subj", "/CN=SA Labs Test CA",
+        "-addext", "basicConstraints=critical,CA:TRUE")
+
+    def leaf(tag: str, bits: int, cnf: str) -> tuple[Path, Path]:
+        run("req", "-newkey", f"rsa:{bits}", "-nodes", "-keyout", f"{tag}.key",
+            "-out", f"{tag}.csr", "-subj", "/CN=localhost")
+        run("x509", "-req", "-in", f"{tag}.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+            "-CAcreateserial", "-out", f"{tag}.pem", "-days", "36500", "-extfile", cnf)
+        return root / f"{tag}.pem", root / f"{tag}.key"
+
+    return {
+        "ca": (root / "ca.pem", root / "ca.key"),
+        "good": leaf("good", 2048, "good.cnf"),
+        "weak1024": leaf("weak1024", 1024, "good.cnf"),
+        "weak512": leaf("weak512", 512, "good.cnf"),
+        "wrongname": leaf("wrongname", 2048, "wrong.cnf"),
+    }
+
+
+# ---------------------------------------------------------------- 로컬 HTTPS 서버
+class _Server:
+    """TLS 1.2 로컬 HTTPS 서버 — 받은 TCP 연결 수를 센다(재시도 횟수 확인용)."""
+
+    def __init__(self, cert: Path, key: Path):
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                body = b"ok"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def get_request(self):
+                # TLS 핸드셰이크 전에 세므로, 인증서 검증 때문에 실패한 연결도 세진다.
+                sock, addr = self.socket.accept()
+                outer.accepts += 1
+                try:
+                    return self.ctx.wrap_socket(sock, server_side=True), addr
+                except Exception:
+                    sock.close()
+                    raise
+
+            def handle_error(self, request, client_address):
+                pass
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        # 서버 쪽은 약한 키도 내보낼 수 있게 보안 수준을 낮춘다 (거부는 클라이언트가 한다).
+        # TLS 1.3 은 RSA 512 서명을 협상 단계에서 거부하므로 1.2 로 고정한다.
+        ctx.set_ciphers("DEFAULT@SECLEVEL=0")
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(str(cert), str(key))
+        self.accepts = 0
+        self.httpd = Server((HOST, 0), Handler)
+        self.httpd.ctx = ctx
+        self.port = self.httpd.server_address[1]
+        self.url = f"https://{HOST}:{self.port}/"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self) -> "_Server":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def reset(self) -> None:
+        self.accepts = 0
+
+
+def _get(url: str, *, context: Any = None) -> Any:
+    """요청 한 번 — 성공하면 응답 본문, 실패하면 예외를 그대로 올린다."""
+    if context is None:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            return resp.read()
+    with urllib.request.urlopen(url, timeout=5, context=context) as resp:
+        return resp.read()
+
+
+def _trust(monkey: Any, cafile: Path | None) -> None:
+    """기본 컨텍스트가 신뢰할 CA 를 바꾼다 (SSL_CERT_FILE) + 캐시 비운다."""
+    from app import net
+
+    if cafile is None:
+        monkey.delenv("SSL_CERT_FILE", raising=False)
+    else:
+        monkey.setenv("SSL_CERT_FILE", str(cafile))
+    net.reset_contexts()
+
+
+# ---------------------------------------------------------------- 본 검사
+def test_v214_net_ssl() -> None:
+    from app import net
+
+    root = Path(tempfile.mkdtemp(prefix="sa_v214_ssl_"))
+    certs = _cert_pairs(root)
+    ca_file = certs["ca"][0]
+
+    class _Env:
+        """pytest.monkeypatch 대신 쓰는 최소 구현 — 환경 변수만 되돌린다."""
+        def __init__(self) -> None:
+            self.saved: dict[str, str | None] = {}
+
+        def setenv(self, key: str, value: str) -> None:
+            self.saved.setdefault(key, os.environ.get(key))
+            os.environ[key] = value
+
+        def delenv(self, key: str, raising: bool = False) -> None:
+            self.saved.setdefault(key, os.environ.get(key))
+            os.environ.pop(key, None)
+
+        def undo(self) -> None:
+            for key, value in self.saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            net.reset_contexts()
+
+    env = _Env()
+    try:
+        # 1) CA 를 신뢰해도 RSA 1024 는 **기본 컨텍스트**에서 key too weak
+        _trust(env, ca_file)
+        ctx = net.ssl_context()
+        check("v2.1.4 SSL: 기본 컨텍스트는 인증서 검증 필수",
+              ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True)
+        with _Server(*certs["weak1024"]) as srv:
+            error: Exception | None = None
+            try:
+                _get(srv.url, context=ctx)
+            except Exception as exc:  # noqa: BLE001
+                error = exc
+            text = "" if error is None else str(error)
+            check("v2.1.4 SSL 1: RSA 1024 → 기본 컨텍스트가 key too weak 로 실패",
+                  error is not None and "too weak" in text.lower(), text[:160])
+
+        # 2) 같은 서버를 net.urlopen 이 대체 경로(SECLEVEL 1)로 통과
+        with _Server(*certs["weak1024"]) as srv:
+            body = b""
+            error = None
+            try:
+                with net.urlopen(srv.url, timeout=5) as resp:
+                    body = resp.read()
+            except Exception as exc:  # noqa: BLE001
+                error = exc
+            weak = net.ssl_context(weak_ok=True)
+            check("v2.1.4 SSL 2: CA 신뢰 + 대체 경로로 성공",
+                  body == b"ok" and error is None, "" if error is None else str(error)[:160])
+            check("v2.1.4 SSL 2: 대체 컨텍스트도 검증·호스트 이름 확인 유지",
+                  weak.verify_mode == ssl.CERT_REQUIRED and weak.check_hostname is True)
+            check("v2.1.4 SSL 2: 약한 키일 때만 1회 재시도 (서버 연결 2회)", srv.accepts == 2,
+                  f"accepted={srv.accepts}")
+
+        # 3) CA 를 신뢰하지 않으면 실패 — 대체 경로로도 통과하지 않는다
+        #    (RSA 2048 인증서로 시험한다.  약한 키가 섞이면 'key too weak' 재시도가
+        #     먼저 일어나 '신뢰 실패 한 번' 이라는 조건이 흐려진다)
+        _trust(env, None)
+        with _Server(*certs["good"]) as srv:
+            error = None
+            try:
+                with net.urlopen(srv.url, timeout=5):
+                    pass
+            except Exception as exc:  # noqa: BLE001
+                error = exc
+            check("v2.1.4 SSL 3: 신뢰하지 않는 CA → 실패",
+                  error is not None and net.is_ssl_error(error), str(error)[:160])
+            check("v2.1.4 SSL 3: 경로 가로채기 감지 — 서버 연결 1회 (재시도 없음)",
+                  srv.accepts == 1, f"accepted={srv.accepts}")
+            fallback_error = None
+            try:
+                _get(srv.url, context=net.ssl_context(weak_ok=True))
+            except Exception as exc:  # noqa: BLE001
+                fallback_error = exc
+            check("v2.1.4 SSL 3: 대체 경로로도 신뢰하지 않는 CA 는 실패",
+                  fallback_error is not None, str(fallback_error)[:160])
+
+        # 4) 호스트 이름이 다르면 실패 (RSA 2048 이라 키 문제가 아니다)
+        _trust(env, ca_file)
+        with _Server(*certs["wrongname"]) as srv:
+            error = None
+            try:
+                with net.urlopen(srv.url, timeout=5):
+                    pass
+            except Exception as exc:  # noqa: BLE001
+                error = exc
+            text = "" if error is None else str(error).lower()
+            check("v2.1.4 SSL 4: 호스트 이름 불일치 → 실패",
+                  error is not None and ("mismatch" in text or "not valid for" in text
+                                         or "doesn't match" in text), str(error)[:160])
+            check("v2.1.4 SSL 4: 호스트 이름 오류는 재시도하지 않음 (서버 연결 1회)",
+                  srv.accepts == 1, f"accepted={srv.accepts}")
+
+        # 5) RSA 512 는 대체 경로(SECLEVEL 1)에서도 실패
+        _trust(env, ca_file)
+        with _Server(*certs["weak512"]) as srv:
+            error = None
+            try:
+                with net.urlopen(srv.url, timeout=5):
+                    pass
+            except Exception as exc:  # noqa: BLE001
+                error = exc
+            check("v2.1.4 SSL 5: RSA 512 → 대체 경로에서도 실패",
+                  error is not None and "too weak" in str(error).lower(), str(error)[:160])
+            check("v2.1.4 SSL 5: RSA 512 도 1회만 재시도 (서버 연결 2회)",
+                  srv.accepts == 2, f"accepted={srv.accepts}")
+            fallback_error = None
+            try:
+                _get(srv.url, context=net.ssl_context(weak_ok=True))
+            except Exception as exc:  # noqa: BLE001
+                fallback_error = exc
+            check("v2.1.4 SSL 5: SECLEVEL 1 은 RSA 512 를 거부",
+                  fallback_error is not None, str(fallback_error)[:160])
+
+        # 안내 문구 · 판별 헬퍼
+        check("v2.1.4 SSL: 사용자 안내 문구",
+              net.SSL_HINT == ("PC방·백신의 보안 검사 때문에 서버 인증서를 확인하지 못했습니다. "
+                               "잠시 후 다시 시도하거나, 백신의 'HTTPS 검사'를 꺼 주세요."),
+              net.SSL_HINT)
+        wrapped = urllib.error.URLError(ssl.SSLCertVerificationError(
+            1, "certificate verify failed: self-signed certificate in certificate chain"))
+        check("v2.1.4 SSL: URLError 로 감싼 SSL 오류도 판별",
+              net.is_ssl_error(wrapped) and net.error_message(wrapped) == net.SSL_HINT)
+        check("v2.1.4 SSL: SSL 이 아닌 오류는 원문 유지",
+              net.error_message(urllib.error.URLError("timed out"), "네트워크 오류")
+              == "네트워크 오류")
+        check("v2.1.4 SSL: truststore 컨텍스트 API (Windows 경로)",
+              _truststore_shape())
+
+        # 코드에 '검증 끄기' 가 없는지 (AST 로 실제 대입만 본다 — 주석·문서 제외)
+        bad = _unverified_assignments()
+        check("v2.1.4 SSL: CERT_NONE · check_hostname=False 대입 없음", not bad, str(bad)[:200])
+    finally:
+        env.undo()
+
+
+def _truststore_shape() -> bool:
+    """truststore.SSLContext 가 우리가 쓰는 API(verify_mode·check_hostname·set_ciphers)를
+    제공하는지 — Windows 에서 쓰는 경로를 Linux 에서도 같은 코드로 확인한다."""
+    try:
+        import truststore
+    except ImportError:
+        return True   # 설치돼 있지 않으면 Windows 빌드에서도 기본 컨텍스트로 떨어진다
+    try:
+        ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.check_hostname = True
+        ctx.set_ciphers("DEFAULT@SECLEVEL=1")
+        return ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _unverified_assignments() -> list[str]:
+    """앱 코드에서 검증을 끄는 대입/호출을 찾는다."""
+    bad: list[str] = []
+    for path in sorted((ROOT / "app").glob("*.py")) + [ROOT / "main.py"]:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError:  # pragma: no cover
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Attribute) and target.attr == "check_hostname":
+                        if isinstance(node.value, ast.Constant) and node.value.value is False:
+                            bad.append(f"{path.name}:{node.lineno} check_hostname=False")
+                    if isinstance(target, ast.Attribute) and target.attr == "verify_mode":
+                        if _is_cert_none(node.value):
+                            bad.append(f"{path.name}:{node.lineno} verify_mode=CERT_NONE")
+            if isinstance(node, ast.Call):
+                func = node.func
+                name = getattr(func, "attr", None) or getattr(func, "id", None) or ""
+                if name == "_create_unverified_context":
+                    bad.append(f"{path.name}:{node.lineno} {name}()")
+                for kw in node.keywords:
+                    if kw.arg == "verify" and isinstance(kw.value, ast.Constant) \
+                            and kw.value.value is False:
+                        bad.append(f"{path.name}:{node.lineno} verify=False")
+    return bad
+
+
+def _is_cert_none(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Attribute) and node.attr == "CERT_NONE") or (
+        isinstance(node, ast.Name) and node.id == "CERT_NONE")

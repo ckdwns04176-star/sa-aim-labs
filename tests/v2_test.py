@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from v2_fixtures import build_state, check, mock_js, report, sample_barracks  # noqa: E402
+from v214_net_ssl import test_v214_net_ssl  # noqa: E402
 
 SHOTS = ROOT / "tests" / "shots"
 SHOTS.mkdir(parents=True, exist_ok=True)
@@ -2671,9 +2672,10 @@ def test_v210_banner_stats() -> None:
     FakeStore.settings = {"banner_stats": "supabase"}
     supabase_sync.load_config = lambda: {"url": "https://example.supabase.co", "anon_key": "sb_publishable_x"}  # type: ignore[assignment]
 
-    def fake_open(req, timeout=0):
+    def fake_open(req, timeout=0, **kwargs):
+        # v2.1.4 — net.urlopen 이 context= 를 함께 넘긴다(공용 SSL 컨텍스트).
         captured.append({"url": req.full_url, "body": json.loads(req.data.decode("utf-8")),
-                         "headers": dict(req.header_items())})
+                         "headers": dict(req.header_items()), "context": kwargs.get("context")})
         return Resp()
 
     banners.urllib.request.urlopen = fake_open  # type: ignore[assignment]
@@ -3190,7 +3192,7 @@ def main() -> int:
                test_v206_api_savings, test_v207_accounts,
                test_v207_recover, test_v207_ui_text, test_v208_banners, test_v207_netopt,
                test_v207_audioeq, test_v207_share, test_v208_bytes, test_v209_bridge_json,
-               test_v210_win32_signatures):
+               test_v210_win32_signatures, test_v214_net_ssl):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
