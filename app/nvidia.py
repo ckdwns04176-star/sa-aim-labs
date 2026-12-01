@@ -67,6 +67,20 @@ def _no_window_flags() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def elevated_command(flag: str, result_file: str | os.PathLike[str]) -> tuple[str, str]:
+    """UAC 로 다시 띄울 실행 파일과 인자.
+
+    v2.2.6 — 승격된 프로세스가 **일반 실행 쪽 데이터 폴더**를 쓰도록 ``--data-dir``
+    를 함께 넘긴다.  다른 관리자 계정으로 승격하면 %APPDATA% 가 그 계정 폴더라
+    Drs 백업이 엉뚱한 곳에 쌓이고, 일반 실행 쪽 '원래대로'가 그 백업을 못 찾았다.
+    """
+    data_arg = paths.data_dir_arg()
+    if getattr(sys, "frozen", False):
+        return sys.executable, f'{flag} --result "{result_file}" {data_arg}'
+    script = Path(__file__).resolve().parent.parent / "main.py"
+    return sys.executable, f'"{script}" {flag} --result "{result_file}" {data_arg}'
+
+
 def _file_rows(before: dict[str, dict[str, Any]], after: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """Drs 파일별 before → after (크기·해시) — 실제로 폴더가 바뀐 증거."""
     rows: list[dict[str, Any]] = []
@@ -358,6 +372,8 @@ class DrsManager:
     def _make_backup(self, label: str, prev_mode: str | None) -> dict[str, Any]:
         folder = self.backup_root / f"{_stamp()}_{label}"
         folder.mkdir(parents=True, exist_ok=True)
+        # v2.2.6 — "앱을 쓰기 전 원본" 백업은 하나만 두고 _prune 이 지우지 않는다.
+        original = self._is_original(folder) or self.original_backup() is None
         copied = []
         for name in DRS_FILES:
             src = self.drs_dir / name
@@ -373,14 +389,45 @@ class DrsManager:
             "created": _now(),
             "previous_mode": prev_mode,
             "files": copied,
+            "original": bool(original),
         }
         (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         self._prune()
         return meta
 
+    @staticmethod
+    def _meta_of(folder: Path) -> dict[str, Any]:
+        meta = folder / "meta.json"
+        if not meta.exists():
+            return {}
+        try:
+            data = json.loads(meta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _is_original(self, folder: Path) -> bool:
+        return bool(self._meta_of(folder).get("original"))
+
+    def original_backup(self) -> dict[str, Any] | None:
+        """앱이 **처음** 만든 복구 지점 — 적용을 반복해도 _prune 이 지우지 않는다."""
+        if not self.backup_root.is_dir():
+            return None
+        for folder in sorted(self.backup_root.iterdir(), reverse=True):
+            if folder.is_dir() and self._is_original(folder):
+                return {"id": folder.name, **self._meta_of(folder)}
+        return None
+
     def _prune(self, keep: int = KEEP_BACKUPS) -> None:
+        """최근 ``keep`` 개만 남긴다 — 단, 최초 원본(original)은 **절대 지우지 않는다**.
+
+        v2.2.6 — 예전에는 최근 3개만 남겨서 네 번째 적용부터 '앱 쓰기 전 원본'
+        백업이 사라졌고, 그 뒤 '원래대로'는 이미 최적화된 상태로밖에 못 돌아갔다.
+        """
         folders = sorted([d for d in self.backup_root.iterdir() if d.is_dir()], reverse=True)
         for old in folders[keep:]:
+            if self._is_original(old):
+                continue
             shutil.rmtree(old, ignore_errors=True)
 
     # ------------------------------------------------------------ apply
@@ -815,10 +862,25 @@ class DrsManager:
         return self.restore_latest()
 
     def restore_latest(self, *, force: bool = True) -> dict[str, Any]:
+        """'원래대로' — 앱 쓰기 전 원본(original)이 있으면 그걸로 되돌린다.
+
+        v2.2.6 — 예전에는 무조건 가장 최근 백업으로 돌아갔다.  원본 백업이
+        _prune 으로 지워지면 '앱 쓰기 전' 상태로 돌아갈 길이 없었다.
+        """
+        original = self.original_backup()
+        if original:
+            folder = self.backup_root / str(original["id"])
+            # 원본 폴더가 비었으면(파일이 지워졌으면) 최신 백업으로 대신한다.
+            if any((folder / name).exists() for name in DRS_FILES):
+                result = self.restore(str(original["id"]), force=force)
+                result["original"] = True
+                return result
         backups = self.list_backups()
         if not backups:
             raise DrsError("복구 지점이 없습니다 · 먼저 프로필을 적용해 주세요")
-        return self.restore(backups[0]["id"], force=force)
+        result = self.restore(backups[0]["id"], force=force)
+        result["original"] = False
+        return result
 
     # ------------------------------------------------------------ elevation
     def elevate_help(self, mode: str, *, restore: bool = False) -> dict[str, Any]:
@@ -832,12 +894,7 @@ class DrsManager:
 
         result_file = paths.data_dir() / RESULT_FILE
         flag = "--drs-restore" if restore else f'--drs-apply "{mode}"'
-        if getattr(sys, "frozen", False):
-            exe, args = sys.executable, f'{flag} --result "{result_file}"'
-        else:
-            exe = sys.executable
-            script = Path(__file__).resolve().parent.parent / "main.py"
-            args = f'"{script}" {flag} --result "{result_file}"'
+        exe, args = elevated_command(flag, result_file)
         try:
             rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, args, None, 1)  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 - pywin32-less environment

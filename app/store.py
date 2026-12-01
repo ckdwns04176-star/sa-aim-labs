@@ -18,6 +18,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -212,6 +213,13 @@ def _validate_backup(data: dict[str, Any], raw: dict[str, Any] | None = None) ->
 class Store:
     """Thread-safe local store: every mutation rewrites the whole document."""
 
+    # v2.2.6 — 백신 검사·다른 프로세스가 data.json 을 잠깐 잡고 있을 때를 '손상'으로
+    #   오해하지 않도록 읽기는 몇 번 다시 시도하고, 저장(교체)도 잠깐 막히면 다시 한다.
+    READ_RETRIES = 5
+    READ_RETRY_DELAY = 0.2
+    SAVE_RETRIES = 5
+    SAVE_RETRY_DELAY = 0.1
+
     # pywebview walks the js_api object's public attributes and recurses into
     # anything non-callable.  This marker stops that walk at the store.
     _serializable = False
@@ -221,6 +229,7 @@ class Store:
         self.data: dict[str, Any] = {}
         self.load_error: str | None = None
         self._lock = threading.RLock()
+        self._preserve_originals = False
         self.load()
         self._cloud_vault_init()
 
@@ -228,26 +237,41 @@ class Store:
     def load(self) -> dict[str, Any]:
         with self._lock:
             data: dict[str, Any] = {}
+            self._preserve_originals = False
+            raw_text: str | None = None
             if self.path.exists():
                 try:
-                    data = json.loads(self.path.read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:  # corrupted file: keep a copy, start fresh
-                    self.load_error = f"data.json을 읽지 못했습니다 ({exc})"
-                    try:
-                        shutil.copy2(self.path, self.path.with_suffix(".corrupt.json"))
-                    except OSError:
-                        pass
-                    data = {}
+                    raw_text = self._read_data_text()
+                except OSError as exc:
+                    # v2.2.6 — 잠깐 못 읽은 파일을 '손상'으로 보고 빈 상태로 시작하면,
+                    #   다음 save() 가 원본과 .bak 을 모두 빈 데이터로 덮어썼다.
+                    #   여기서는 원본을 그대로 두고, 첫 save 때 보관본을 남긴다.
+                    self.load_error = (f"data.json을 읽지 못했습니다 ({exc}) · "
+                                       "잠시 뒤 다시 열어 보세요 (원본은 그대로 두었습니다)")
+                    self._preserve_originals = True
+            if raw_text is not None:
+                try:
+                    data = json.loads(raw_text)
+                except ValueError as exc:  # corrupted file: try the .bak copy first
+                    backup = self._read_backup()
+                    if backup is not None:
+                        data = backup
+                        self.load_error = ("data.json이 손상되어 백업(data.bak)에서 복구했습니다 · "
+                                           "이전 상태는 .corrupt.json 에 보관됩니다")
+                        self._copy_corrupt()
+                    else:
+                        self.load_error = f"data.json을 읽지 못했습니다 ({exc})"
+                        self._copy_corrupt()
+                        self._preserve_originals = True
+                        data = {}
             if not isinstance(data, dict):
                 # v2.2.4 — `[]`·`"x"`·`42` 처럼 JSON 은 맞지만 객체가 아닌 파일.
                 #   예전에는 _deep_merge(DEFAULTS, data) 가 AttributeError 로 터져
                 #   앱 시작 자체가 실패했다.  손상 파일로 보관하고 기본값으로 시작한다.
                 self.load_error = ("data.json 형식이 올바르지 않습니다 "
                                    f"({type(data).__name__}) · 기본 설정으로 시작합니다")
-                try:
-                    shutil.copy2(self.path, self.path.with_suffix(".corrupt.json"))
-                except OSError:
-                    pass
+                self._copy_corrupt()
+                self._preserve_originals = True
                 data = {}
             self._migrate_scan_cache(data)
             self.data = _deep_merge(DEFAULTS, data)
@@ -259,6 +283,70 @@ class Store:
             if not self.data.get("created_at"):
                 self.data["created_at"] = now_iso()
             return self.data
+
+    def _read_data_text(self) -> str:
+        """data.json 읽기 — 잠깐 잠겨 있으면(백신·다른 프로세스) 몇 번 다시 시도한다."""
+        last: OSError | None = None
+        for attempt in range(self.READ_RETRIES):
+            try:
+                return self.path.read_text(encoding="utf-8")
+            except OSError as exc:
+                last = exc
+                if attempt + 1 < self.READ_RETRIES:
+                    time.sleep(self.READ_RETRY_DELAY)
+        raise last if last is not None else OSError("data.json을 읽지 못했습니다")
+
+    def _read_backup(self) -> dict[str, Any] | None:
+        """``.bak`` 사본 — JSON 손상 때 복구용.  쓸 만한 내용이 아니면 ``None``."""
+        backup = self.path.with_suffix(".bak")
+        try:
+            rows = json.loads(backup.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return rows if isinstance(rows, dict) and rows else None
+
+    def _copy_corrupt(self) -> None:
+        try:
+            shutil.copy2(self.path, self.path.with_suffix(".corrupt.json"))
+        except OSError:
+            pass
+
+    def _preserve_corrupt_originals(self) -> None:
+        """읽지 못해 빈 상태로 시작한 경우 — 첫 저장이 원본을 덮기 전에 따로 보관한다.
+
+        v2.2.6 — ``data.corrupt-<연월일_시분초>.json`` (백업 사본은 ``.bak.json``)
+        """
+        stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        kept: list[str] = []
+        for source, suffix in ((self.path, ".json"), (self.path.with_suffix(".bak"), ".bak.json")):
+            if not source.exists():
+                continue
+            target = self.path.with_name(f"{self.path.stem}.corrupt-{stamp}{suffix}")
+            try:
+                shutil.copy2(source, target)
+                kept.append(target.name)
+            except OSError:
+                continue
+        self._preserve_originals = False
+        if kept:
+            note = f"읽지 못한 원본은 {', '.join(kept)} 로 보관했습니다"
+            if self.load_error and note not in self.load_error:
+                self.load_error = f"{self.load_error} · {note}"
+            elif not self.load_error:
+                self.load_error = note
+
+    def _replace_file(self, tmp: str, target: Path) -> None:
+        """os.replace — 다른 프로세스가 잠깐 잡고 있으면 조금 기다렸다 다시 한다."""
+        last: OSError | None = None
+        for attempt in range(self.SAVE_RETRIES):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError as exc:
+                last = exc
+                if attempt + 1 < self.SAVE_RETRIES:
+                    time.sleep(self.SAVE_RETRY_DELAY)
+        raise last if last is not None else OSError(f"{target} 를 저장하지 못했습니다")
 
     @staticmethod
     def _migrate_scan_cache(raw: dict[str, Any]) -> None:
@@ -275,6 +363,9 @@ class Store:
             self.data["version"] = SCHEMA_VERSION
             self.data["updated_at"] = now_iso()
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self._preserve_originals:
+                # 읽기에 실패해 빈 상태로 시작했을 때는 원본을 먼저 보관한다.
+                self._preserve_corrupt_originals()
             payload = json.dumps(self.data, ensure_ascii=False, indent=2)
             fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".data-", suffix=".tmp")
             try:
@@ -287,7 +378,7 @@ class Store:
                         shutil.copy2(self.path, self.path.with_suffix(".bak"))
                     except OSError:
                         pass
-                os.replace(tmp, self.path)
+                self._replace_file(tmp, self.path)
             finally:
                 if os.path.exists(tmp):
                     try:

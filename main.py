@@ -216,9 +216,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audioeq-restore", action="store_true", help="internal: restore the sound EQ preset elevated")
     parser.add_argument("--nvapi-settings", metavar="FILE", help="internal: apply a JSON list of DRS settings through NVAPI")
     parser.add_argument("--result", metavar="FILE", help="internal: write the elevated result JSON here")
+    parser.add_argument("--data-dir", metavar="DIR",
+                        help="internal: elevated helper uses this data folder (caller's folder)")
     parser.add_argument("--serve", nargs="?", const=8710, type=int, help="dev: serve ui/ over HTTP")
     parser.add_argument("--debug", action="store_true", help="verbose log + devtools")
     args = parser.parse_args(argv)
+    if args.data_dir:
+        # v2.2.6 — UAC 로 다른 관리자 계정에서 승격되면 %APPDATA% 가 그 계정 폴더다.
+        #   일반 실행 쪽이 넘긴 데이터 폴더를 그대로 쓰게 해서 백업·결과·복구가
+        #   같은 폴더를 보도록 한다 (paths.data_dir() 가 이 환경변수를 먼저 본다).
+        os.environ["SA_AL_DATA_DIR"] = str(Path(args.data_dir).expanduser())
 
     if args.netopt_apply or args.netopt_restore or args.audioeq_apply or args.audioeq_restore:
         from app import audioeq, netopt

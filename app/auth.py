@@ -191,14 +191,17 @@ class AccountService:
 
     def _refresh(self) -> tuple[str | None, str | None]:
         cloud = self.store.cloud()
-        session = self.client().refresh(self.store.cloud_tokens().get("refresh_token") or "")
+        session = supabase_sync.refresh_session(self.store, client_factory=self.client)
         cloud.update({"user_id": session.get("user_id") or cloud.get("user_id")})
-        self.store.set_cloud_tokens(session.get("access_token"), session.get("refresh_token"),
-                                    keep=self.store.cloud_keep_login())
         return self.store.cloud_tokens().get("access_token"), cloud.get("user_id")
 
     def refresh_plan(self) -> dict[str, Any]:
-        """로그인 상태면 ``public.subscriptions`` 를 읽어 등급을 갱신한다."""
+        """로그인 상태면 ``public.subscriptions`` 를 읽어 등급을 갱신한다.
+
+        v2.2.6 — 액세스 토큰(1시간)이 만료되면 그 조회가 401 로 죽어 PRO 가
+        free 로 내려앉았다.  401/403 이면 토큰을 한 번 갱신해 다시 읽는다
+        (갱신은 앱 전체 공통 함수·락을 쓴다).
+        """
         token, user_id = self.token()
         if not token or not user_id:
             info = normalize_plan(None)
@@ -210,6 +213,17 @@ class AccountService:
             row = self.client().subscription(token, user_id)
         except Exception as exc:  # noqa: BLE001 - 등급 조회 실패는 free 로 두되 이유를 남긴다
             error = str(exc)
+            status = int(getattr(exc, "status", 0) or 0)
+            if status in (401, 403):
+                try:
+                    session = supabase_sync.refresh_session(
+                        self.store, stale_token=token, client_factory=self.client)
+                    new_token = session.get("access_token")
+                    if new_token:
+                        row = self.client().subscription(new_token, user_id)
+                        error = None
+                except Exception as again:  # noqa: BLE001 - 갱신 실패는 그대로 free
+                    error = str(again)
         info = normalize_plan(row)
         self.store.set_account(info["plan"], info.get("pro_until"),
                                self.store.cloud().get("email"))
