@@ -1114,6 +1114,19 @@ class ScreenshotWatcher:
                 state["pending"] = len(self._pending)
             return state
 
+    def _mark_baseline(self, folder: Path) -> None:
+        """감시를 시작할 때 이미 있던 스샷을 '처리됨'으로 적는다 (지난 스샷 수백 장 방지).
+
+        v2.2.6 — 예전에는 `sorted(..., key=lambda p: p.stat().st_mtime)` 으로 정렬했다.
+        그 정렬 도중 서든·백신이 오래된 스샷을 지우면 `stat()` 이 `OSError` 를 올리고
+        **기준선 등록이 통째로 실패**해, 폴더의 지난 스샷이 전부 '새 파일'이 되어
+        감시를 켜자마자 한꺼번에 분석됐다.  `_candidates()` 처럼 파일별로 `stat` 하고
+        지워진 파일만 건너뛴다.
+        """
+        for path in self._candidates(folder):
+            self.mark_seen(path)
+        self._save_seen()
+
     def start(self) -> bool:
         if self._thread and self._thread.is_alive():
             if not self._stop.is_set():
@@ -1128,10 +1141,7 @@ class ScreenshotWatcher:
             pass
         # 시작 시점에 이미 있던 파일은 건드리지 않는다 (지난 스크린샷 수백 장 방지)
         try:
-            for path in sorted(folder.iterdir(), key=lambda p: p.stat().st_mtime)[-MAX_FILES:]:
-                if path.is_file() and is_image(path):
-                    self.mark_seen(path)
-            self._save_seen()
+            self._mark_baseline(folder)
         except OSError:
             log.debug("f8 baseline scan failed", exc_info=True)
         self._stop = threading.Event()
