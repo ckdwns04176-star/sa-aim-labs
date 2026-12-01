@@ -1874,20 +1874,32 @@ th.sortable.on .ar{opacity:1;color:var(--ac)}
 .scout-sum .sc span{font-size:8.5px;font-weight:800;color:#71829A;letter-spacing:.05em;display:block}
 .scout-sum .sc b{font-family:var(--num);font-size:15px;color:var(--txt)}
 .scout-sum .sc.hl{border-color:var(--ac40);background:var(--ac06)}
-.scout-row{display:grid;grid-template-columns:minmax(0,1.05fr) 152px 152px 72px 62px;gap:8px;align-items:center;
-  padding:7px 9px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12)}
-.scout-row.hd{background:none;border:0;padding:0 9px 2px}
-.scout-row.hd span{font-size:8px;font-weight:800;color:#6E7F95;letter-spacing:.04em;text-align:right}
-.scout-row.hd span.l{text-align:left}
-.scout-row .nm{font-size:11.5px;font-weight:800;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.scout-row .nm small{display:block;font-size:8.5px;color:var(--txt2);font-weight:600}
+/* v2.2.6 — 스카우트 5명 카드: 윗줄 닉네임 / 아랫줄 세부사항(2줄 · 높이 2배) */
+.scout-row{display:flex;flex-direction:column;gap:6px;padding:8px 10px 9px;border-radius:9px;
+  background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);flex:0 0 auto}
+.scout-row.hd{display:flex;flex-direction:row;background:none;border:0;padding:0 9px 1px;gap:8px}
+.scout-row.hd span{font-size:8px;font-weight:800;color:#6E7F95;letter-spacing:.04em;text-align:right;margin-left:auto}
+.scout-row.hd span.l{text-align:left;margin-left:0}
+.sr-top{display:flex;align-items:center;gap:5px;min-width:0}
+.sr-top .nm{display:flex;align-items:center;gap:4px;min-width:0;font-size:12.5px;font-weight:800;color:var(--txt);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sr-top .nm b{font-size:12.5px;font-weight:800;color:#EAF1FB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sr-meta{font-size:9px;font-weight:600;color:#8293A9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sr-top .th{margin-left:auto;height:19px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;
+  padding:0 6px;font-size:9px;font-weight:800;font-family:var(--num);flex:0 0 auto;
+  max-width:62%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sr-bot{display:flex;align-items:center;gap:10px;min-width:0;padding-top:6px;
+  border-top:1px dashed rgba(255,255,255,0.10)}
+.sr-bot .v.mc{display:flex;align-items:baseline;gap:4px;min-width:0;line-height:1.2;flex:1 1 0}
+.sr-bot .v.mc label{flex:0 0 auto;font-size:8px;font-weight:800;letter-spacing:.05em;color:#6E7F95}
+.sr-bot .v.mc b{font-family:'Pretendard',sans-serif;font-size:10px;font-weight:800;color:#E7EEF9;white-space:nowrap}
+.sr-bot .v.mc i{font-family:'Pretendard',sans-serif;font-style:normal;font-size:8.8px;font-weight:700;color:#9FB0C6;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sr-bot .v.mc i::before{content:'· ';color:#4F5D72}
+.sr-bot .sr-wp{display:flex;align-items:center;gap:5px;flex:0 0 auto;margin-left:auto}
+.sr-bot .sr-wp label{font-size:8px;font-weight:800;letter-spacing:.05em;color:#6E7F95}
+.sr-bot .sr-wp i{font-family:'Pretendard',sans-serif;font-style:normal;font-size:8.6px;font-weight:700;color:#7E8FA6;white-space:nowrap}
 .scout-row .v{font-family:var(--num);font-size:11px;font-weight:700;color:#C7D3E4;text-align:right;white-space:nowrap}
-.scout-row .v.mc{display:flex;flex-direction:column;align-items:flex-end;gap:1px;line-height:1.25}
-.scout-row .v.mc b{font-size:9.6px;font-weight:800;color:#E7EEF9;white-space:nowrap}
-.scout-row .v.mc i{font-family:'Pretendard',sans-serif;font-style:normal;font-size:8.6px;font-weight:700;color:#9FB0C6;white-space:nowrap}
-.scout-row .v.mc em{font-family:'Pretendard',sans-serif;font-style:normal;font-size:7.8px;font-weight:700;color:#6E7F95}
-.scout-row .th{height:20px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;
-  font-size:9px;font-weight:800;font-family:var(--num)}
 .scout-row .th.hot{color:#FFD7D5;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.34)}
 .scout-row .th.mid{color:var(--txt);background:var(--ac10);border:1px solid var(--ac22)}
 .scout-row .th.low{color:#9AE6C9;background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.12)}
@@ -2896,6 +2908,9 @@ body.ad-off .mask{right:0;bottom:0}
 .mb-map-hd .sp{flex:1}
 .mb-map-hd .tm{font-family:var(--num);font-size:10px;font-weight:800;color:#C7D3E3}
 .mb-map-hd .tm i{font-style:normal;color:#7C8AA0;font-weight:700}
+.mb-own{height:16px;padding:0 5px;border-radius:4px;display:inline-flex;align-items:center;
+  font-size:8.5px;font-weight:800;letter-spacing:-.01em;color:#C7D3E3;
+  background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14)}
 .mb-map-list{flex:1;min-height:0;display:flex;flex-direction:column;padding:5px;gap:5px}
 .mb-map-row{flex:1;min-height:0;display:grid;grid-template-columns:132px minmax(0,1fr) 104px;
   align-items:center;gap:10px;padding:4px 9px 4px 4px;border-radius:9px;
@@ -3184,7 +3199,12 @@ body.ad-off .mask{right:0;bottom:0}
 /* 내전 팀 짜기 — 왼쪽 후보 목록 / 오른쪽 블루·레드 팀 */
 .bal-grid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,.72fr) minmax(0,1.28fr);gap:12px}
 .bal-left{min-width:0;min-height:0;display:flex;flex-direction:column;gap:7px}
-.bal-left #balance-members{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:5px}
+/* v2.2.6 — 후보 목록은 테두리·배경이 있는 단독 박스 안에서만 휠 스크롤 */
+.bal-box{flex:1;min-height:0;display:flex;flex-direction:column;border-radius:11px;padding:8px;
+  background:rgba(7,11,19,.45);border:1px solid rgba(255,255,255,.12);overflow:hidden}
+.bal-box #balance-members{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding-right:3px}
+.bal-box #balance-members::-webkit-scrollbar{width:6px}
+.bal-box #balance-members::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18);border-radius:6px}
 .bal-right{min-width:0;min-height:0;display:flex;flex-direction:column;gap:9px}
 .bal-right #balance-result{flex:1;min-height:0;display:flex;flex-direction:column;gap:9px}
 .bal-team{border-radius:11px;padding:11px 13px;background:rgba(7,11,19,.55)}
@@ -3800,25 +3820,24 @@ body.ad-off .mask{right:0;bottom:0}
         </div>
 
         <!-- ===== 시스템 최적화 ===== -->
-        <div id="util-pane-system" hidden style="display:flex;flex-direction:column;gap:10px;flex:1;min-height:0">
-        <div class="utils" style="display:flex;gap:10px;align-items:stretch;flex:1;min-height:0">
+        <div id="util-pane-system" hidden style="display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;overflow-y:auto">
+        <div class="utils" style="display:flex;gap:10px;align-items:flex-start;flex:0 0 auto">
           <div class="util-col" style="flex:1;min-width:0">
-            <!-- nvidia -->
-            <div class="card util-card nv" style="flex:1.15;min-height:0">
-              <div class="card-hd" style="padding-bottom:1px">
-                <div style="min-width:0"><div class="card-title"><span class="bar"></span>그래픽 최적화</div></div>
-                <button class="btn-tiny" id="nv-restore" title="적용 전 엔비디아 설정으로 되돌립니다" style="flex:0 0 auto">기본값 복구</button>
-              </div>
-              <div class="util-hold" style="align-items:center;justify-content:center;padding:8px 14px 14px">
-                <div class="util-row nv-single" data-prof="rifle" style="flex:0 0 auto;min-height:0;border:0;background:none;box-shadow:none;padding:0;justify-content:center">
-                  <div class="util-ic" style="width:52px;height:52px;flex:0 0 52px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="width:24px;height:24px;color:var(--txt)"><use href="#i-bolt"/></svg></div>
-                  <button class="ubtn" data-apply="rifle" style="height:42px;padding:0 34px;font-size:13px;margin-left:14px">적용</button>
+            <!-- nvidia — v2.2.6 번개 아이콘 오른쪽에 제목 복원 · 카드는 콤팩트 높이 -->
+            <div class="card util-card nv" style="flex:0 0 auto">
+              <div class="util-row nv-single" data-prof="rifle" style="flex:0 0 auto;min-height:0;padding:11px 12px;display:flex;align-items:center;gap:11px">
+                <div class="util-ic" style="width:46px;height:46px;flex:0 0 46px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="width:22px;height:22px;color:var(--txt)"><use href="#i-bolt"/></svg></div>
+                <div style="min-width:0;flex:1">
+                  <div class="card-title"><span class="bar"></span>그래픽 최적화</div>
+                  <div class="util-desc">라플·스나 공용 프로필</div>
                 </div>
+                <button class="ubtn" data-apply="rifle" title="적용 전 엔비디아 설정으로 되돌릴 수 있게 보관합니다" style="height:34px;padding:0 22px;font-size:12.5px;flex:0 0 auto">적용</button>
+                <button class="btn-tiny" id="nv-restore" title="적용 전 엔비디아 설정으로 되돌립니다" style="flex:0 0 auto">기본값 복구</button>
               </div>
             </div>
 
             <!-- v2.0.7 — 네트워크 핑 · 반응 최적화 -->
-            <div class="card util-card" id="net-card" style="flex:1.25;min-height:0">
+            <div class="card util-card" id="net-card" style="flex:0 0 auto">
               <div class="card-hd" style="padding-bottom:0">
                 <div><div class="card-title"><span class="bar"></span>네트워크 핑 · 반응</div></div>
               </div>
@@ -3832,7 +3851,7 @@ body.ad-off .mask{right:0;bottom:0}
             </div>
 
             <!-- backup -->
-            <div class="card util-card" id="bk-card" style="flex:1;min-height:0">
+            <div class="card util-card" id="bk-card" style="flex:0 0 auto">
               <div class="card-hd" style="padding-bottom:1px">
                 <div><div class="card-title"><span class="bar"></span>기록 백업 · 복원</div></div>
               </div>
@@ -3847,7 +3866,7 @@ body.ad-off .mask{right:0;bottom:0}
 
           <div class="util-col" style="flex:1;min-width:0">
             <!-- power plan + game mode -->
-            <div class="card util-card" id="perf-card" style="flex:1;min-height:0">
+            <div class="card util-card" id="perf-card" style="flex:0 0 auto">
               <div class="card-hd" style="padding-bottom:0">
                 <div><div class="card-title"><span class="bar"></span>고성능 전원 + 게임 모드</div></div>
               </div>
@@ -3863,7 +3882,7 @@ body.ad-off .mask{right:0;bottom:0}
             </div>
 
             <!-- windows aim -->
-            <div class="card util-card" id="util-aim" style="flex:1;min-height:0">
+            <div class="card util-card" id="util-aim" style="flex:0 0 auto">
               <div class="card-hd" style="padding-bottom:1px">
                 <div><div class="card-title"><span class="bar"></span>윈도우 에임 유틸</div></div>
               </div>
@@ -3880,7 +3899,7 @@ body.ad-off .mask{right:0;bottom:0}
             </div>
 
             <!-- v2.0.7 — 사플(발소리) 강조 EQ -->
-            <div class="card util-card" id="eq-card" style="flex:2;min-height:0">
+            <div class="card util-card" id="eq-card" style="flex:0 0 auto">
               <div class="card-hd" style="padding-bottom:0">
                 <div><div class="card-title"><span class="bar"></span>사플(발소리) 강조 EQ</div></div>
               </div>
@@ -4372,7 +4391,7 @@ body.ad-off .mask{right:0;bottom:0}
         </div>
         <div class="bal-grid">
           <div class="bal-left">
-            <div id="balance-members"></div>
+            <div class="bal-box"><div id="balance-members"></div></div>
           </div>
           <div class="bal-right">
             <div id="balance-result"></div>
@@ -5695,7 +5714,7 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
       <div class="mb-mw"><b>${isFinite(win) ? mbPct(win) : '—'}</b><i>${games ? games + '판' : '—'}</i></div>
     </div>`;
   }
-  function mbMapPanel(kind, picks) {
+  function mbMapPanel(kind, picks, maps) {
     const strong = kind === 'strong';
     const color = strong ? '#2DD4BF' : '#FF6B6B';
     const soft = strong ? 'rgba(45,212,191,.10)' : 'rgba(255,107,107,.10)';
@@ -5704,13 +5723,15 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
       ? mbPct(list.reduce((s, m) => s + (Number(m && m.win) || 0), 0) / list.length)
       : '—';
     const games = list.reduce((s, m) => s + (Number(m && m.games) || 0), 0);
+    const basis = (maps && maps.basis) || '';
+    const own = basis === 'me' ? '<span class="mb-own" title="같이 읽힌 팀원의 병영수첩이 아직 없어 내 100판 맵 전적으로 계산했습니다">내 기록 기준</span>' : '';
     const rows = list.length
       ? list.map((m, i) => mbMapRow(m, i, color)).join('')
-      : '<div class="mb-map-empty">아직 판수가 쌓이지 않았습니다<br>5판 이상인 맵부터 집계합니다</div>';
+      : '<div class="mb-map-empty">아직 판수가 쌓이지 않았습니다<br>3판 이상인 맵부터 집계합니다 · 병영수첩을 한 번 열면 채워집니다</div>';
     return `<div class="mb-map-panel" style="--mb-map:${color};--mb-soft:${soft}">
       <div class="mb-map-hd">
         <span class="bar"></span><b>${strong ? '강한 맵 TOP 3' : '약한 맵 TOP 3'}</b>
-        <span class="sub">${strong ? '이겨주는 맵 — 먼저 픽' : '지는 맵 — 밴 후보'}</span>
+        <span class="sub">${strong ? '이겨주는 맵 — 먼저 픽' : '지는 맵 — 밴 후보'}</span>${own}
         <span class="sp"></span>
         <span class="tm">평균 ${avg} <i>· ${games}판</i></span>
       </div>
@@ -5726,7 +5747,7 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     const cards = players.map((p, i) => mbCard(p, i));
     while (cards.length < 5) cards.push(mbCardEmpty(cards.length));
     return `<div class="mb-five">${cards.join('')}</div>
-      <div class="mb-maps">${mbMapPanel('strong', maps.picks)}${mbMapPanel('weak', maps.bans)}</div>`;
+      <div class="mb-maps">${mbMapPanel('strong', maps.picks, maps)}${mbMapPanel('weak', maps.bans, maps)}</div>`;
   }
   function mbEmptyHtml(title, sub) {
     return `<div class="mb-empty"><b>${escAttr(title)}</b><span>${escAttr(sub)}</span></div>`;

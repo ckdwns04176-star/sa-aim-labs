@@ -40,6 +40,9 @@ from v224_audit import (  # noqa: E402
     test_v224_m3_cloud_pull_lock, test_v224_m4_refine_quality, test_v224_m5_update_rollback,
     test_v224_m6_restore_keeps_backup, test_v224_m7_backup_after_save,
     test_v224_m8_ratio_guard, test_v224_m9_case_insensitive_cache, test_v224_ui_audit)
+from v226_ui import (  # noqa: E402
+    test_v226_f8_lobby_maps, test_v226_ui_match5_maps, test_v226_ui_opt_compact,
+    test_v226_ui_scout_and_balance)
 
 SHOTS = ROOT / "tests" / "shots"
 SHOTS.mkdir(parents=True, exist_ok=True)
@@ -4895,6 +4898,14 @@ def main() -> int:
         import traceback
         traceback.print_exc()
         check("test_v224_ui_audit 실행", False, str(exc))
+    for fn in (test_v226_f8_lobby_maps, test_v226_ui_opt_compact,
+               test_v226_ui_scout_and_balance, test_v226_ui_match5_maps):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
     try:
         shots = test_ui()
         print("screenshots:", len(shots))

@@ -2311,20 +2311,29 @@
     return parts.length > 1 ? head + ' ' + parts.slice(1).join(' ') : head;
   }
 
+  /* 2줄 카드용 짧은 티어 — '그랜드마스터'만 '그마'로 줄이고 나머지는 그대로 */
+  function compactTier(name) {
+    const text = String(name == null ? '' : name).trim();
+    if (!text) return '언랭크';
+    return text.replace(/^그랜드마스터/, '그마').replace(/^언랭크$/, '언랭');
+  }
+
   /* 한 모드(솔로/파티) 랭크 칸 — 티어 · RP · 승률 · K/D */
-  function scoutModeCell(stats, fallbackTier, fallbackRp) {
+  function scoutModeCell(stats, fallbackTier, fallbackRp, label) {
     const st = stats || {};
     const games = Number(st.games || 0);
     const rp = Number(st.rp != null ? st.rp : (fallbackRp || 0)) || 0;
     const tier = st.tier || fallbackTier || (rp > 0 ? '' : '언랭크');
+    /* v2.2.6 — 2줄 카드의 아랫줄에 솔로·파티·무기가 같이 들어가도록 티어는 약어로 */
+    const tierText = compactTier(tier || '언랭크');
     const win = st.win == null ? null : Number(st.win);
     const kd = st.kd == null ? null : Number(st.kd);
-    const line1 = `${esc(tier || '언랭크')}${rp > 0 ? ` · <span style="color:#7E8FA6">${n0(rp)} RP</span>` : ''}`;
+    const line1 = `${esc(tierText)}${rp > 0 ? ` · <span style="color:#7E8FA6">${n0(rp)}</span>` : ''}`;
     const line2 = games
       ? `${win == null ? '승률 —' : `승률 ${n0(win, 1)}%`}${kd == null ? '' : ` · K/D ${n0(kd, 1)}%`}`
       : '최근 표본 없음';
     const tip = games ? `최근 ${games}판 기준` : '최근 랭크전 표본이 없습니다';
-    return `<div class="v mc" title="${escAttr(tip)}"><b>${line1}</b><i>${line2}</i></div>`;
+    return `<div class="v mc" title="${escAttr(tip)}">${label ? `<label>${esc(label)}</label>` : ''}<b>${line1}</b><i>${line2}</i></div>`;
   }
 
   function renderScout(res) {
@@ -2341,33 +2350,37 @@
       if (!rows.length) {
         table.innerHTML = '<div class="empty">상대 닉네임을 입력하고 <b>조회</b>를 누르면 비교표가 나옵니다</div>';
       } else {
-        const head = `<div class="scout-row hd"><span class="l">상대</span><span>솔로 랭크</span><span>파티 랭크</span><span>무기</span><span>위협</span></div>`;
+        const head = `<div class="scout-row hd"><span class="l">상대</span><span>솔로 · 파티 랭크 / 무기</span></div>`;
         const coreNames = new Set((team.snipers || []).map((s) => s.name));
         const body = rows.map((r) => {
           if (r.error) {
             return `<div class="scout-row" style="border-color:rgba(239,68,68,.28)">
-              <div class="nm">${esc(r.name)}<small style="color:#F7AFAE">${esc(r.error)}</small></div>
-              <div class="v">—</div><div class="v">—</div><div class="v">—</div><div class="v">—</div></div>`;
+              <div class="sr-top"><div class="nm"><b>${esc(r.name)}</b></div>
+                <span class="th hot">${esc(r.error)}</span></div></div>`;
           }
           const w = r.weapon || {};
           const core = coreNames.has(r.name);
           const styleDesc = (r.style && r.style.desc) || '';
+          const form = `최근 ${r.form && r.form.games ? n0(r.form.games) : n0(r.games)}판 폼${r.form && r.form.streak >= 2 ? ' · ' + n0(r.form.streak) + '연승' : ''}`;
           return `<div class="scout-row"${core ? ' style="border-color:rgba(56,189,248,.34);background:rgba(56,189,248,.06)"' : ''}>
-            <div class="nm">
-              <div style="display:flex;align-items:center;gap:4px;min-width:0">
-                <b style="font-size:11.5px;font-weight:800;color:#EAF1FB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}</b>
+            <div class="sr-top">
+              <div class="nm">
+                <b>${esc(r.name)}</b>
                 ${core ? '<span style="flex:0 0 auto;font-size:7.6px;color:#A9E5F8;font-weight:800;border:1px solid rgba(56,189,248,.32);border-radius:3px;padding:0 3px">핵심 스나</span>' : ''}
                 ${r.style ? `<span style="flex:0 0 auto;font-size:7.6px;color:#FCD9A0;font-weight:800;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.24);border-radius:3px;padding:0 3px" title="${escAttr(styleDesc)}">${esc(r.style.emoji || '')} ${esc(r.style.label || '')}</span>` : ''}
               </div>
-              <small style="display:block;margin-top:2px">${r.clan && r.clan !== '-' ? esc(r.clan) + ' 클랜 · ' : ''}최근 ${r.form && r.form.games ? n0(r.form.games) : n0(r.games)}판 폼${r.form && r.form.streak >= 2 ? ' · ' + n0(r.form.streak) + '연승' : ''}</small>
+              <span class="sr-meta">${r.clan && r.clan !== '-' ? esc(r.clan) + ' 클랜 · ' : ''}${form}</span>
+              <span class="th ${thCls(r.threat)}">${n0(r.threat)} · ${esc(r.threat_label || '')}</span>
             </div>
-            ${scoutModeCell(r.solo_stats, r.solo_tier, r.solo)}
-            ${scoutModeCell(r.party_stats, r.party_tier, r.party)}
-            <div class="v" style="text-align:right">
-              <button class="btn-tiny" data-role="${escAttr(r.name)}" title="클릭해서 역할을 스나 ↔ 라플 로 바꿉니다" style="height:18px;font-size:8.5px;padding:0 5px">${esc(w.manual ? w.label : (w.estimate || w.label || '—'))}</button>
-              <br><span style="font-size:8px;color:#7E8FA6;white-space:nowrap">스나 K/D ${w.sniper_kd == null ? '—' : n0(w.sniper_kd, 1)}% · 라플 K/D ${w.assault_kd == null ? '—' : n0(w.assault_kd, 1)}%</span>
+            <div class="sr-bot">
+              ${scoutModeCell(r.solo_stats, r.solo_tier, r.solo, '솔로')}
+              ${scoutModeCell(r.party_stats, r.party_tier, r.party, '파티')}
+              <div class="sr-wp" title="스나 K/D ${w.sniper_kd == null ? '—' : n0(w.sniper_kd, 1)}% · 라플 K/D ${w.assault_kd == null ? '—' : n0(w.assault_kd, 1)}% · 클릭해서 스나 ↔ 라플">
+                <label>무기</label>
+                <button class="btn-tiny" data-role="${escAttr(r.name)}" title="클릭해서 역할을 스나 ↔ 라플 로 바꿉니다" style="height:18px;font-size:8.5px;padding:0 5px">${esc(w.manual ? w.label : (w.estimate || w.label || '—'))}</button>
+                <i>스나 ${w.sniper_kd == null ? '—' : n0(w.sniper_kd, 1)} · 라플 ${w.assault_kd == null ? '—' : n0(w.assault_kd, 1)}</i>
+              </div>
             </div>
-            <div style="text-align:right"><span class="th ${thCls(r.threat)}">${n0(r.threat)} · ${esc(r.threat_label || '')}</span></div>
           </div>`;
         }).join('');
         table.innerHTML = head + body;
