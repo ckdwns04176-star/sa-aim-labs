@@ -51,7 +51,6 @@ DEFAULTS: dict[str, Any] = {
     "settings": {
         "nickname": "",
         "auto_sync": True,
-        "hotkey_enabled": True,
         "onboarded": False,
         "goals": {"win": 55.0, "kd": 60.0, "dmg": 1400, "rp": 4000},
         "supabase": {"url": DEFAULT_URL, "anon_key": DEFAULT_ANON_KEY},

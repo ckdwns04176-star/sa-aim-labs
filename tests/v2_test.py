@@ -532,7 +532,7 @@ def test_ui() -> list[str]:
         # 설정 1페이지 (v2.2.3) — 왼쪽 메뉴는 섹션 앵커로 건너뛴다
         page.evaluate("()=>document.getElementById('settings-mask').classList.add('show')")
         page.wait_for_timeout(250)
-        for tab, needle in (("api", "set-nick"), ("f8", "set-f8-dir"), ("run", "set-goal-win"),
+        for tab, needle in (("api", "set-theme"), ("f8", "set-f8-dir"), ("run", "set-goal-win"),
                             ("cloud", "auth-open"), ("more", "backup")):
             page.click(f'#set-tabs [data-set-tab="{tab}"]')
             page.wait_for_timeout(300)
@@ -559,16 +559,15 @@ def test_ui() -> list[str]:
         page.query_selector("#auth-mask .modal").screenshot(path=str(path))
         shots.append(str(path))
         page.evaluate("()=>document.getElementById('auth-mask').classList.remove('show')")
-        # 듀오 A+B
-        page.evaluate("()=>AL.openDuoBetween('상대에이스','상대스나')")
-        page.wait_for_timeout(450)
-        calls = page.evaluate("()=>window.__CALLS.map(c=>c[0])")
-        duo_ok = page.evaluate("()=>document.querySelectorAll('#cmp-result .duo-card').length")
-        check("UI: 듀오 → duo_between 호출", "duo_between" in calls, str(calls[-4:]))
-        check("UI: 듀오 결과 카드 2장", duo_ok == 2, str(duo_ok))
-        path = SHOTS / "v2-100-duo.png"
-        page.query_selector("#compare-mask .modal").screenshot(path=str(path))
-        shots.append(str(path))
+        # v2.2.5 — 타인 A+B 시너지는 기능째 삭제 (입력칸·모달 진입점 없음)
+        check("UI(v2.2.5): 타인 A+B 진입점 없음",
+              page.evaluate("()=>typeof AL.openDuoBetween") == "undefined"
+              and page.evaluate("()=>document.querySelectorAll('#cmp-left,#cmp2-left').length") == 0)
+        # 순위표 1:1 비교 모달은 그대로 (행 클릭 → showCompare)
+        page.evaluate("()=>AL.showCompare && AL.showCompare({me:{name:'나'},friend:{name:'친구'},rows:[],score:{me:1,friend:2}})")
+        page.wait_for_timeout(300)
+        check("UI(v2.2.5): 1:1 비교 모달은 남음",
+              page.evaluate("()=>document.getElementById('compare-mask').classList.contains('show')") is True)
         page.evaluate("()=>document.getElementById('compare-mask').classList.remove('show')")
         page.evaluate("()=>{document.querySelectorAll('.screen').forEach(s=>{s.hidden=(s.id!=='s-home')}); if(window.drawHome) drawHome();}")
         page.wait_for_timeout(300)
@@ -816,15 +815,11 @@ def test_ui_v201() -> None:
         check("UI: 전술 도구 단일 메뉴 없음",
               page.eval_on_selector_all('.nav-item[data-screen="utils"]', "els=>els.length") == 0)
 
-        # v2.0.4 — 내 계정 3칸 (홈)
-        acc_slots = page.eval_on_selector_all('#home-accounts .acct-slot', "els=>els.length")
-        acc_names = page.eval_on_selector_all('#home-accounts .acct-slot .acct-name',
-                                              "els=>els.map(e=>e.textContent.trim())")
-        acc_w = page.evaluate("()=>Math.round(document.getElementById('home-accounts').getBoundingClientRect().width)")
-        check("UI: 홈 계정 슬롯 3칸", acc_slots == 3, str(acc_slots))
-        check("UI: 계정 2개 + 빈 칸", acc_names[:2] == ["스나이퍼01", "시티캣"] and acc_names[2] == "계정 추가",
-              str(acc_names))
-        check("UI: 홈 계정 줄이 히어로 안에 들어감", acc_w <= 560, str(acc_w))
+        # v2.2.5 — 홈의 계정 1·2·3 바는 없앴다 (병영수첩에서만 등록·전환)
+        home_acct = page.evaluate("()=>document.querySelectorAll('#home-accounts').length")
+        check("UI(v2.2.5): 홈 계정 바 없음", home_acct == 0, str(home_acct))
+        home_sub = page.evaluate("()=>{const e=document.querySelector('.hm-sub');return e?getComputedStyle(e).display:'NONE'}")
+        check("UI(v2.2.5): 홈 제목 아래 부제 숨김", home_sub == "none", home_sub)
         for name, want_screen, want_tab in (("barracks", "s-barracks", None), ("maps", "s-maps", None),
                                             ("leaderboard", "s-leaderboard", None),
                                             ("scout", "s-utils", "scout"), ("duo", "s-utils", "duo"),
@@ -893,13 +888,11 @@ def test_ui_v201() -> None:
         page.click('#set-theme [data-theme-key="coral"]')
         page.wait_for_timeout(400)
 
-        check("UI: 설정 닉네임 칸 보임",
-              page.evaluate("()=>{const e=document.getElementById('set-nick');const r=e.getBoundingClientRect();return r.width>0&&r.height>0}") is True)
-        page.fill("#set-nick", "휴가중.")
-        page.click('[data-act="save-nick"]')
-        page.wait_for_timeout(500)
-        calls = page.evaluate("()=>window.__CALLS.map(c=>c[0])")
-        check("UI: 닉네임 저장 → save_settings", "save_settings" in calls, str(calls[-3:]))
+        # v2.2.5 — 설정의 서든어택 닉네임 칸은 없앴다 (병영수첩 1·2·3 슬롯에서 등록)
+        check("UI(v2.2.5): 설정에 닉네임 칸 없음",
+              page.evaluate("()=>!document.getElementById('set-nick')") is True)
+        check("UI(v2.2.5): 설정에 단축키 행 없음",
+              "단축키" not in page.inner_text("#set-more"))
         page.evaluate("()=>document.getElementById('settings-mask').classList.remove('show')")
 
         page.click("#win-close")
@@ -1203,10 +1196,11 @@ def test_v203_shutdown() -> None:
 
 
 def test_v205_nvidia_single() -> None:
-    """v2.0.5 — 엔비디아 그래픽 최적화 버튼 하나(서든어택 그래픽 최적화).
+    """v2.2.5 — 그래픽 최적화 카드는 제목 + [적용] + [기본값 복구] 만 남는다.
 
-    라플·스나 팩의 suddenattack.exe 값이 같아 화면 버튼을 하나로 합쳤다.
-    API(apply_nvidia_profile)는 rifle / sniper 를 그대로 받는다(하위 호환).
+    v2.0.5 에서 라플·스나 팩을 '서든어택 그래픽 최적화' 버튼 하나로 합쳤고,
+    v2.2.5 UI 다이어트에서 제목을 '그래픽 최적화'로 줄이며 설명·배지·단계 안내·
+    변경 내역 목록·백업 날짜·적용 현황 요약을 모두 걷어냈다.
     """
     from app import drs, nvidia
     from playwright.sync_api import sync_playwright
@@ -1222,9 +1216,14 @@ def test_v205_nvidia_single() -> None:
     bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
     check("v2.0.5: 적용 버튼 1개", html.count('data-apply="rifle"') == 1 and 'data-apply="sniper"' not in html)
     check("v2.0.5: 옛 두 버튼 이름 제거", "라플 최적화" not in html and "스나 최적화" not in html)
-    check("v2.0.5: 합친 버튼 문구", "서든어택 그래픽 최적화" in html)
-    check("v2.0.5: 바뀐 내역은 통합 이름으로",
-          "(mode==='rifle'||mode==='sniper')?'서든어택 그래픽 최적화'" in html)
+    check("v2.2.5: 카드 제목은 '그래픽 최적화'", '<span class="bar"></span>그래픽 최적화</div>' in html)
+    check("v2.2.5: 카드 부제·배지·단계 안내 제거",
+          'class="nv-mix"' not in html and 'class="nv-steps"' not in html
+          and 'class="nv-guide' not in html
+          and 'id="nv-last"' not in html and 'id="nv-chip"' not in html
+          and 'id="nv-changes-btn"' not in html)
+    check("v2.2.5: 적용 현황 요약 줄 삭제", 'id="opt-summary"' not in html and "sum-nv" not in html)
+    check("v2.2.5: 기본값 복구는 카드 머리에 남김", 'id="nv-restore"' in html)
     check("v2.0.5: 브리지도 rifle/sniper 만 허용",
           "if (!['rifle', 'sniper'].includes(String(mode))) mode = 'rifle';" in bridge)
 
@@ -1250,34 +1249,27 @@ def test_v205_nvidia_single() -> None:
 
         apply_btns = page.eval_on_selector_all("#s-utils .util-card.nv [data-apply]", "els=>els.length")
         check("UI: 엔비디아 적용 버튼 1개", apply_btns == 1, str(apply_btns))
-        names = page.eval_on_selector_all("#s-utils .util-card.nv .util-name", "els=>els.map(e=>e.textContent.trim())")
-        check("UI: 버튼 이름 = 서든어택 그래픽 최적화", names == ["서든어택 그래픽 최적화"], str(names))
-        check("UI: 적용 전 배지", page.eval_on_selector("#nv-chip", "e=>e.textContent.trim()") == "적용 전")
-        check("UI: 적용 개수 / 1", "/ 1" in page.eval_on_selector("#util-sum", "e=>e.textContent"))
-        sub = page.eval_on_selector("#s-utils .util-card.nv .card-sub", "e=>e.textContent")
-        check("UI: 서든어택 전용 안내 문구 유지", "suddenattack.exe" in sub and "다른 게임 설정은 그대로" in sub, sub)
-        guide = page.eval_on_selector("#s-utils .util-card.nv", "e=>e.innerText")
-        check("UI: 변경 내역·복구 지점 유지", "변경 내역" in guide and "복구 지점" in guide)
+        title = page.eval_on_selector("#s-utils .util-card.nv .card-title", "e=>e.textContent.trim()")
+        check("UI: 카드 제목 = 그래픽 최적화", title == "그래픽 최적화", title)
+        check("UI: 적용 개수 배지 없음", page.evaluate("()=>document.querySelectorAll('#util-sum,#nv-chip,#opt-summary').length") == 0)
+        card_text = page.eval_on_selector("#s-utils .util-card.nv", "e=>e.innerText")
+        check("UI: 군더더기 문구 없음",
+              all(t not in card_text for t in ("suddenattack.exe", "프로필에 들어가는 값", "변경 내역",
+                                               "복구 지점", "백업", "마지막 적용")), card_text.replace("\n", " ")[:120])
         card_h = page.evaluate("()=>Math.round(document.querySelector('#s-utils .util-card.nv').getBoundingClientRect().height)")
-        right_h = page.evaluate("""()=>{const b=document.getElementById('bk-card').getBoundingClientRect();
-          return Math.round(b.bottom - document.querySelector('#s-utils .util-card.nv').getBoundingClientRect().top)}""")
-        check("UI: 카드가 빈 공간 없이 오른쪽 열과 높이 균형", card_h >= 260 and abs(card_h - right_h) <= 24,
-              f"card={card_h} right={right_h}")
+        check("UI: 그래픽 카드가 한 화면에 들어감", 60 <= card_h <= 420, str(card_h))
         page.query_selector("#s-utils").screenshot(path=str(SHOTS / "v205-utils.png"))
 
         page.click("#s-utils .util-card.nv [data-apply]")
         page.wait_for_timeout(600)
         calls = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='apply_nvidia').map(c=>c[1])")
         check("UI: 버튼 → apply_nvidia_profile('rifle') 한 번", calls == ["rifle"], str(calls))
-        check("UI: 클릭 → 적용됨 배지", page.eval_on_selector("#nv-chip", "e=>e.textContent.trim()") == "적용됨")
-        check("UI: 클릭 → 행 상태 적용됨",
-              page.eval_on_selector("#s-utils .util-card.nv .ustate[data-state]", "e=>e.textContent.trim()") == "적용됨")
-        check("UI: 적용 개수 1 / 1", "1 / 1" in page.eval_on_selector("#util-sum", "e=>e.textContent"))
-        check("UI: v2.0.5 클릭 오류 없음", not errors, str(errors[:3]))
+        check("UI: 적용 후에도 오류 없음", not errors, str(errors[:3]))
         page.evaluate("()=>document.getElementById('changes-mask')?.classList.remove('show')")
         page.wait_for_timeout(250)
         page.query_selector("#s-utils").screenshot(path=str(SHOTS / "v205-utils-applied.png"))
         browser.close()
+
 
 def test_v206_api_savings() -> None:
     """v2.0.6 — API 호출 절감: 토스트 기본 꺼짐 · 60초 메모리 캐시 · 창 숨김 시 자동 최신화 스킵.
@@ -1532,7 +1524,7 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.2.2: 버전 2.2.2", paths_mod.APP_VERSION == "2.2.2", paths_mod.APP_VERSION)
+    check("v2.2.5: 버전 2.2.5", paths_mod.APP_VERSION == "2.2.5", paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -2775,8 +2767,8 @@ def test_v210_f8_ui() -> None:
         page.click('#set-tabs [data-set-tab="f8"]')
         page.wait_for_timeout(400)
         pane = page.inner_text("#set-f8")
-        check("F8 UI: 설정에 F8 스크린샷 칸", "F8 스크린샷" in pane and "감시 폴더" in pane, pane[:80])
-        check("F8 UI: 감시 폴더 입력칸", page.evaluate("()=>!!document.querySelector('#set-f8-dir')") is True)
+        check("F8 UI: 설정에 F8 스크린샷 칸", "F8 스크린샷" in pane and "스크린샷 폴더" in pane, pane[:80])
+        check("F8 UI: 스크린샷 폴더 입력칸", page.evaluate("()=>!!document.querySelector('#set-f8-dir')") is True)
         check("F8 UI: 버그·건의 버튼", page.evaluate("()=>!!document.querySelector('#set-f8 [data-act=\"feedback\"]')") is True)
         page.screenshot(path=str(SHOTS / "v210-settings-f8.png"))
         # v2.2.3 — '지금 분석'은 설정에서 빠지고 매치 보드 툴바로 옴
@@ -2795,7 +2787,7 @@ def test_v210_f8_ui() -> None:
         page.evaluate("()=>document.getElementById('settings-mask').classList.add('show')")
         page.click('#set-tabs [data-set-tab="f8"]')
         page.wait_for_timeout(300)
-        # 감시 폴더 저장 → f8_set_dir 호출
+        # 스크린샷 폴더 저장 → f8_set_dir 호출
         page.fill("#set-f8-dir", "D:/ScreenShot")
         page.evaluate("()=>document.querySelector('#set-f8 [data-act=\"f8-save\"]').click()")
         page.wait_for_timeout(600)
@@ -2966,10 +2958,9 @@ def test_v210_ui_matchboard() -> None:
 
         page.click('#mb-mode button[data-mode="lobby"]')
         page.wait_for_timeout(400)
-        page.click("#mb-sample")
-        page.wait_for_timeout(400)
         body = page.inner_text("#mb-lobby")
-        check("매치보드 UI: 샘플 채우기", "스나이퍼01" in body and "최근 5판" in body)
+        check("매치보드 UI: 샘플 채우기 버튼 없음(v2.2.5)", page.evaluate("()=>document.querySelectorAll('#mb-sample').length") == 0)
+        check("매치보드 UI: 대기실 보드 렌더", "최근 5판" in body, body[:60])
         copy = page.evaluate("()=>window.MatchBoard.copyText()")
         check("매치보드 UI: 카톡·디코 복사 문구", "[SA LABS · 대기실 5인]" in copy
               and "솔로" in copy and "파티" in copy and "강한 맵" in copy
@@ -3385,8 +3376,9 @@ def test_v220_ui_ocr() -> None:
     check("v220 UI: 자동 / Windows 선택지", "자동(PaddleOCR 우선)" in bridge and "Windows OCR" in bridge)
     check("v220 UI: 엔진 저장 버튼", 'data-act="ocr-engine-save"' in bridge
           and "ocr_engine: value" in bridge)
-    check("v220 UI: 엔진 상태 안내", "PaddleOCR" in bridge and "모델" in bridge)
-    check("v220 UI: 자동 설명 문구", "Windows OCR" in bridge and "넘어갑니다" in bridge)
+    check("v220 UI: 엔진 상태 안내", "PaddleOCR" in bridge and "ocrChoices" in bridge)
+    # v2.2.5 — 설정 항목 아래 회색 설명 글씨를 모두 지웠다(사용자 지시)
+    check("v220 UI: 설명 글씨 없음(v2.2.5)", "넘어갑니다" not in bridge and "기본은 <b>자동" not in bridge)
 
 
 # ======================================================================
@@ -4212,9 +4204,11 @@ def test_v222_nick_input() -> None:
           str(store.accounts_state()))
 
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-    for el in ("lb-nick", "duo-nick", "onb-nick", "cmp-left", "cmp-right", "scout-nicks"):
+    # v2.2.5 — 타인 A+B 시너지 입력칸(cmp-*)은 기능과 함께 삭제됐다
+    for el in ("lb-nick", "duo-nick", "onb-nick", "scout-nicks", "balance-paste"):
         block = html[html.index(f'id="{el}"'):][:260]
         check(f"v2.2.2 닉네임: {el} 안내 문구에 병영수첩", "병영수첩" in block, block[:80])
+    check("v2.2.5: 타인 A+B 입력칸 없음", 'id="cmp-left"' not in html and 'id="cmp2-left"' not in html)
 
 
 def test_v223_notify_off_presets_gone() -> None:
@@ -4346,9 +4340,8 @@ def test_v223_ui_settings() -> None:
 
         tabs = page.eval_on_selector_all("#set-tabs [data-set-tab]", "els=>els.map(e=>e.dataset.setTab)")
         check("v2.2.3 설정: 왼쪽 메뉴 5개", tabs == ["api", "cloud", "f8", "run", "more"], str(tabs))
-        groups = page.eval_on_selector_all("#set-tabs .grp", "els=>els.map(e=>e.textContent)")
-        check("v2.2.3 설정: 카테고리 묶음 4개",
-              groups == ["계정 · 연결", "F8 스크린샷", "전적 · 목표", "앱 · 시스템"], str(groups))
+        groups = page.eval_on_selector_all("#set-tabs .grp", "els=>els.length")
+        check("v2.2.5 설정: 왼쪽 메뉴 그룹 소제목 없음", groups == 0, str(groups))
         check("v2.2.3 설정: OCR 별도 탭 없음",
               page.evaluate("()=>!document.querySelector('#set-tabs [data-set-tab=\\\"ocr\\\"]')") is True)
         check("v2.2.3 설정: 툴바(초기화·저장소·검색)",
@@ -4363,7 +4356,10 @@ def test_v223_ui_settings() -> None:
               [r[0] for r in shown] == ["api", "cloud", "f8", "run", "more"]
               and all(r[1] != "none" for r in shown), str(shown))
         heads = page.eval_on_selector_all("#set-panes .set-sec-hd", "els=>els.map(e=>e.dataset.sec)")
-        check("v2.2.3 설정: 섹션 머리 5개", heads == ["api", "cloud", "f8", "run", "more"], str(heads))
+        # v2.2.5 — 테마 섹션은 항목 하나뿐이라 섹션 머리 없이 '테마' 줄이 #sec-api 앵커를 맡는다
+        check("v2.2.5 설정: 섹션 머리 4개 + 테마 줄", heads == ["cloud", "f8", "run", "more"], str(heads))
+        check("v2.2.5 설정: 테마 줄이 앵커", page.evaluate(
+            "()=>document.getElementById('sec-api')?.querySelector('.t')?.textContent") == "테마")
         box = page.evaluate("""()=>{const b=document.getElementById('set-panes');
             return {sh:b.scrollHeight, ch:b.clientHeight, oy:getComputedStyle(b).overflowY};}""")
         check("v2.2.3 설정: 한 페이지 세로 스크롤", box["sh"] > box["ch"] + 120 and box["oy"] == "auto", str(box))
@@ -4417,8 +4413,8 @@ def test_v223_ui_settings() -> None:
               page.eval_on_selector_all("#set-run .set-item .t", "els=>els.map(e=>e.textContent)")
               == ["전적 최신화", "목표"],
               str(page.eval_on_selector_all("#set-run .set-item .t", "els=>els.map(e=>e.textContent)")))
-        check("v2.2.3 설정: 푸터는 버전만",
-              page.inner_text("#set-meta-line").strip() == "v2.2.2", page.inner_text("#set-meta-line"))
+        check("v2.2.5 설정: 푸터는 버전만",
+              page.inner_text("#set-meta-line").strip() == "v2.2.5", page.inner_text("#set-meta-line"))
         check("v2.2.3 설정: 푸터에 순위표 인원 없음",
               "순위표" not in page.inner_text("#settings-mask .modal-ft"))
 
@@ -4520,8 +4516,8 @@ def test_v223_modal_keeps_ads() -> None:
         page.wait_for_timeout(150)
 
         # 스카우팅·듀오처럼 큰 기능 모달도 같은 규칙
-        page.evaluate("()=>AL.openDuoBetween('상대에이스','상대스나')")
-        page.wait_for_timeout(900)
+        page.evaluate("()=>document.getElementById('duo-mask').classList.add('show')")
+        page.wait_for_timeout(600)
         probe("듀오 시너지")
         page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
         page.wait_for_timeout(150)
@@ -4586,6 +4582,216 @@ def test_v222_ui_ace() -> None:
         check("v2.2.2 ACE UI: 뱃지 설명에 K/D", "55.5" in title, title)
         check("v2.2.2 ACE UI: 오류 없음", not errors, str(errors[:1]))
         page.screenshot(path=str(SHOTS / "v222-match10-ace.png"))
+        browser.close()
+
+
+
+# ======================================================================
+# v2.2.5 — UI 다이어트 (군더더기 제거 · 2단/3단 레이아웃)
+# ======================================================================
+def test_v225_ui_diet() -> None:
+    """브리프 10가지 + 설정 추가 지시 6가지를 화면에서 하나씩 확인한다."""
+    from playwright.sync_api import sync_playwright
+
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+
+    # --- 코드 수준 ---
+    check("v2.2.5: 홈 계정 슬롯 바 제거", 'id="home-accounts"' not in html)
+    check("v2.2.5: 병영수첩 계정 슬롯은 유지", 'id="br-accounts"' in html)
+    check("v2.2.5: 샘플 채우기 버튼 제거", 'id="mb-sample"' not in html and "#mb-sample" not in html)
+    check("v2.2.5: 매치보드 하단 요약 제거", "mbSummary" not in html and 'class="mb-sum"' not in html)
+    check("v2.2.5: 타인 A+B 카드·모달 제거",
+          'id="util-compare"' not in html and "openDuoBetween" not in bridge
+          and "renderDuoBetween" not in bridge and 'id="cmp2-left"' not in html)
+    check("v2.2.5: 상단 안내 칸·적용 현황 요약 제거",
+          "켜져 있어도 적용" not in html and 'id="opt-summary"' not in html and 'id="util-sum"' not in html)
+    check("v2.2.5: 마우스 가속 ON 색은 녹색", ".switch.off-danger.on{background:linear-gradient(90deg,#0E9F6E,#34D399)" in html)
+    check("v2.2.5: 설정 항목 설명은 표시하지 않음", ".set-item .d{display:none!important}" in html)
+    check("v2.2.5: 단축키 기능 제거", "hotkey" not in html and "hotkey" not in bridge
+          and "hotkey" not in (ROOT / "main.py").read_text(encoding="utf-8")
+          and "parse_hotkey" not in (ROOT / "app" / "tray.py").read_text(encoding="utf-8"))
+    from app import paths as paths_mod
+    check("v2.2.5: 버전 2.2.5", paths_mod.APP_VERSION == "2.2.5", paths_mod.APP_VERSION)
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1440, "height": 880})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
+        page.wait_for_timeout(400)
+
+        # 1) 모든 화면·모달의 부제 숨김
+        subs = page.evaluate("""()=>{const out={};
+          document.querySelectorAll('.head .sub').forEach((e,i)=>{out['head'+i]=getComputedStyle(e).display;});
+          document.querySelectorAll('.modal-hd > div > span').forEach((e,i)=>{out['modal'+i]=getComputedStyle(e).display;});
+          return out;}""")
+        check("v2.2.5 UI: 화면·모달 부제 모두 숨김",
+              bool(subs) and all(v == "none" for v in subs.values()), str(list(subs.items())[:4]))
+        check("v2.2.5 UI: 홈 부제 숨김",
+              page.evaluate("()=>getComputedStyle(document.querySelector('.hm-sub')).display") == "none")
+
+        # 4/5) 매치보드 — 번호는 아바타 안, 왼쪽 바깥 숫자 없음
+        page.evaluate("()=>AL.showMatchBoard('lobby', null, 'sample')")
+        page.wait_for_timeout(400)
+        lobby = page.evaluate("""()=>{const host=document.getElementById('mb-lobby');
+          return {slots:host.querySelectorAll('.mb-slot,.mb-rnum').length,
+                  avas:[...host.querySelectorAll('.mb-ava')].map(e=>e.textContent.trim()),
+                  sum:host.querySelectorAll('.mb-sum').length};}""")
+        check("v2.2.5 UI: 5인 카드 바깥 번호 없음", lobby["slots"] == 0, str(lobby["slots"]))
+        check("v2.2.5 UI: 5인 아바타 칸에 1~5", lobby["avas"] == ["1", "2", "3", "4", "5"], str(lobby["avas"]))
+        check("v2.2.5 UI: 5인 하단 요약 박스 없음", lobby["sum"] == 0, str(lobby["sum"]))
+        page.click('#mb-mode button[data-mode="match10"]')
+        page.wait_for_timeout(500)
+        m10 = page.evaluate("""()=>{const host=document.getElementById('mb-match10');
+          return {rnums:host.querySelectorAll('.mb-rnum').length,
+                  ravs:[...host.querySelectorAll('.mb-rav')].map(e=>e.textContent.trim())};}""")
+        check("v2.2.5 UI: 10인 바깥 번호 없음", m10["rnums"] == 0, str(m10["rnums"]))
+        check("v2.2.5 UI: 10인 아바타 칸에 팀별 1~5",
+              m10["ravs"][:5] == ["1", "2", "3", "4", "5"] and m10["ravs"][5:10] == ["1", "2", "3", "4", "5"],
+              str(m10["ravs"][:10]))
+
+        # 6) 스카우트 모달 — 2열 + 입력칸 확대 + 점선 박스 없음
+        page.evaluate("()=>document.querySelectorAll('.screen').forEach(s=>{s.hidden=(s.id!=='s-utils')})")
+        page.evaluate("()=>{document.getElementById('util-pane-scout').hidden=false;}")
+        page.evaluate("()=>document.getElementById('scout-mask').classList.add('show')")
+        page.evaluate("()=>document.getElementById('scout-nicks').value='상대에이스, 상대스나'")
+        page.evaluate("()=>document.getElementById('scout-run').click()")
+        page.wait_for_timeout(900)
+        scout = page.evaluate("""()=>{const cols=document.querySelector('.scout-cols');
+          const inp=document.getElementById('scout-nicks');const r=inp.getBoundingClientRect();
+          const fs=parseFloat(getComputedStyle(inp).fontSize);
+          const left=document.querySelector('.scout-left').getBoundingClientRect();
+          const right=document.querySelector('.scout-right').getBoundingClientRect();
+          const power=document.getElementById('scout-sum').getBoundingClientRect();
+          const tips=document.getElementById('scout-tips').getBoundingClientRect();
+          const grid=cols?getComputedStyle(cols).gridTemplateColumns:'';
+          return {grid, h:Math.round(r.height), fs, leftRight:Math.round(left.right), rightLeft:Math.round(right.left),
+                  powerBottom:Math.round(power.bottom), tipsTop:Math.round(tips.top),
+                  powerText:document.getElementById('scout-sum').innerText,
+                  tips:document.querySelectorAll('#scout-tips .ti').length,
+                  note:document.querySelectorAll('#scout-note').length};}""")
+        check("v2.2.5 UI: 스카우트 2열", len(scout["grid"].split()) == 2 and scout["rightLeft"] >= scout["leftRight"],
+              f"{scout['grid']} / {scout['leftRight']}>{scout['rightLeft']}")
+        check("v2.2.5 UI: 오른쪽 위 실전 전력 · 아래 추천 플레이",
+              "실전 전력" in scout["powerText"] and scout["tipsTop"] >= scout["powerBottom"] - 4
+              and scout["tips"] >= 1, f"{scout['powerText'][:30]} tips={scout['tips']}")
+        check("v2.2.5 UI: 닉네임 입력칸 25~50% 확대", scout["h"] >= 37 and scout["fs"] >= 13,
+              f"h={scout['h']} fs={scout['fs']}")
+        check("v2.2.5 UI: 스카우트 하단 점선 박스 없음", scout["note"] == 0, str(scout["note"]))
+        page.evaluate("()=>document.getElementById('scout-mask').classList.remove('show')")
+
+        # 7) 내전 팀 짜기 — 왼쪽 후보 목록(스크롤) / 오른쪽 블루·레드
+        page.evaluate("()=>document.getElementById('util-balance').click()")
+        page.wait_for_timeout(1200)
+        page.evaluate("""()=>AL.renderBalance({available:true, verdict:'균형', note:'차이 1점',
+            size:4, pool:8, a:{power:70, snipers:1, rows:[{name:'0.1초의각', role:'sniper', style:'돌격형', style_emoji:'⚔️', power:78}]},
+            b:{power:70, snipers:2, rows:[{name:'스나이퍼01', role:'sniper', style:'에이스형', style_emoji:'🎯', power:77}]} })""")
+        page.wait_for_timeout(400)
+        bal = page.evaluate("""()=>{const grid=document.querySelector('.bal-grid');
+          const left=document.querySelector('.bal-left').getBoundingClientRect();
+          const right=document.querySelector('.bal-right').getBoundingClientRect();
+          const mem=document.getElementById('balance-members');
+          const teams=[...document.querySelectorAll('.bal-team')].map(e=>({cls:e.className,
+            top:Math.round(e.getBoundingClientRect().top)}));
+          return {cols:grid?getComputedStyle(grid).gridTemplateColumns:'',
+                  leftRight:Math.round(left.right), rightLeft:Math.round(right.left),
+                  overflow:getComputedStyle(mem).overflowY, teams,
+                  parse:(document.getElementById('balance-parse')||{}).textContent,
+                  gray:['balance-clear','balance-refresh-all','balance-note'].filter(id=>document.getElementById(id))};}""")
+        check("v2.2.5 UI: 내전 2열 (왼쪽 후보 · 오른쪽 팀)", len(bal["cols"].split()) == 2
+              and bal["rightLeft"] >= bal["leftRight"], f"{bal['cols']}")
+        check("v2.2.5 UI: 후보 목록은 세로 스크롤", bal["overflow"] in ("auto", "scroll"), bal["overflow"])
+        check("v2.2.5 UI: 블루팀 위 · 레드팀 아래",
+              len(bal["teams"]) == 2 and "blue" in bal["teams"][0]["cls"] and "red" in bal["teams"][1]["cls"]
+              and bal["teams"][0]["top"] < bal["teams"][1]["top"], str(bal["teams"]))
+        check("v2.2.5 UI: 확인 버튼 하나만", bal["parse"] == "확인" and bal["gray"] == [], str(bal["gray"]))
+        page.evaluate("()=>document.getElementById('balance-mask').classList.remove('show')")
+
+        # 8) 듀오 모달 — 상단 3분할 · 순위표 버튼 없음 · 점선 박스 없음
+        page.evaluate("()=>document.getElementById('duo-mask').classList.add('show')")
+        page.evaluate("()=>document.getElementById('duo-nick').value='0.1초의각'")
+        page.evaluate("()=>document.getElementById('duo-run').click()")
+        page.wait_for_timeout(900)
+        duo = page.evaluate("""()=>{const g=document.querySelector('#duo-body .duo-grid');
+          const cards=[...document.querySelectorAll('#duo-body .duo-card')];
+          return {cols:g?getComputedStyle(g).gridTemplateColumns:'', n:cards.length,
+                  tops:cards.map(c=>Math.round(c.getBoundingClientRect().top)),
+                  btn:document.querySelectorAll('#duo-rank-btn').length,
+                  notes:document.querySelectorAll('#duo-body .mnote').length};}""")
+        check("v2.2.5 UI: 듀오 3분할 1줄", len(duo["cols"].split()) == 3 and duo["n"] == 3
+              and len(set(duo["tops"])) == 1, f"{duo['cols']} tops={duo['tops']}")
+        check("v2.2.5 UI: 순위표로 분석 버튼 없음", duo["btn"] == 0, str(duo["btn"]))
+        check("v2.2.5 UI: 듀오 점선 박스 없음", duo["notes"] == 0, str(duo["notes"]))
+        page.evaluate("()=>document.getElementById('duo-mask').classList.remove('show')")
+
+        # 3) 시스템 최적화 — 다이어트 확인
+        page.evaluate("()=>{document.getElementById('util-pane-system').hidden=false;}")
+        page.evaluate("()=>document.querySelector('.nav-item[data-screen=\"system\"]').click()")
+        page.wait_for_timeout(600)
+        sysinfo = page.evaluate("""()=>{const pane=document.getElementById('util-pane-system');
+          const text=pane.innerText;
+          const sw=document.getElementById('accel-switch');
+          sw.classList.add('on');
+          const bg=getComputedStyle(sw).backgroundImage;
+          sw.classList.remove('on');
+          return {warn:pane.querySelectorAll('.warn-banner').length,
+                  chips:pane.querySelectorAll('.ustate').length,
+                  title:[...pane.querySelectorAll('.card-title')].map(e=>e.textContent.trim()),
+                  netNote:!!document.getElementById('net-note'), eqNote:!!document.getElementById('eq-note'),
+                  summary:!!document.getElementById('opt-summary'), bkFoot:pane.querySelectorAll('.bk-foot').length,
+                  hasBackupDate:/\d{2}:\d{2}:\d{2}/.test(text), bg};}""")
+        check("v2.2.5 UI: 상단 안내 칸 삭제", sysinfo["warn"] == 0, str(sysinfo["warn"]))
+        check("v2.2.5 UI: 카드 우상단 배지 삭제", sysinfo["chips"] == 0, str(sysinfo["chips"]))
+        check("v2.2.5 UI: 제목 '그래픽 최적화'", "그래픽 최적화" in sysinfo["title"]
+              and not any("서든어택 그래픽" in t for t in sysinfo["title"]), str(sysinfo["title"]))
+        check("v2.2.5 UI: 점선 안내·백업 날짜·하단 요약 삭제",
+              not sysinfo["netNote"] and not sysinfo["eqNote"] and not sysinfo["summary"]
+              and sysinfo["bkFoot"] == 0 and not sysinfo["hasBackupDate"], str(sysinfo))
+        check("v2.2.5 UI: 마우스 가속 ON 은 녹색", "52, 211, 153" in sysinfo["bg"] or "14, 159, 110" in sysinfo["bg"],
+              sysinfo["bg"][:60])
+
+        # 10) 설정 — 상단 스크롤 0 에서 '글자 인식 엔진' 행이 온전히 보인다
+        page.evaluate("()=>AL.openSettings()")
+        page.wait_for_timeout(700)
+        page.evaluate("()=>{const b=document.getElementById('set-panes'); if(b) b.scrollTop=0;}")
+        page.wait_for_timeout(300)
+        setinfo = page.evaluate("""()=>{const box=document.getElementById('set-panes');
+          const r=box.getBoundingClientRect();
+          const row=document.getElementById('set-ocr-item').getBoundingClientRect();
+          const d=[...document.querySelectorAll('#set-panes .set-item .d')].map(e=>({
+             t:e.textContent.trim(), shown:getComputedStyle(e).display!=='none', keep:e.classList.contains('keep-path')}));
+          const secSpans=document.querySelectorAll('#set-panes .set-sec-hd span').length;
+          const grp=document.querySelectorAll('#set-tabs .grp').length;
+          const goalInCtl=!!document.querySelector('#set-run .set-item .ctl #set-goal-win');
+          const nick=document.getElementById('set-nick');
+          return {boxTop:Math.round(r.top), boxBottom:Math.round(r.bottom),
+                  rowTop:Math.round(row.top), rowBottom:Math.round(row.bottom),
+                  descs:d, secSpans, grp, goalInCtl, nick:!!nick,
+                  folder:document.getElementById('set-f8').innerText.includes('스크린샷 폴더'),
+                  hotkey:document.getElementById('set-more').innerText.includes('단축키'),
+                  version:document.getElementById('set-meta-line').textContent.trim()};}""")
+        check("v2.2.5 UI: 글자 인식 엔진 행이 잘리지 않음",
+              setinfo["rowTop"] >= setinfo["boxTop"] + 2 and setinfo["rowBottom"] <= setinfo["boxBottom"] - 1, str(setinfo))
+        check("v2.2.5 UI: 항목 설명 글씨는 데이터 경로만",
+              all((not d["shown"]) or d["keep"] for d in setinfo["descs"])
+              and any(d["keep"] and d["shown"] for d in setinfo["descs"]), str(setinfo["descs"]))
+        check("v2.2.5 UI: 섹션 부제 없음", setinfo["secSpans"] == 0, str(setinfo["secSpans"]))
+        check("v2.2.5 UI: 왼쪽 메뉴 그룹 소제목 없음", setinfo["grp"] == 0, str(setinfo["grp"]))
+        check("v2.2.5 UI: 감시 폴더 → 스크린샷 폴더", setinfo["folder"] is True)
+        check("v2.2.5 UI: 목표 입력칸은 오른쪽 컨트롤", setinfo["goalInCtl"] is True)
+        check("v2.2.5 UI: 단축키 행 삭제", setinfo["hotkey"] is False)
+        check("v2.2.5 UI: 설정 닉네임 칸 삭제", setinfo["nick"] is False)
+        check("v2.2.5 UI: 설정 버전 표기", setinfo["version"] == "v2.2.5", setinfo["version"])
+
+        check("v2.2.5 UI: 오류 없음", not errors, str(errors[:3]))
         browser.close()
 
 
@@ -4677,6 +4883,12 @@ def main() -> int:
             import traceback
             traceback.print_exc()
             check(f"{fn.__name__} 실행", False, str(exc))
+    try:
+        test_v225_ui_diet()
+    except Exception as exc:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        check("test_v225_ui_diet 실행", False, str(exc))
     try:
         test_v224_ui_audit()
     except Exception as exc:  # noqa: BLE001

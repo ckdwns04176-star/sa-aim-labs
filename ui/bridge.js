@@ -992,87 +992,11 @@
   AL.submitAuth = submitAuth;
 
   /* ==================================================================
-     v2.0.0 · 타인 A + 타인 B 듀오 시너지 (자유 1:1 비교 대체)
+     v2.2.5 — 타인 A + 타인 B 듀오 시너지 제거
+     두 사람 말고 여러 짝을 비교하는 데이터가 없어(짝 1개당 각자 최근 경기 조회)
+     깐부 시너지와 같은 꼴로 채울 수 없다.  사용자 지시에 따라 모달·카드·진입점을 걷어냈다.
+     (1:1 전적 비교는 순위표 행 클릭 → showCompare 로 그대로 쓴다)
      ================================================================== */
-  function duoBar(label, value, unit) {
-    const v = value === null || value === undefined ? null : Number(value);
-    return `<span class="duo-stat"><i>${label}</i><b>${v === null || Number.isNaN(v) ? '—' : `${v.toFixed(1)}${unit || ''}`}</b></span>`;
-  }
-  function renderDuoBetween(res) {
-    const box = $('#cmp-result');
-    if (!box) return;
-    if (!res || !res.ok) {
-      box.innerHTML = `<div class="mnote" style="display:block">${esc((res && res.message) || '시너지를 계산하지 못했습니다')}</div>`;
-      return;
-    }
-    const tone = res.tone === 'good' ? 'good' : res.tone === 'warn' ? 'warn' : 'mid';
-    const a = res.a || {}, b = res.b || {}, sh = res.shared || {}, d = res.delta || {};
-    box.innerHTML = `
-      <div class="duo-verdict ${tone}">
-        <b>${esc(res.verdict || '')}</b><span>${esc(res.label || '')}</span>
-      </div>
-      <div class="duo-grid">
-        <div class="duo-card"><div class="nm">${esc(a.name || 'A')}</div>
-          <div class="row">${duoBar('공동 승률', a.win, '%')}${duoBar('K/D', a.kd, '%')}</div>
-          <div class="m">함께 ${n0(sh.games)}판 · 평소 승률 ${a.overall && a.overall.win != null ? `${a.overall.win}%` : '—'}</div></div>
-        <div class="duo-card"><div class="nm">${esc(b.name || 'B')}</div>
-          <div class="row">${duoBar('공동 승률', b.win, '%')}${duoBar('K/D', b.kd, '%')}</div>
-          <div class="m">함께 ${n0(sh.games)}판 · 평소 승률 ${b.overall && b.overall.win != null ? `${b.overall.win}%` : '—'}</div></div>
-      </div>
-      <div class="duo-sum">
-        <div><i>같은 판</i><b>${n0(sh.games)}</b></div>
-        <div><i>공동 승률</i><b>${sh.win == null ? '—' : `${sh.win}%`}</b></div>
-        <div><i>공동 K/D</i><b>${sh.kd == null ? '—' : `${sh.kd}%`}</b></div>
-        <div><i>평소 대비</i><b class="${(d.win || 0) > 0 ? 'up' : (d.win || 0) < 0 ? 'down' : ''}">${d.win == null ? '—' : `${d.win > 0 ? '+' : ''}${d.win}%p`}</b></div>
-      </div>
-      <div class="mnote" style="display:block">${esc(res.note || '')}</div>
-      ${(res.pairs || []).length ? `<div class="duo-pairs">${res.pairs.map((p) => `<div class="row"><span>${esc(p.date || '')}</span><span class="map">${esc(p.map || '')}</span><b class="${p.result === '승' ? 'up' : 'down'}">${esc(p.result || '')}</b><span>${p.a.k}/${p.a.d} · ${p.b.k}/${p.b.d}</span></div>`).join('')}</div>` : ''}`;
-  }
-
-  /* v2.2.4 — 입력칸·버튼이 전술 카드와 모달에 한 벌씩 있는데 id 가 같아서,
-     $('#cmp-left') 가 문서 순서상 앞의(카드) 칸을 잡았다.  모달 버튼에는 리스너도
-     붙지 않아 모달에서 이름을 넣고 눌러도 아무 일이 없었다.  모달은 cmp2-* 로
-     분리하고, 부른 쪽(scope)의 칸을 읽는다. */
-  function duoPair(scope) {
-    const root = (scope && scope.querySelector) ? scope : document;
-    const left = root.querySelector('#cmp2-left') || root.querySelector('#cmp-left');
-    const right = root.querySelector('#cmp2-right') || root.querySelector('#cmp-right');
-    return [left, right];
-  }
-
-  async function runDuoBetween(scope) {
-    const [left, right] = duoPair(scope);
-    const a = left ? String(left.value || '').trim() : '';
-    const b = right ? String(right.value || '').trim() : '';
-    if (!a || !b) { toast('두 사람의 닉네임을 모두 입력해 주세요', false); return; }
-    if (!AL.real) { toast('앱(.exe)에서 계산합니다', false); return; }
-    busy(true, '두 사람의 공동 경기를 찾는 중…');
-    const res = await call('duo_between', a, b);
-    busy(false);
-    renderDuoBetween(res);
-  }
-
-  /* 카드의 [시너지 확인] — 값을 모달로 옮기고 모달에서 결과를 보여 준다 */
-  function duoFromCard() {
-    const mask = $('#compare-mask');
-    const left = $('#cmp-left'), right = $('#cmp-right');
-    const mLeft = $('#cmp2-left'), mRight = $('#cmp2-right');
-    const a = left ? String(left.value || '').trim() : '';
-    const b = right ? String(right.value || '').trim() : '';
-    if (mLeft && a) mLeft.value = a;
-    if (mRight && b) mRight.value = b;
-    if (mask) mask.classList.add('show');
-    runDuoBetween(mask);
-  }
-  AL.openDuoBetween = function (a, b) {
-    const mask = $('#compare-mask');
-    if (mask) mask.classList.add('show');
-    const left = $('#cmp2-left'), right = $('#cmp2-right');
-    if (left && a) left.value = a;
-    if (right && b) right.value = b;
-    if (a && b) runDuoBetween(mask);
-  };
-  AL.renderDuoBetween = renderDuoBetween;
 
   /* ==================================================================
      v2.0.0 · 최근 상대 팀 (서버 최신 조회 · stale 구분)
@@ -1270,8 +1194,11 @@
      예전 중첩 카드(.set-card)를 걷어내고 `제목 + 1줄 설명 + 오른쪽 컨트롤` 만 남긴다. */
   function setItem(title, desc, ctl, opts) {
     const o = opts || {};
+    /* v2.2.5 — 각 항목 아래 회색 설명 글씨는 사용자 지시로 전부 없앴다.
+       예외는 '데이터 폴더'의 실제 경로 하나뿐이므로 keepDesc 로 표시한다. */
+    const line = (desc && o.keepDesc) ? `<div class="d keep-path">${desc}</div>` : '';
     return `<div class="set-item${o.cls ? ' ' + o.cls : ''}"${o.id ? ` id="${o.id}"` : ''}>`
-      + `<div class="tx"><div class="t">${title}</div>${desc ? `<div class="d">${desc}</div>` : ''}</div>`
+      + `<div class="tx"><div class="t">${title}</div>${line}</div>`
       + `<div class="ctl">${ctl || ''}</div></div>`;
   }
   function setSwitch(key, on) {
@@ -1284,16 +1211,17 @@
       + `autocomplete="off" spellcheck="false"${o.style ? ` style="${o.style}"` : ''}>`;
   }
   function setNote(html) {
-    return `<div class="set-note-line">${html}</div>`;
+    return `<div class="set-note-line js-off">${html}</div>`;
   }
-  /* v2.2.3 — 1페이지 설정의 섹션 머리.  왼쪽 메뉴가 이 머리로 앵커 점프한다. */
+  /* v2.2.3 — 1페이지 설정의 섹션 머리.  왼쪽 메뉴가 이 머리로 앵커 점프한다.
+     v2.2.5 — 오른쪽 회색 부제는 사용자 지시로 표시하지 않는다(인자는 호환용). */
   function secHd(key, title, desc) {
     return `<div class="set-sec-hd" id="sec-${key}" data-sec="${key}">`
-      + `<i class="ic"></i><b>${title}</b>${desc ? `<span>${desc}</span>` : ''}</div>`;
+      + `<i class="ic"></i><b>${title}</b></div>`;
   }
   /* 카테고리 이름 — 왼쪽 메뉴·crumb 이 같이 쓴다 */
   const SET_TABS = {
-    api: { group: '계정 · 연결', name: '서든어택 계정', pane: 'api', nav: 'api' },
+    api: { group: '앱', name: '테마', pane: 'api', nav: 'api' },
     cloud: { group: '계정 · 연결', name: '클라우드 · 백업', pane: 'cloud', nav: 'cloud' },
     f8: { group: 'F8 스크린샷', name: '폴더 · 감지 · 글자 인식', pane: 'f8', nav: 'f8' },
     /* v2.2.3 — OCR 은 따로 탭을 두지 않고 F8 섹션 안 '글자 인식 엔진' 으로 합쳤다.
@@ -1415,20 +1343,16 @@
     const ocrChoices = ocr.choices || [{ value: 'auto', label: '자동(PaddleOCR 우선)' },
                                        { value: 'windows', label: 'Windows OCR' }];
 
-    /* ---------- 계정 · 연결 / 서든어택 계정 ---------- */
+    /* ---------- 앱 · 테마 / 테마 ---------- */
     const api = $('#set-api');
     if (api) {
+      /* v2.2.5 — 서든어택 닉네임 칸은 없앴다(병영수첩 1·2·3 슬롯과 회원가입에서 등록). */
       api.innerHTML = [
-        secHd('api', '서든어택 계정', '닉네임 · 테마'),
-        setItem('서든어택 닉네임',
-          '닉네임 또는 <b>병영수첩 주소</b>(barracks.sa.nexon.com/…)를 그대로 붙여넣어도 됩니다',
-          `${setInp('set-nick', set.nickname || '', { maxlength: 120, placeholder: '닉네임 또는 병영수첩 주소' })}
-           <button class="btn btn-primary" data-act="save-nick">저장 · 조회</button>`),
-        setItem('테마', '앱 전체 포인트 색을 고릅니다',
+        setItem('테마', '',
           `<div class="pill-seg" id="set-theme">
              ${(st.themes || []).map((t) => `<button type="button" data-theme-key="${t.key}" class="${st.theme === t.key ? 'on' : ''}"><i style="background:${t.hex || '#8B96A8'}"></i>${t.name}</button>`).join('')}
              <span class="pill-thumb"></span>
-           </div>`),
+           </div>`, { id: 'sec-api' }),
       ].join('');
       requestAnimationFrame(() => syncPill($('#set-theme')));
     }
@@ -1447,29 +1371,19 @@
       const enabled = f8.running !== false;
       const supported = f8.supported !== false;
       f8pane.innerHTML = [
-        secHd('f8', 'F8 스크린샷', '감지 · 폴더 · 글자 인식 엔진'),
-        setItem('F8 스크린샷 자동 감지',
-          '인게임 <b>F8</b> 캡처 파일이 새로 생기면 대기실 5인 · 10인 매치 보드를 자동으로 띄웁니다 (게임 창은 건드리지 않음)',
-          setSwitch('f8_watch_enabled', enabled)),
-        setItem('감시 폴더',
-          '비워 두면 <b>내 문서\\SuddenAttack\\ScreenShot</b> 을 씁니다'
-          + (folder ? `<br>지금 읽는 폴더 · <b>${esc(folder)}</b>` : ''),
+        secHd('f8', 'F8 스크린샷'),
+        setItem('F8 스크린샷 자동 감지', '', setSwitch('f8_watch_enabled', enabled)),
+        setItem('스크린샷 폴더', '',
           `${setInp('set-f8-dir', folderSet, { placeholder: folder || '내 문서\\SuddenAttack\\ScreenShot' })}
            <button class="btn btn-ghost" data-act="f8-save">저장</button>
            <button class="btn btn-ghost" data-act="f8-folder">열기</button>
            <button class="btn btn-ghost" data-act="f8-default">기본</button>`),
-        setItem('글자 인식 엔진',
-          '기본은 <b>자동(PaddleOCR 우선)</b> 입니다 — 한국어 인식 모델로 먼저 읽고, 실패하면 Windows OCR 로 넘어갑니다',
+        setItem('글자 인식 엔진', '',
           `<select id="set-ocr-engine">
              ${ocrChoices.map((c) => `<option value="${escAttr(c.value)}" ${c.value === ocrEngine ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
            </select>
            <button class="btn btn-ghost" data-act="ocr-engine-save">저장</button>`, { id: 'set-ocr-item' }),
-        setNote(`PaddleOCR <b>${ocr.paddle_available ? `사용 가능 (모델 ${ocr.model_mb || 0}MB)` : '모델 없음'}</b> · `
-          + `Windows OCR <b>${ocr.windows_available ? '사용 가능' : '미지원 환경'}</b>`
-          + (last ? `<br>마지막 분석 · <b>${esc(last.label || last.screen || '—')}</b> ${lastAt} · ${esc(last.message || '')}` : '<br>아직 분석한 스크린샷이 없습니다 · 서든에서 F8 을 한 번 눌러 보세요')
-          + (f8.exists === false ? '<br>폴더가 아직 없습니다 · F8 을 누르면 서든이 폴더를 만듭니다' : '')
-          + (supported ? '' : '<br>F8 분석은 Windows 에서만 동작합니다')),
-        setItem('버그 · 기능 건의', '불편한 점을 보내 주시면 다음 버전에 반영합니다',
+        setItem('버그 · 기능 건의', '',
           `<button class="btn btn-ghost" data-act="feedback">건의하기</button>`),
       ].join('');
     }
@@ -1478,15 +1392,15 @@
     const run = $('#set-run');
     if (run) {
       run.innerHTML = [
-        secHd('run', '전적 최신화 · 목표', '새로 읽는 주기 · 목표 달성도'),
-        setItem('전적 최신화', `최근 전적을 <b>${n0((st.match_refresh || {}).interval || 65)}초</b>마다 새로 읽습니다 · 마지막 확인 ${((st.match_refresh || {}).at ? String(st.match_refresh.at).replace('T', ' ').slice(5, 16) : '—')}${(st.match_refresh || {}).paused ? ' · 트레이에 숨겨진 동안은 멈춤' : ''}`,
-          `<button class="btn btn-ghost" data-act="refresh-now">지금 최신화</button>`),
-        setItem('목표', '홈 상태 카드에 목표 대비 달성도를 보여 줍니다',
+        secHd('run', '전적 최신화 · 목표'),
+        setItem('전적 최신화', '', `<button class="btn btn-ghost" data-act="refresh-now">지금 최신화</button>`),
+        /* v2.2.5 — 목표 입력칸을 다른 행처럼 오른쪽 컨트롤 영역으로 옮겼다 */
+        setItem('목표', '',
           `<span class="lbl">승률</span><input id="set-goal-win" class="inp goal" type="number" value="${goals.win != null ? goals.win : 55}">
            <span class="lbl">K/D</span><input id="set-goal-kd" class="inp goal" type="number" value="${goals.kd != null ? goals.kd : 60}">
            <span class="lbl">딜량</span><input id="set-goal-dmg" class="inp goal" type="number" value="${goals.dmg != null ? goals.dmg : 1400}">
-           <span class="lbl">솔로 RP</span><input id="set-goal-rp" class="inp goal" type="number" value="${goals.rp != null ? goals.rp : 4000}">
-           <button class="btn btn-primary" data-act="save-goals">목표 저장</button>`, { cls: 'col' }),
+           <span class="lbl">RP</span><input id="set-goal-rp" class="inp goal" type="number" value="${goals.rp != null ? goals.rp : 4000}">
+           <button class="btn btn-primary" data-act="save-goals">목표 저장</button>`),
       ].join('');
     }
 
@@ -1494,16 +1408,13 @@
     const cl = $('#set-cloud');
     if (cl) {
       cl.innerHTML = [
-        secHd('cloud', '클라우드 · 백업', '로그인 · 자동 백업 · 수동 백업'),
-        setItem('로그인 상태',
-          cloud.signed_in
-            ? `<b>${esc(cloud.email || account.email || '')}</b> · ${plan.plan === 'pro' ? `PRO (${plan.pro_until_local || '기간제'})` : '무료'} · 지금은 무료 운영 기간이라 모든 기능을 제한 없이 씁니다`
-            : '이메일 하나로 로그인하면 순위표·설정·플레이 잔디가 계정에 백업됩니다',
+        secHd('cloud', '클라우드 · 백업'),
+        setItem('로그인 상태', '',
           cloud.signed_in
             ? `<button class="btn btn-ghost" data-act="auth-open">계정 · 비밀번호</button><button class="btn btn-ghost" data-act="auth-out">로그아웃</button>`
             : `<button class="btn btn-primary" data-act="auth-open">로그인 · 회원가입</button>`),
-        setItem('자동 백업', '로그인 상태면 전적을 불러올 때마다 클라우드에 백업합니다', setSwitch('auto_cloud', set.auto_cloud !== false)),
-        setItem('수동 백업', '지금 바로 올리거나 내려받습니다',
+        setItem('자동 백업', '', setSwitch('auto_cloud', set.auto_cloud !== false)),
+        setItem('수동 백업', '',
           `<button class="btn btn-ghost" data-act="cloud-push">지금 올리기</button><button class="btn btn-ghost" data-act="cloud-pull">내려받기</button>`),
       ].join('');
     }
@@ -1512,18 +1423,16 @@
     const more = $('#set-more');
     if (more) {
       more.innerHTML = [
-        secHd('more', '앱 · 데이터', '저장 위치 · 백업 · 단축키'),
+        secHd('more', '앱 · 데이터'),
         setItem('데이터 폴더', `<b style="word-break:break-all">${esc(meta.data_dir || '')}</b>`,
-          `<button class="btn btn-ghost" data-act="open-folder">폴더 열기</button>`),
-        setItem('백업 · 복원', '설정 · 순위표 · 병영수첩 캐시 · 플레이 잔디를 한 파일로 저장합니다 (API 키 · 토큰은 빠짐)',
+          `<button class="btn btn-ghost" data-act="open-folder">폴더 열기</button>`, { keepDesc: true }),
+        setItem('백업 · 복원', '',
           `<button class="btn btn-ghost" data-act="backup">백업 저장</button><button class="btn btn-ghost" data-act="restore">백업 복원</button>`),
-        setItem('단축키', '앱 창 숨기기 / 다시 열기', `<span class="lbl">Ctrl + Shift + A</span>${setSwitch('hotkey_enabled', set.hotkey_enabled !== false)}`),
-        setNote(`버전 <b>v${meta.version || '2.2.2'}</b> · ${esc(meta.platform || '')}`),
       ].join('');
     }
 
     const metaLine = $('#set-meta-line');
-    if (metaLine) metaLine.textContent = `v${meta.version || '2.2.2'}`;
+    if (metaLine) metaLine.textContent = `v${meta.version || '2.2.5'}`;
     setTab(SET_CUR, { keepScroll: true });
   }
 
@@ -1579,11 +1488,12 @@
     if (!AL.real) return notReady();
     const nickEl = $('#set-nick');
     const keyEl = $('#set-key');
-    /* v2.0.7 — 계정 전환 직후에는 화면 state 의 닉네임을 그대로 쓴다.
-       설정창 칸(#set-nick)에 남은 이전 계정 닉네임을 읽어 되돌아가던 문제. */
+    /* v2.2.5 — 설정창 닉네임 칸이 없어졌으므로, 칸이 없으면 state 의 닉네임을 쓴다. */
+    const stateNick = String((((AL.state || {}).settings || {}).nickname)
+      || (((AL.state || {}).nexon || {}).nickname) || '').trim();
     const nick = nickOverride != null
       ? String(nickOverride || '').trim()
-      : (nickEl ? String(nickEl.value || '').trim() : '');
+      : (nickEl ? String(nickEl.value || '').trim() : stateNick);
     const key = keyEl ? String(keyEl.value || '').trim() : '';
     if (key) {
       const saved = await call('save_settings', { api_key: key });
@@ -1775,7 +1685,7 @@
        suddenattack.exe 프로필 값이 같아서 예전처럼 나눠 적용할 이유가 없다.
        API는 하위 호환으로 rifle / sniper 를 그대로 받는다. */
     if (!['rifle', 'sniper'].includes(String(mode))) mode = 'rifle';
-    busy(true, '서든어택 그래픽 최적화 적용 중… (Drs DB 백업 후 교체)');
+    busy(true, '그래픽 최적화 적용 중… (Drs DB 백업 후 교체)');
     let result = await call('apply_nvidia_profile', mode, false);
     busy(false);
     if (result && !result.ok && (result.can_elevate || result.needs_admin)) {
@@ -1798,7 +1708,7 @@
     AL.lastChanges = bundle;
     toast(result.message || (result.game_running
       ? '✅ 적용 완료! 서든어택을 재실행해야 적용됩니다'
-      : '서든어택 그래픽 최적화 적용 완료'), true, 5200);
+      : '그래픽 최적화 적용 완료'), true, 5200);
     /* 항상 변경 내역 창을 연다 — 바뀐 값이 없으면 이유와 현재 프로필 값을 보여 준다 */
     setTimeout(() => {
       if (typeof window.openChanges === 'function') window.openChanges(bundle);
@@ -2032,7 +1942,6 @@
     }
     const bits = [];
     bits.push(t.icon ? '트레이 아이콘 켜짐' : '트레이 아이콘 꺼짐');
-    bits.push(t.hotkey ? `${t.hotkey_spec} 단축키 켜짐` : '단축키 꺼짐');
     if (t.background) bits.push('닫으면 숨기기');
     box.textContent = bits.join(' · ') + (t.error ? ` · ${t.error}` : '');
   }
@@ -2059,7 +1968,7 @@
     if (!cmp) { box.innerHTML = '<div class="mnote" style="display:block">비교할 값이 없습니다</div>'; }
     else {
       const rows = cmp.rows || [];
-      const head = `<div class="duo-grid">
+      const head = `<div class="cmp-grid">
         <div class="duo-card"><div class="nm">${esc((cmp.me || {}).name)}</div>
           <div class="m">솔로 ${esc((cmp.me || {}).solo_tier || '—')} · 파티 ${esc((cmp.me || {}).party_tier || '—')}</div></div>
         <div class="duo-card"><div class="nm">${esc((cmp.friend || {}).name)}</div>
@@ -2093,6 +2002,7 @@
 
 
   AL.compareFriend = compareFriend;
+  AL.showCompare = showCompare;
 
   /* ------------------------------------------------------------ 주간 목표 수정 */
 
@@ -2324,11 +2234,19 @@
     if (!rows.length) { sum.hidden = true; sum.innerHTML = ''; return; }
     sum.hidden = false;
     const force = team.force || { base: 0, adjust: 0, power: 0, notes: [] };
-    sum.innerHTML = `
-      <div class="sc"><span>기본 티어력</span><b>${force.base || 0}</b></div>
-      <div class="sc"><span>조합 시너지 보정</span><b style="color:${force.adjust >= 0 ? '#6EE7C0' : '#F7AFAE'}">${force.adjust > 0 ? '+' : ''}${force.adjust || 0}</b></div>
-      <div class="sc hl" title="${(force.notes || []).join(' · ')}"><span>실전 전력</span><b>${force.power || 0} <i style="font-style:normal;font-size:9.5px;color:#FBD48F">${team.synergy ? team.synergy.label : ''}</i></b></div>
-      <div class="sc" title="${team.synergy ? team.synergy.comment : ''}"><span>스나 구성</span><b style="font-size:12.5px">${team.sniper_style || '—'} <i style="font-style:normal;font-size:9.5px;color:#8FA1B8">(${team.sniper_count == null ? 0 : team.sniper_count}명)</i></b></div>`;
+    /* v2.2.5 — 상단 4칸을 하나로 줄여 '실전 전력'만 크게 남긴다 */
+    sum.innerHTML = `<span class="lb">실전 전력</span>
+      <div class="val">${force.power || 0}<i>${esc(team.synergy ? team.synergy.label : '')}</i></div>
+      <div class="nl">${esc((force.notes || []).join(' · ') || '티어 · 포지션 · 합동 전적을 합산했습니다')}</div>`;
+  }
+
+  function renderScoutTips(rows, team) {
+    const box = $('#scout-tips');
+    if (!box) return;
+    const tips = (team && team.tips) || [];
+    box.innerHTML = tips.length
+      ? tips.map((t) => `<div class="ti">${esc(t)}</div>`).join('')
+      : `<div class="ti">${rows.length ? '아직 추천할 대응이 없습니다 · 상대를 더 조회해 보세요' : '상대를 조회하면 대응 팁이 나옵니다'}</div>`;
   }
 
   function scoutMapSummary(rows) {
@@ -2416,6 +2334,7 @@
     const rows = rolesApplied(raw);
     const team = rows.length ? localTeam(rows) : ((res && res.team) || {});
     renderScoutSum(rows, team);
+    renderScoutTips(rows, team);
     renderScoutMaps(rows);
     const table = $('#scout-table');
     if (table) {
@@ -2451,18 +2370,8 @@
             <div style="text-align:right"><span class="th ${thCls(r.threat)}">${n0(r.threat)} · ${esc(r.threat_label || '')}</span></div>
           </div>`;
         }).join('');
-        table.innerHTML = head + body +
-          ((team.tips || []).length
-            ? `<div class="scout-tips" style="margin-top:5px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.06);border:1px solid rgba(245,158,11,.2)">
-                 ${team.tips.map((t) => `<div class="ti">${esc(t)}</div>`).join('')}</div>`
-            : '');
+        table.innerHTML = head + body;
       }
-    }
-    const note = $('#scout-note');
-    if (note) {
-      note.innerHTML = res && res.calls !== undefined
-        ? `이번 조회 API ${n0(res.calls)}건 · 이미 받은 전적은 캐시에서 사용 · <b>역할 버튼을 누르면 팀 스나수가 바로 다시 계산됩니다</b>`
-        : '솔로/파티 승률·K/D 는 경기 목록(최근 20판) 기준 · 경기 상세를 받지 않아 <b>맵별 표본은 표시하지 않습니다</b> · 역할 버튼을 누르면 팀 스나수가 다시 계산됩니다';
     }
   }
 
@@ -2518,8 +2427,7 @@
         <span style="color:#4E5C72">=</span>
         <span>실전 전력 <b class="num" style="color:#FDE8BD;font-size:12px">${d.force.power}</b></span>
         <span style="margin-left:auto;font-size:9px;color:#7E8FA6">${(d.force.notes || []).join(' · ')}</span>
-      </div>` : ''}
-      <div class="mnote">${esc(d.note || '')}</div>`;
+      </div>` : ''}`;
   }
 
   function renderUtilRecent(st) {
@@ -2698,29 +2606,26 @@
       box.innerHTML = `<div class="digest-advice" style="background:rgba(245,158,11,.08);border-color:rgba(245,158,11,.28);color:#FDE8BD"><span class="ic">⚖️</span><span>${(res && (res.reason || res.message)) || '멤버를 2명 이상 선택해 주세요'}</span></div>`;
       return;
     }
-    const team = (t, label, cls) => `
-      <div style="border-radius:10px;padding:9px 11px;background:rgba(7,11,19,.5);border:1px solid ${cls}">
-        <div style="display:flex;align-items:center;gap:7px;margin-bottom:6px">
-          <b style="font-size:12px;font-weight:900;color:#EAF1FB">${label}</b>
-          <span class="num" style="font-size:10px;color:#8FA1B8">평균 ${t.power} · 스나 ${t.snipers}명</span>
-        </div>
-        ${(t.rows || []).map((r) => `<div style="display:flex;align-items:center;gap:6px;font-size:10px;color:#C7D3E4;padding:2px 0">
+    /* v2.2.5 — 오른쪽 위 블루팀 · 바로 아래 레드팀 (색으로 확실히 구분) */
+    const team = (t, label, tone) => `
+      <div class="bal-team ${tone}">
+        <div class="bal-hd"><i class="bal-dot"></i><b>${label}</b>
+          <span>평균 ${t.power} · 스나 ${t.snipers}명</span></div>
+        ${(t.rows || []).map((r) => `<div class="bal-row">
           <span style="color:${r.role === 'sniper' ? '#FCD9A0' : '#A9E5F8'};font-weight:800">${r.role === 'sniper' ? '스나' : '라플'}</span>
           <span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)}</span>
           <span style="font-size:9px;color:#7E8FA6">${esc(r.style_emoji || '')}${esc(r.style || '')}</span>
-          <span class="num" style="margin-left:auto;font-size:9.5px;color:#FDE8BD">${r.power}</span>
+          <span class="pw">${r.power}</span>
         </div>`).join('')}
       </div>`;
-    box.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
-        ${team(res.a, 'A팀', 'rgba(245,158,11,.34)')}
-        ${team(res.b, 'B팀', 'rgba(56,189,248,.34)')}
-      </div>
+    box.innerHTML = `${team(res.a, '블루팀', 'blue')}${team(res.b, '레드팀', 'red')}
       <div class="digest-advice" style="background:rgba(52,211,153,.07);border-color:rgba(52,211,153,.26);color:#CFF6E6">
         <span class="ic">⚖️</span><span><b>${esc(res.verdict)}</b> · ${esc(res.note)}</span>
       </div>`;
-    const note = $('#balance-note');
-    if (note) note.textContent = `${res.size} : ${res.size} 기준 · 후보 ${res.pool}명 — 체크를 바꾸면 다시 계산합니다`;
   }
+
+  AL.renderBalance = renderBalance;
+  AL.renderBalanceCandidates = renderBalanceCandidates;
 
   async function runDuoRank() {
     if (!AL.real) { toast('앱(.exe)에서 순위표 멤버로 분석합니다', false); return; }
@@ -3205,16 +3110,6 @@
     });
     const cmpRun = $('#cmp-run');
     if (cmpRun) cmpRun.addEventListener('click', duoFromCard);
-    const cmp2Run = $('#cmp2-run');
-    if (cmp2Run) cmp2Run.addEventListener('click', () => runDuoBetween($('#compare-mask')));
-    ['#cmp-left', '#cmp-right'].forEach((sel) => {
-      const el = $(sel);
-      if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); duoFromCard(); } });
-    });
-    ['#cmp2-left', '#cmp2-right'].forEach((sel) => {
-      const el = $(sel);
-      if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runDuoBetween($('#compare-mask')); } });
-    });
 
     /* ---------- v2.0.1 · 왼쪽 레일 · 설정 · 닫기 팝업 (누락된 리스너 복구) ---------- */
     const railHome = $('#rail-home');
@@ -3781,7 +3676,7 @@
           if (result && result.state) applyState(result.state);
           const labels = {
             auto_launch: '자동 실행', autosave: '점수 자동 저장', auto_sync: '자동 동기화',
-            hotkey_enabled: 'Ctrl+Shift+A 단축키', auto_cloud: '자동 백업', f8_watch_enabled: 'F8 스크린샷 자동 분석'
+            auto_cloud: '자동 백업', f8_watch_enabled: 'F8 스크린샷 자동 분석'
           };
           toast(`${labels[key] || key} ${!on ? '켜짐' : '꺼짐'}`, true);
           return;
@@ -3861,7 +3756,7 @@
         if (e.target.closest('#set-reset-all')) {
           /* 화면의 입력값만 기본값으로 — 저장은 [적용]/[확인] 을 눌러야 반영된다 */
           const d = { nickname: '', f8_watch_dir: '', ocr_engine: 'auto', goals: {},
-                      auto_cloud: true, hotkey_enabled: true, f8_watch_enabled: true };
+                      auto_cloud: true, f8_watch_enabled: true };
           const setVal = (id, v) => { const el = $('#' + id); if (el) el.value = v == null ? '' : v; };
           setVal('set-f8-dir', d.f8_watch_dir);
           ['win', 'kd', 'dmg', 'rp'].forEach((k, i) => setVal('set-goal-' + k, [55, 60, 1400, 4000][i]));

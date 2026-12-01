@@ -229,7 +229,11 @@ def test_v224_h3_paddle_fallback() -> None:
 # 중간
 # ======================================================================
 def test_v224_m1_attach_tray() -> None:
-    """M1 — Api.attach_tray 가 생겨 단축키 스위치가 실제 트레이에 닿는다."""
+    """M1 — Api.attach_tray 가 트레이 아이콘을 연결한다.
+
+    v2.2.5 — 전역 단축키(Ctrl+Shift+A)를 사용자 지시로 완전히 없앴다.
+    연결할 때 set_hotkey 를 부르지 않고, 상태에도 hotkey 키가 없어야 한다.
+    """
     from app.api import Api
 
     tmp = Path(tempfile.mkdtemp(prefix="sa_v224_m1_"))
@@ -242,16 +246,14 @@ def test_v224_m1_attach_tray() -> None:
         def __init__(self):
             self.hotkey_calls: list[bool] = []
 
-        def set_hotkey(self, enabled):
+        def set_hotkey(self, enabled):  # 남아 있으면 불려서 실패한다
             self.hotkey_calls.append(bool(enabled))
             return True
 
     icon = FakeIcon()
-    holder: list[bool] = []
 
     def fake_status(_icon):
-        return {"supported": True, "active": True, "icon": True,
-                "hotkey": bool(holder and holder[-1]), "hotkey_spec": "Ctrl+Shift+A"}
+        return {"supported": True, "active": True, "icon": True}
 
     from app import api as api_mod, tray as tray_mod
 
@@ -261,15 +263,14 @@ def test_v224_m1_attach_tray() -> None:
     try:
         api.attach_tray(icon)
         check("M1 트레이 아이콘이 모듈 슬롯에 연결", api_mod.tray_ref() is icon)
-        check("M1 연결 시 현재 설정으로 단축키 동기화", icon.hotkey_calls == [True],
+        check("M1(v2.2.5) 단축키 등록을 건드리지 않는다", icon.hotkey_calls == [],
               str(icon.hotkey_calls))
         api.save_settings({"hotkey_enabled": False})
-        holder.append(False)
-        check("M1 단축키 스위치 OFF → 실제 set_hotkey(False)",
-              icon.hotkey_calls == [True, False], str(icon.hotkey_calls))
+        check("M1(v2.2.5) hotkey 설정은 무시된다",
+              "hotkey_enabled" not in store.settings, str(store.settings.get("hotkey_enabled")))
         state = api._tray_state()
         check("M1 트레이 상태가 아이콘을 보고한다", state.get("icon") is True
-              and state.get("hotkey_enabled") is False, str(state))
+              and "hotkey" not in state and "hotkey_enabled" not in state, str(state))
     finally:
         tray_mod.status, tray_mod.available = saved_status, saved_avail  # type: ignore[assignment]
         api_mod.attach_tray(None)
@@ -840,27 +841,16 @@ def test_v224_ui_audit() -> None:
 
         page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
 
-        # M2 — 모달의 입력·버튼이 실제로 동작한다
-        page.evaluate("()=>document.getElementById('compare-mask').classList.add('show')")
-        page.fill("#cmp2-left", "모달에이")
-        page.fill("#cmp2-right", "모달비")
-        page.click("#cmp2-run")
-        page.wait_for_timeout(450)
-        calls = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='duo_between').map(c=>[c[1],c[2]])")
-        check("M2 모달 입력값으로 계산", calls and calls[-1] == ["모달에이", "모달비"], str(calls[-1:]))
-        cards = page.evaluate("()=>document.querySelectorAll('#cmp-result .duo-card').length")
-        check("M2 모달에 결과 카드 2장", cards == 2, str(cards))
-
-        # 카드의 버튼도 모달로 값을 옮겨 계산한다
-        page.evaluate("()=>document.getElementById('compare-mask').classList.remove('show')")
-        page.evaluate("""()=>{document.getElementById('cmp-left').value='카드에이';
-            document.getElementById('cmp-right').value='카드비';}""")
-        page.evaluate("()=>document.getElementById('cmp-run').click()")
-        page.wait_for_timeout(450)
-        calls = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='duo_between').map(c=>[c[1],c[2]])")
-        check("M2 카드 버튼도 같은 계산", calls and calls[-1] == ["카드에이", "카드비"], str(calls[-1:]))
-        check("M2 카드 버튼이 모달을 연다",
+        # M2 (v2.2.5) — 타인 A+B 시너지는 입력칸·버튼과 함께 삭제됐고,
+        #    1:1 비교 모달은 순위표에서 그대로 열린다.
+        check("M2(v2.2.5) 타인 A+B 입력칸 제거",
+              page.evaluate("()=>document.querySelectorAll('#cmp-left,#cmp2-left,#cmp-run,#cmp2-run').length") == 0)
+        page.evaluate("()=>AL.showCompare({me:{name:'나'},friend:{name:'친구'},rows:[],score:{me:1,friend:2}})")
+        page.wait_for_timeout(300)
+        check("M2(v2.2.5) 1:1 비교 모달이 열린다",
               page.evaluate("()=>document.getElementById('compare-mask').classList.contains('show')") is True)
+        cards = page.evaluate("()=>document.querySelectorAll('#cmp-result .duo-card').length")
+        check("M2 1:1 비교 카드 2장", cards == 2, str(cards))
         page.evaluate("()=>document.querySelectorAll('.mask').forEach(m=>m.classList.remove('show'))")
 
         # M10 — #weak-list 가 없어도 맵 표는 그려진다

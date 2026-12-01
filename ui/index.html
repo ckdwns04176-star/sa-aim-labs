@@ -2483,7 +2483,7 @@ button.hm-chip:hover{border-color:var(--ac22);color:var(--txt)}
 .duo-verdict.warn{border-color:rgba(255,123,132,.4);background:rgba(255,123,132,.08)}
 .duo-verdict b{font-size:12.5px;color:#E6ECF5}
 .duo-verdict span{font-size:10px;color:#9AA8BC;font-weight:600}
-.duo-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+/* v2.2.5 — 3분할을 덮어쓰던 2열 규칙 삭제(위 .duo-grid 가 3열 그대로 쓰인다) */
 .duo-card{border-radius:9px;padding:9px 10px;background:rgba(7,11,19,.55);border:1px solid var(--line)}
 .duo-card .nm{font-size:11.5px;font-weight:800;color:#E6ECF5;margin-bottom:5px}
 .duo-card .row{display:flex;gap:10px}
@@ -2719,7 +2719,6 @@ body.ad-off .mask{right:0;bottom:0}
 .eq-b.hot i{background:linear-gradient(180deg,var(--ac),var(--ac40));box-shadow:0 0 10px var(--ac22)}
 .eq-b span{font-family:var(--num);letter-spacing:0}
 
-#opt-summary{flex:0 0 auto}
 .tw-sum-grid{display:flex;align-items:center;gap:18px;padding:11px 15px;flex-wrap:nowrap}
 .tw-sum{display:flex;align-items:baseline;gap:7px;white-space:nowrap}
 .tw-sum span{font-size:9.5px;font-weight:700;color:#71829A;letter-spacing:.02em}
@@ -2865,7 +2864,6 @@ body.ad-off .mask{right:0;bottom:0}
   background:radial-gradient(220px 120px at 20% -20%,var(--ac14),transparent 70%),
              linear-gradient(168deg,rgba(26,32,50,.97) 0%,rgba(13,19,31,.99) 100%)}
 .mb-pc-top{display:flex;align-items:center;gap:7px;min-width:0;flex:0 0 36px}
-.mb-slot{width:13px;flex:0 0 13px;font-family:var(--num);font-size:10px;font-weight:700;color:#5C6B82;text-align:center}
 .mb-ava{width:34px;height:34px;flex:0 0 34px;border-radius:9px;display:grid;place-items:center;
   font-size:14px;font-weight:900;color:#0B0D12;
   background:linear-gradient(150deg,#F6F8FC,var(--mb-side,var(--ac)));
@@ -2961,7 +2959,6 @@ body.ad-off .mask{right:0;bottom:0}
 #mb-match10 .mb-row.empty{min-height:80px;max-height:120px}
 #mb-match10 .mb-row.picked{flex:0 0 auto;max-height:none;min-height:80px}
 #mb-match10 .mb-rav{width:28px;height:28px;flex:0 0 28px;border-radius:8px;font-size:12px}
-#mb-match10 .mb-rnum{width:16px;flex:0 0 16px;font-size:14px}
 #mb-match10 .mb-r-top{gap:6px}
 #mb-match10 .mb-rname .n{font-size:13px}
 #mb-match10 .mb-rname .c{margin-top:1px;font-size:9px}
@@ -2998,9 +2995,6 @@ body.ad-off .mask{right:0;bottom:0}
   background:linear-gradient(100deg,rgba(35,30,45,.95),rgba(14,19,31,.97))}
 .mb-r-top{display:flex;align-items:center;gap:8px;min-width:0}
 .mb-r-bot{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;min-width:0}
-.mb-rnum{width:18px;flex:0 0 18px;text-align:center;font-family:var(--num);font-size:16px;font-weight:700;
-  color:#4E5D73;letter-spacing:-.02em}
-.mb-row.me .mb-rnum{color:var(--ac)}
 .mb-rav{width:38px;height:38px;flex:0 0 38px;border-radius:9px;display:grid;place-items:center;
   font-size:14px;font-weight:900;color:#0B0D12;
   background:linear-gradient(150deg,#EAF0F9,var(--mb-side));box-shadow:0 3px 10px rgba(0,0,0,.32)}
@@ -3154,6 +3148,64 @@ body.ad-off .mask{right:0;bottom:0}
    칩은 글자 폭만큼만 차지하고, 줄 오른쪽에 또렷이 놓인다. */
 .set-item .ctl .pill-seg{flex:0 0 auto;width:max-content;max-width:none;box-sizing:content-box}
 .set-item .ctl .pill-seg button{flex:0 0 auto;padding:0 11px;gap:5px;white-space:nowrap}
+
+/* ================= v2.2.5 · UI 다이어트 =================
+   사용자 지시: 메인 화면·기능 모달의 제목 바로 아래 부제 문구를 전부 없앤다.
+   (동적 값은 JS 가 그대로 쓰고 있으므로 요소는 남기고 보이지만 않게 한다) */
+.head .sub,.hm-sub,.hm-hd-s,.card-sub{display:none!important}
+.js-off{display:none!important}
+.modal-hd>div>span{display:none!important}
+/* 설정: 항목 아래 회색 설명·섹션 부제·왼쪽 메뉴 그룹 소제목 */
+.set-item .d{display:none!important}
+.set-item .d.keep-path{display:block!important;font-size:9.5px;color:#9FB0C6;font-weight:700}
+.set-sec-hd span{display:none!important}
+.set2-nav .grp{display:none!important}
+.set2-nav{padding:10px 8px 12px}
+/* 마우스 가속 적용(ON) 색: 빨강 → 녹색 */
+.switch.off-danger.on{background:linear-gradient(90deg,#0E9F6E,#34D399);border-color:rgba(52,211,153,.55);
+  box-shadow:0 0 14px rgba(52,211,153,.28)}
+/* 상단 닉네임 입력칸 확대 (30→40px · 11→14px) */
+.scout-input input{height:40px;font-size:14px;padding:0 12px;border-radius:8px}
+/* 스카우트 모달 2열 — 왼쪽 목록 / 오른쪽 실전 전력 + 추천 플레이 */
+.scout-cols{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.16fr) minmax(0,.84fr);gap:12px;align-items:stretch}
+.scout-left{min-width:0;min-height:0;display:flex;flex-direction:column;gap:7px}
+.scout-right{min-width:0;display:flex;flex-direction:column;gap:10px}
+.scout-power{flex:0 0 auto;border-radius:11px;padding:14px 16px;background:linear-gradient(150deg,rgba(255,255,255,.06),rgba(255,255,255,.015));
+  border:1px solid var(--ac40)}
+.scout-power .lb{display:block;font-size:10px;font-weight:800;color:#8FA1B8;letter-spacing:.06em}
+.scout-power .val{font-family:var(--num);font-size:44px;font-weight:800;line-height:1.05;color:var(--txt);margin-top:2px}
+.scout-power .val i{font-style:normal;font-size:15px;color:#FBD48F;font-weight:800;margin-left:6px}
+.scout-power .nl{font-size:9.5px;font-weight:700;color:#93A4BA;margin-top:4px;line-height:1.6}
+.scout-tips-card{flex:0 1 auto;max-height:100%;min-height:0;display:flex;flex-direction:column;gap:6px;border-radius:11px;padding:12px 14px;
+  background:rgba(245,158,11,.05);border:1px solid rgba(245,158,11,.22)}
+.scout-tips-card .hd{font-size:10.5px;font-weight:800;color:#FCD9A0}
+.scout-tips-card .scout-tips{overflow-y:auto}
+.scout-tips-card .ti{font-size:10.5px;line-height:1.6}
+/* 내전 팀 짜기 — 왼쪽 후보 목록 / 오른쪽 블루·레드 팀 */
+.bal-grid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,.72fr) minmax(0,1.28fr);gap:12px}
+.bal-left{min-width:0;min-height:0;display:flex;flex-direction:column;gap:7px}
+.bal-left #balance-members{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:5px}
+.bal-right{min-width:0;min-height:0;display:flex;flex-direction:column;gap:9px}
+.bal-right #balance-result{flex:1;min-height:0;display:flex;flex-direction:column;gap:9px}
+.bal-team{border-radius:11px;padding:11px 13px;background:rgba(7,11,19,.55)}
+.bal-team.blue{border:1px solid rgba(90,166,255,.45);background:linear-gradient(120deg,rgba(90,166,255,.10),rgba(7,11,19,.6) 62%)}
+.bal-team.red{border:1px solid rgba(255,70,85,.45);background:linear-gradient(120deg,rgba(255,70,85,.10),rgba(7,11,19,.6) 62%)}
+.bal-team .bal-hd{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.bal-team .bal-dot{width:9px;height:9px;border-radius:50%}
+.bal-team.blue .bal-dot{background:#5AA6FF;box-shadow:0 0 10px rgba(90,166,255,.7)}
+.bal-team.red .bal-dot{background:#FF4655;box-shadow:0 0 10px rgba(255,70,85,.7)}
+.bal-team .bal-hd b{font-size:12.5px;font-weight:900}
+.bal-team.blue .bal-hd b{color:#5AA6FF}
+.bal-team.red .bal-hd b{color:#FF6B7A}
+.bal-team .bal-hd span{font-size:9.5px;color:#8FA1B8;font-weight:700}
+.bal-team .bal-row{display:flex;align-items:center;gap:7px;font-size:10.5px;color:#C7D3E4;padding:3px 0}
+.bal-team .bal-row .pw{margin-left:auto;font-family:var(--num);font-size:10px;color:#FDE8BD}
+/* 1:1 비교(순위표) — 두 칸 */
+.cmp-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+/* 시스템 최적화 2열 — 각 열은 카드를 세로로 쌓고, 남는 높이를 비율로 나눔 */
+.util-col{display:flex;flex-direction:column;gap:10px;min-height:0}
+.util-col>.card{min-height:0}
+.util-col .util-hold{min-height:0}
 
 </style>
 </head>
@@ -3344,7 +3396,6 @@ body.ad-off .mask{right:0;bottom:0}
                   <span id="home-sub-updated">전적 최신화 —</span>
                 </div>
                 <div class="hm-deltas" id="home-deltas"></div>
-                <div class="acct-bar hm-acct" id="home-accounts"></div>
               </div>
             </div>
 
@@ -3443,7 +3494,7 @@ body.ad-off .mask{right:0;bottom:0}
               </div>
               <div class="row">
                 <span class="ic"><svg viewBox="0 0 24 24"><use href="#i-bolt"/></svg></span>
-                <div class="tx"><b>서든어택 그래픽 최적화</b><i id="home-nv-sub">전술 도구 → 시스템 최적화</i></div>
+                <div class="tx"><b>그래픽 최적화</b><i id="home-nv-sub">전술 도구 → 시스템 최적화</i></div>
                 <span class="st" id="home-nv-st">—</span>
               </div>
               <div class="row">
@@ -3480,7 +3531,7 @@ body.ad-off .mask{right:0;bottom:0}
             </div>
             <button class="btn btn-ghost" id="mb-requery" disabled title="체크한 카드만 NEXON 에서 다시 조회합니다 · 오래된 캐시는 건너뛰고 상단/하단 배치는 그대로"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-sync"/></svg>선택 재조회 <b id="mb-requery-n">0</b></button>
             <button class="btn btn-ghost" id="mb-f8now" title="F8 스크린샷 폴더에서 가장 최근 파일 한 장을 바로 읽어 보드를 채웁니다"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-target"/></svg>지금 분석</button>
-            <button class="btn btn-ghost" id="mb-sample" title="테스트용 샘플 데이터로 채우기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-sync"/></svg>샘플 채우기</button>            <button class="btn btn-primary" id="mb-copy" title="지금 보드를 카톡·디스코드에 붙여넣을 문구로 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-list"/></svg>카톡·디코 복사</button>
+            <button class="btn btn-primary" id="mb-copy" title="지금 보드를 카톡·디스코드에 붙여넣을 문구로 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-list"/></svg>카톡·디코 복사</button>
           </div>
         </div>
         <div class="mb-view" id="mb-lobby"></div>
@@ -3653,10 +3704,6 @@ body.ad-off .mask{right:0;bottom:0}
         <div class="head">
           <div>
             <h1>전술 도구</h1>
-            <div class="sub"><span>상대분석</span><span class="sep">/</span><span>듀오 시너지</span><span class="sep">/</span><span>내전 팀</span><span class="sep">/</span><span>파티 맵 밴·픽</span></div>
-          </div>
-          <div class="head-right">
-            <span class="chip" id="util-sum">적용 <b>0</b> / 1</span>
           </div>
         </div>
 
@@ -3727,20 +3774,6 @@ body.ad-off .mask{right:0;bottom:0}
             </div>
           </div>
 
-          <div class="card" id="util-compare" style="padding:0 0 10px">
-            <div class="card-hd" style="padding:10px 14px 2px">
-              <div class="card-title" style="font-size:11.5px"><span class="bar"></span>타인 A + 타인 B 듀오 시너지</div>
-              <div class="card-hd-r"><span class="chip" style="height:20px;font-size:9px">함께 뛴 판 기준</span></div>
-            </div>
-            <div class="cmp-open">
-              <input id="cmp-left" placeholder="타인 A 닉네임 또는 병영수첩 주소" autocomplete="off" spellcheck="false">
-              <span class="vs">+</span>
-              <input id="cmp-right" placeholder="타인 B 닉네임 또는 병영수첩 주소" autocomplete="off" spellcheck="false">
-              <button class="btn btn-primary" id="cmp-run">시너지 확인</button>
-            </div>
-            <div class="mnote" style="margin:2px 14px 0;font-size:9px">두 사람의 최근 경기에서 같은 match_id 만 골라 공동 승률·K/D·시너지를 봅니다 · 2판 미만이면 표본 부족</div>
-          </div>
-
           <div class="card tac-party">
             <div class="card-hd" style="padding:11px 14px 4px">
               <div class="card-title"><span class="bar"></span>파티랭크 5인 맵 밴·픽</div>
@@ -3768,183 +3801,113 @@ body.ad-off .mask{right:0;bottom:0}
 
         <!-- ===== 시스템 최적화 ===== -->
         <div id="util-pane-system" hidden style="display:flex;flex-direction:column;gap:10px;flex:1;min-height:0">
-        <div class="warn-banner" style="flex:0 0 34px;height:34px">
-          <div class="ic" style="width:20px;height:20px;flex:0 0 20px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" style="width:11px;height:11px"><use href="#i-warn"/></svg></div>
-          <div class="tx" style="font-size:10.5px">서든어택이 <b>켜져 있어도 적용</b>됩니다 · 적용 전 설정은 자동 백업</div>
-          <div class="sp"></div>
-          <button class="btn btn-ghost" id="nv-restore" style="height:24px;font-size:10px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#i-undo"/></svg>기본값 복구</button>
-        </div>
-
-        <div class="utils" style="grid-template-columns:1.06fr 1fr 1fr;grid-template-rows:1fr 1fr 1fr auto;align-items:stretch;flex:1;min-height:0">
-          <!-- nvidia -->
-          <div class="card util-card nv" style="grid-column:1;grid-row:1 / span 3">
-            <div class="card-hd" style="padding-bottom:1px">
-              <div>
-                <div class="card-title"><span class="bar"></span>엔비디아 그래픽 최적화</div>
-                <div class="card-sub" style="font-size:9px">서든어택(suddenattack.exe) 전용 적용 · 다른 게임 설정은 그대로</div>
+        <div class="utils" style="display:flex;gap:10px;align-items:stretch;flex:1;min-height:0">
+          <div class="util-col" style="flex:1;min-width:0">
+            <!-- nvidia -->
+            <div class="card util-card nv" style="flex:1.15;min-height:0">
+              <div class="card-hd" style="padding-bottom:1px">
+                <div style="min-width:0"><div class="card-title"><span class="bar"></span>그래픽 최적화</div></div>
+                <button class="btn-tiny" id="nv-restore" title="적용 전 엔비디아 설정으로 되돌립니다" style="flex:0 0 auto">기본값 복구</button>
               </div>
-              <span class="ustate" id="nv-chip">적용 전</span>
+              <div class="util-hold" style="align-items:center;justify-content:center;padding:8px 14px 14px">
+                <div class="util-row nv-single" data-prof="rifle" style="flex:0 0 auto;min-height:0;border:0;background:none;box-shadow:none;padding:0;justify-content:center">
+                  <div class="util-ic" style="width:52px;height:52px;flex:0 0 52px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="width:24px;height:24px;color:var(--txt)"><use href="#i-bolt"/></svg></div>
+                  <button class="ubtn" data-apply="rifle" style="height:42px;padding:0 34px;font-size:13px;margin-left:14px">적용</button>
+                </div>
+              </div>
             </div>
-            <div class="util-body" style="gap:9px">
-              <!-- v2.0.5 — 라플/스나 팩의 suddenattack.exe 값이 같아 버튼 하나로 합쳤다 -->
-              <div class="util-row nv-single" data-prof="rifle">
-                <div class="util-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="width:22px;height:22px;color:var(--txt)"><use href="#i-bolt"/></svg></div>
-                <div style="min-width:0">
-                  <div class="util-name">서든어택 그래픽 최적화</div>
-                  <div class="util-desc">라플·스나 공용 프로필 · <b>적용 전 자동 백업</b></div>
-                </div>
-                <span class="ustate" data-state="rifle">대기</span>
-                <button class="ubtn" data-apply="rifle">적용</button>
+
+            <!-- v2.0.7 — 네트워크 핑 · 반응 최적화 -->
+            <div class="card util-card" id="net-card" style="flex:1.25;min-height:0">
+              <div class="card-hd" style="padding-bottom:0">
+                <div><div class="card-title"><span class="bar"></span>네트워크 핑 · 반응</div></div>
               </div>
-              <div class="nv-mix">
-                <div class="nv-mix-hd">프로필에 들어가는 값<span>없는 항목은 전역 설정 상속</span></div>
-                <div class="nv-mix-grid">
-                  <div class="nv-mix-i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><use href="#i-check"/></svg>저지연 모드 켬</div>
-                  <div class="nv-mix-i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><use href="#i-check"/></svg>수직 동기 끔</div>
-                  <div class="nv-mix-i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><use href="#i-check"/></svg>사전 렌더 1프레임</div>
-                  <div class="nv-mix-i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><use href="#i-check"/></svg>텍스처 필터 성능</div>
-                  <div class="nv-mix-i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><use href="#i-check"/></svg>전원 관리 최대 성능</div>
+              <div class="util-hold" style="gap:7px;justify-content:center">
+                <div class="tw-rows" id="net-rows"></div>
+                <div class="tw-btns">
+                  <button class="btn-tiny" id="net-apply">원클릭 적용</button>
+                  <button class="btn-tiny" id="net-restore">원상 복구</button>
                 </div>
               </div>
-              <div class="nv-last" id="nv-last"></div>
-              <div class="nv-steps">
-                <div class="nv-step"><b>1</b><span>서든어택을 한 번 실행해 <b>suddenattack.exe</b> 프로필을 만듭니다</span></div>
-                <div class="nv-step"><b>2</b><span>적용을 누르면 값 검증(드라이버 재조회)까지 자동으로 확인합니다</span></div>
-                <div class="nv-step"><b>3</b><span>문제가 있으면 <b>기본값 복구</b> — 적용 전 Drs DB 로 되돌립니다</span></div>
+            </div>
+
+            <!-- backup -->
+            <div class="card util-card" id="bk-card" style="flex:1;min-height:0">
+              <div class="card-hd" style="padding-bottom:1px">
+                <div><div class="card-title"><span class="bar"></span>기록 백업 · 복원</div></div>
               </div>
-              <div class="nv-guide compact" id="nv-guide">
-                <div id="nv-points" style="display:flex;flex-direction:column;gap:2px">
-                  <div class="gi"><b>—</b>복구 지점 없음<i>적용 전 자동 백업</i></div>
-                </div>
-                <div style="display:flex;align-items:center;gap:8px;margin-top:6px">
-                  <button class="btn-tiny" id="nv-changes-btn" title="마지막 적용에서 바뀐 엔비디아 설정값 보기">변경 내역</button>
-                  <span style="font-size:9px;color:#6E7F95;font-weight:600">현재 <b id="nv-current" style="color:#B9C6D8">기본값</b></span>
-                  <span style="font-size:9px;color:#6E7F95;font-weight:600;margin-left:auto">백업 <b id="nv-backup" style="color:#B9C6D8">—</b></span>
+              <div class="util-hold" style="gap:7px;justify-content:center">
+                <div class="bk-btns">
+                  <button class="bk-btn btn-primary" id="bk-save">백업</button>
+                  <button class="bk-btn btn-cyan" id="bk-load">복원</button>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- power plan + game mode -->
-          <div class="card util-card" id="perf-card" style="grid-column:2;grid-row:1">
-            <div class="card-hd" style="padding-bottom:0">
-              <div>
-                <div class="card-title"><span class="bar"></span>고성능 전원 + 게임 모드</div>
-                <div class="card-sub" id="perf-label">전원 옵션 확인 중</div>
+          <div class="util-col" style="flex:1;min-width:0">
+            <!-- power plan + game mode -->
+            <div class="card util-card" id="perf-card" style="flex:1;min-height:0">
+              <div class="card-hd" style="padding-bottom:0">
+                <div><div class="card-title"><span class="bar"></span>고성능 전원 + 게임 모드</div></div>
               </div>
-              <div class="card-hd-r">
-                <span class="ustate" id="perf-chip">확인 중</span>
-              </div>
-            </div>
-            <div class="util-hold" style="gap:6px;padding:8px 12px 10px">
-              <div class="switch-row" style="border-bottom:0;padding:2px 0">
-                <div class="tx">
-                  <div class="t" id="perf-state">지금 상태 확인 중</div>
+              <div class="util-hold" style="gap:6px;padding:8px 12px 10px;justify-content:center">
+                <div class="switch-row" style="border-bottom:0;padding:2px 0">
+                  <div class="tx">
+                    <div class="t" id="perf-state">지금 상태 확인 중</div>
+                  </div>
+                  <div class="switch" id="perf-switch" role="switch" aria-checked="false"><i></i></div>
                 </div>
-                <div class="switch" id="perf-switch" role="switch" aria-checked="false"><i></i></div>
+                <button class="btn-tiny" id="perf-restore" style="align-self:flex-start">전원 복구</button>
               </div>
-              <button class="btn-tiny" id="perf-restore" style="align-self:flex-start">전원 복구</button>
             </div>
-          </div>
 
-          <!-- windows aim -->
-          <div class="card util-card" id="util-aim" style="grid-column:2;grid-row:2">
-            <div class="card-hd" style="padding-bottom:1px">
-              <div>
-                <div class="card-title"><span class="bar"></span>윈도우 에임 유틸</div>
+            <!-- windows aim -->
+            <div class="card util-card" id="util-aim" style="flex:1;min-height:0">
+              <div class="card-hd" style="padding-bottom:1px">
+                <div><div class="card-title"><span class="bar"></span>윈도우 에임 유틸</div></div>
               </div>
-              <span class="ustate warn" id="accel-chip">가속 켜짐</span>
-            </div>
-            <div class="util-hold">
-              <div class="switch-row" id="accel-row" style="border-bottom:0;padding:4px 0">
-                <div class="util-ic" style="width:32px;height:32px;flex:0 0 32px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="width:16px;height:16px;color:#A9B9CE"><use href="#i-pointer"/></svg></div>
-                <div class="tx">
-                  <div class="t">마우스 가속 끄기</div>
-                  <div class="d" id="accel-detail">미적용(가속 켜짐)</div>
+              <div class="util-hold" style="justify-content:center">
+                <div class="switch-row" id="accel-row" style="border-bottom:0;padding:4px 0">
+                  <div class="util-ic" style="width:32px;height:32px;flex:0 0 32px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="width:16px;height:16px;color:#A9B9CE"><use href="#i-pointer"/></svg></div>
+                  <div class="tx">
+                    <div class="t">마우스 가속 끄기</div>
+                    <div class="d" id="accel-detail">미적용(가속 켜짐)</div>
+                  </div>
+                  <div class="switch off-danger" id="accel-switch" role="switch" aria-checked="false"><i></i></div>
                 </div>
-                <div class="switch off-danger" id="accel-switch" role="switch" aria-checked="false"><i></i></div>
               </div>
             </div>
-          </div>
 
-          <!-- backup -->
-          <div class="card util-card" id="bk-card" style="grid-column:2;grid-row:3">
-            <div class="card-hd" style="padding-bottom:1px">
-              <div>
-                <div class="card-title"><span class="bar"></span>기록 백업 · 복원</div>
+            <!-- v2.0.7 — 사플(발소리) 강조 EQ -->
+            <div class="card util-card" id="eq-card" style="flex:2;min-height:0">
+              <div class="card-hd" style="padding-bottom:0">
+                <div><div class="card-title"><span class="bar"></span>사플(발소리) 강조 EQ</div></div>
               </div>
-            </div>
-            <div class="util-hold" style="gap:7px">
-              <div class="bk-btns">
-                <button class="bk-btn btn-primary" id="bk-save">백업</button>
-                <button class="bk-btn btn-cyan" id="bk-load">복원</button>
+              <div class="util-hold" style="gap:8px">
+                <div class="eq-bands" id="eq-bands">
+                  <div class="eq-b"><i style="height:16%"></i><span>250</span></div>
+                  <div class="eq-b"><i style="height:24%"></i><span>1k</span></div>
+                  <div class="eq-b hot"><i style="height:54%"></i><span>2k</span></div>
+                  <div class="eq-b hot"><i style="height:76%"></i><span>3k</span></div>
+                  <div class="eq-b hot"><i style="height:84%"></i><span>4.5k</span></div>
+                  <div class="eq-b hot"><i style="height:62%"></i><span>6k</span></div>
+                  <div class="eq-b"><i style="height:30%"></i><span>8k</span></div>
+                </div>
+                <div class="eq-preset">
+                  <div class="eq-p-hd"><span>사플 프리셋 · 2~6kHz</span><b>Preamp −4 dB</b></div>
+                  <div class="eq-p-row"><span>2,000 Hz</span><b>+2.0 dB</b></div>
+                  <div class="eq-p-row"><span>3,000 Hz</span><b>+4.0 dB</b></div>
+                  <div class="eq-p-row"><span>4,500 Hz</span><b>+4.5 dB</b></div>
+                  <div class="eq-p-row"><span>6,000 Hz</span><b>+3.0 dB</b></div>
+                </div>
+                <div class="tw-rows" id="eq-rows"></div>
+                <div class="tw-btns">
+                  <button class="btn-tiny" id="eq-apply">사플 EQ 적용</button>
+                  <button class="btn-tiny" id="eq-remove">해제·복구</button>
+                  <button class="btn-tiny" id="eq-sound">사운드 속성</button>
+                </div>
               </div>
-              <div class="bk-foot" style="margin-top:0;padding-top:2px;border:0"><span>순위표 <b id="bk-members">0명</b></span><span>최근 백업 <b id="bk-last">—</b> · 복원 <b id="bk-restore">—</b></span></div>
-            </div>
-          </div>
-
-          <!-- v2.0.7 — 네트워크 핑 · 반응 최적화 -->
-          <div class="card util-card" id="net-card" style="grid-column:3;grid-row:1">
-            <div class="card-hd" style="padding-bottom:0">
-              <div>
-                <div class="card-title"><span class="bar"></span>네트워크 핑 · 반응</div>
-                <div class="card-sub" style="font-size:9px">TCP ACK·Nagle 끄기 · 스로틀링 해제 · 서든 우선순위</div>
-              </div>
-              <span class="ustate" id="net-chip">확인 중</span>
-            </div>
-            <div class="util-hold" style="gap:7px">
-              <div class="tw-rows" id="net-rows"></div>
-              <div class="tw-btns">
-                <button class="btn-tiny" id="net-apply">원클릭 적용</button>
-                <button class="btn-tiny" id="net-restore">원상 복구</button>
-              </div>
-              <div class="mnote" id="net-note">적용 전 값은 자동 백업 · 재부팅 후 확실히 반영</div>
-            </div>
-          </div>
-
-          <!-- v2.0.7 — 사플(발소리) 강조 EQ -->
-          <div class="card util-card" id="eq-card" style="grid-column:3;grid-row:2 / span 2">
-            <div class="card-hd" style="padding-bottom:0">
-              <div>
-                <div class="card-title"><span class="bar"></span>사플(발소리) 강조 EQ</div>
-                <div class="card-sub" style="font-size:9px">2~6kHz 강조 · Equalizer APO 우선 · 윈도우 음량 균등화</div>
-              </div>
-              <span class="ustate" id="eq-chip">확인 중</span>
-            </div>
-            <div class="util-hold" style="gap:8px">
-              <div class="eq-bands" id="eq-bands">
-                <div class="eq-b"><i style="height:16%"></i><span>250</span></div>
-                <div class="eq-b"><i style="height:24%"></i><span>1k</span></div>
-                <div class="eq-b hot"><i style="height:54%"></i><span>2k</span></div>
-                <div class="eq-b hot"><i style="height:76%"></i><span>3k</span></div>
-                <div class="eq-b hot"><i style="height:84%"></i><span>4.5k</span></div>
-                <div class="eq-b hot"><i style="height:62%"></i><span>6k</span></div>
-                <div class="eq-b"><i style="height:30%"></i><span>8k</span></div>
-              </div>
-              <div class="eq-preset">
-                <div class="eq-p-hd"><span>사플 프리셋 · 2~6kHz</span><b>Preamp −4 dB</b></div>
-                <div class="eq-p-row"><span>2,000 Hz</span><b>+2.0 dB</b></div>
-                <div class="eq-p-row"><span>3,000 Hz</span><b>+4.0 dB</b></div>
-                <div class="eq-p-row"><span>4,500 Hz</span><b>+4.5 dB</b></div>
-                <div class="eq-p-row"><span>6,000 Hz</span><b>+3.0 dB</b></div>
-              </div>
-              <div class="tw-rows" id="eq-rows"></div>
-              <div class="tw-btns">
-                <button class="btn-tiny" id="eq-apply">사플 EQ 적용</button>
-                <button class="btn-tiny" id="eq-remove">해제·복구</button>
-                <button class="btn-tiny" id="eq-sound">사운드 속성</button>
-              </div>
-              <div class="mnote" id="eq-note">Equalizer APO 가 없으면 윈도우 음량 균등화 값으로 적용합니다 (원본 자동 백업)</div>
-            </div>
-          </div>
-
-          <!-- v2.0.7 — 적용 현황 요약 -->
-          <div class="card util-card tw-summary" id="opt-summary" style="grid-column:1/-1;grid-row:4">
-            <div class="tw-sum-grid">
-              <div class="tw-sum"><span>그래픽 최적화</span><b id="sum-nv">—</b></div>
-              <div class="tw-sum"><span>네트워크 4항목</span><b id="sum-net">—</b></div>
-              <div class="tw-sum"><span>사플 EQ</span><b id="sum-eq">—</b></div>
-              <div class="tw-sum-note">모든 변경은 <b>적용 전 값으로 백업</b>되고, 각 카드의 복구 버튼으로 되돌립니다</div>
             </div>
           </div>
         </div>
@@ -3964,21 +3927,14 @@ body.ad-off .mask{right:0;bottom:0}
     <div class="ad-bottom-slot" id="ad-bottom-slot"></div>
   </div>
 
-  <!-- ================= v2.0.0 · 타인 A + 타인 B 듀오 시너지 ================= -->
+  <!-- ================= v2.0.0 · 1:1 전적 비교 (순위표에서 열림) ================= -->
   <div class="mask" id="compare-mask">
     <div class="modal func">
       <div class="modal-hd">
-        <div><h3 id="cmp-title">타인 A + 타인 B 듀오 시너지</h3><span>두 사람이 함께 뛴 판만 모아 공동 승률 · K/D · 시너지를 봅니다</span></div>
+        <div><h3 id="cmp-title">1:1 전적 비교</h3></div>
         <button class="x" data-close="compare-mask">✕</button>
       </div>
       <div class="modal-bd" id="cmp-body">
-        <div class="cmp-open">
-          <input id="cmp2-left" placeholder="첫 번째 닉네임 또는 병영수첩 주소" autocomplete="off" spellcheck="false">
-          <span class="vs">+</span>
-          <input id="cmp2-right" placeholder="두 번째 닉네임 또는 병영수첩 주소" autocomplete="off" spellcheck="false">
-          <button class="btn btn-primary" id="cmp2-run">시너지 확인</button>
-        </div>
-        <div class="mnote">최근 경기에서 두 사람이 <b>같은 match_id</b> 로 뛴 판만 셉니다 · 2판 미만이면 표본 부족으로 안내합니다</div>
         <div id="cmp-result" style="display:flex;flex-direction:column;gap:8px"></div>
       </div>
       <div class="modal-ft">
@@ -4100,14 +4056,10 @@ body.ad-off .mask{right:0;bottom:0}
       </div>
       <div class="set2-body">
         <nav class="set2-nav" id="set-tabs">
-          <div class="grp">계정 · 연결</div>
-          <button data-set-tab="api" class="on">서든어택 계정</button>
+          <button data-set-tab="api" class="on">테마</button>
           <button data-set-tab="cloud">클라우드 · 백업</button>
-          <div class="grp">F8 스크린샷</div>
           <button data-set-tab="f8">폴더 · 감지 · 글자 인식</button>
-          <div class="grp">전적 · 목표</div>
           <button data-set-tab="run">전적 최신화 · 목표</button>
-          <div class="grp">앱 · 시스템</div>
           <button data-set-tab="more">앱 · 데이터</button>
         </nav>
         <div class="set2-main">
@@ -4218,7 +4170,7 @@ body.ad-off .mask{right:0;bottom:0}
       </div>
       <div class="modal-bd">
         <div class="mnote" style="font-size:11px;line-height:1.7">
-          <b>트레이로 숨기기</b> — 창만 숨기고 앱은 계속 실행됩니다. 단축키 <b>Ctrl+Shift+A</b> 또는 트레이 아이콘으로 다시 엽니다.<br>
+          <b>트레이로 숨기기</b> — 창만 숨기고 앱은 계속 실행됩니다. 트레이 아이콘을 눌러 다시 엽니다.<br>
           <b>프로그램 종료</b> — 앱을 완전히 끕니다. 저장된 기록은 그대로 남습니다.
         </div>
       </div>
@@ -4277,22 +4229,30 @@ body.ad-off .mask{right:0;bottom:0}
   <div class="mask" id="scout-mask">
     <div class="modal func">
       <div class="modal-hd">
-        <div><h3>최근게임 상대분석</h3><span>상대 1~6명 · 솔로/파티 랭크(티어 · 승률 · K/D) · 폼 · 주무기</span></div>
+        <div><h3>최근게임 상대분석</h3></div>
         <button class="x" data-close="scout-mask">✕</button>
       </div>
       <div class="modal-bd">
         <div style="display:flex;align-items:center;gap:7px">
-          <button class="btn btn-ghost" id="scout-auto" style="height:26px;font-size:10.5px">방금 판 불러오기</button>
-          <span style="font-size:9px;color:#7E8FA6;font-weight:600">타이핑 없이 상대 6명을 바로 분석합니다</span>
+          <button class="btn btn-ghost" id="scout-auto" style="height:28px;font-size:10.5px">방금 판 불러오기</button>
         </div>
         <div class="scout-input">
           <input id="scout-nicks" placeholder="직접 입력 · 닉네임 또는 병영수첩 주소 1, 2 … (최대 6명)" autocomplete="off">
-          <button class="btn btn-primary" id="scout-run">분석</button>
+          <button class="btn btn-primary" id="scout-run" style="height:40px;padding:0 20px">분석</button>
         </div>
-        <div class="scout-sum" id="scout-sum" hidden></div>
-        <div id="scout-table" style="display:flex;flex-direction:column;gap:5px"></div>
-        <div class="scout-maps" id="scout-maps"></div>
-        <div class="mnote" id="scout-note">이미 받아 둔 전적은 그대로 쓰고, 처음 보는 상대만 최근 10판 상세를 받아 옵니다.</div>
+        <div class="scout-cols">
+          <div class="scout-left">
+            <div id="scout-table" style="display:flex;flex-direction:column;gap:5px;overflow-y:auto;min-height:0"></div>
+            <div class="scout-maps" id="scout-maps" hidden></div>
+          </div>
+          <div class="scout-right">
+            <div class="scout-power" id="scout-sum" hidden></div>
+            <div class="scout-tips-card">
+              <div class="hd">추천 플레이</div>
+              <div class="scout-tips" id="scout-tips"></div>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="modal-ft">
         <button class="btn btn-ghost" data-close="scout-mask">닫기</button>
@@ -4304,20 +4264,19 @@ body.ad-off .mask{right:0;bottom:0}
   <div class="mask" id="duo-mask">
     <div class="modal func">
       <div class="modal-hd">
-        <div><h3>🤝 듀오·깐부 시너지</h3><span>내 최근 매치 기록에서 함께 뛴 판 vs 혼자 뛴 판 비교 · 추가 API 0건</span></div>
+        <div><h3>🤝 듀오·깐부 시너지</h3></div>
         <button class="x" data-close="duo-mask">✕</button>
       </div>
       <div class="modal-bd">
         <div class="scout-input">
           <input id="duo-nick" placeholder="함께 뛰는 친구 닉네임 또는 병영수첩 주소" autocomplete="off" maxlength="120">
-          <button class="btn btn-primary" id="duo-run">분석</button>
+          <button class="btn btn-primary" id="duo-run" style="height:40px;padding:0 20px">분석</button>
         </div>
         <div id="duo-body" style="display:flex;flex-direction:column;gap:9px">
           <div class="mnote">병영수첩을 한 번 불러와 두면 최근 100판의 같은 팀/상대 정보로 비교합니다.</div>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;margin-top:2px">
           <div style="font-size:10.5px;font-weight:800;color:#8B9BB1">🏆 최고 궁합 깐부 순위</div>
-          <button class="btn btn-ghost" id="duo-rank-btn" style="height:22px;font-size:9.5px">순위표로 분석</button>
         </div>
         <div id="duo-rank" style="display:flex;flex-direction:column;gap:4px"></div>
       </div>
@@ -4403,19 +4362,22 @@ body.ad-off .mask{right:0;bottom:0}
   <div class="mask" id="balance-mask">
     <div class="modal func">
       <div class="modal-hd">
-        <div><h3>내전 팀 자동 짜기</h3><span>2~16명 · 티어 + 역할 + 스타일로 A/B 균형 분배</span></div>
+        <div><h3>내전 팀 자동 짜기</h3></div>
         <button class="x" data-close="balance-mask">✕</button>
       </div>
       <div class="modal-bd">
         <div class="scout-input">
-          <input id="balance-paste" placeholder="닉네임·병영수첩 링크 붙여넣기 (최대 16명)" autocomplete="off">
-          <button class="btn btn-ghost" id="balance-parse" style="height:26px;font-size:10px">붙여넣기</button>
-          <button class="btn btn-ghost" id="balance-clear" style="height:26px;font-size:10px">비우기</button>
-          <button class="btn btn-primary" id="balance-refresh-all" style="height:26px;font-size:10px">전원 최신화</button>
+          <input id="balance-paste" placeholder="닉네임 또는 병영수첩 주소를 입력하고 확인 (최대 16명)" autocomplete="off">
+          <button class="btn btn-primary" id="balance-parse" style="height:40px;padding:0 20px">확인</button>
         </div>
-        <div id="balance-members" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;overflow:auto"></div>
-        <div class="mnote" id="balance-note">입력한 사람만 계산합니다 · 체크한 인원이 0명이면 아무도 넣지 않습니다</div>
-        <div id="balance-result" style="display:flex;flex-direction:column;gap:7px"></div>
+        <div class="bal-grid">
+          <div class="bal-left">
+            <div id="balance-members"></div>
+          </div>
+          <div class="bal-right">
+            <div id="balance-result"></div>
+          </div>
+        </div>
       </div>
       <div class="modal-ft">
         <button class="btn btn-ghost" data-close="balance-mask">닫기</button>
@@ -4902,10 +4864,10 @@ function applyProfile(k){
   /* v2.0.5 — 버튼 하나로 통합. 예전 팩 이름(rifle/sniper)이 와도 같은 프로필을 적용한다 */
   if(!['rifle','sniper'].includes(k)) k='rifle';
   UTIL.rifle=true; UTIL.sniper=false;
-  addPoint('서든어택 그래픽 최적화 적용 전');
+  addPoint('그래픽 최적화 적용 전');
   utilBackup=nowHMS();
   renderUtils();
-  appToast('서든어택 그래픽 최적화 적용 완료 · 그래픽 호환 설정 포함 · 이전 설정 자동 백업', true);
+  appToast('그래픽 최적화 적용 완료 · 그래픽 호환 설정 포함 · 이전 설정 자동 백업', true);
 }
 function restoreAll(){
   const had=utilCount();
@@ -4940,7 +4902,7 @@ function renderChanges(data){
   const profile=d.profile_items||[];
   const checklist=d.checklist||[];
   const mode=d.mode||'';
-  const packName = mode==='stairfix'?'그래픽 호환 설정':(mode==='rifle'||mode==='sniper')?'서든어택 그래픽 최적화':(d.label||'엔비디아 설정');
+  const packName = mode==='stairfix'?'그래픽 호환 설정':(mode==='rifle'||mode==='sniper')?'그래픽 최적화':(d.label||'엔비디아 설정');
   let html='';
   if(d.reason){
     html+=`<div class="digest-advice" style="margin:0 0 6px"><span class="ic">ℹ️</span><span>${d.reason}</span></div>`;
@@ -5355,7 +5317,7 @@ function drawHomeStatus(){
   const nvSt=$('#home-nv-st');
   const applied=!!nv.applied;
   if(nvSt){ nvSt.textContent=applied?'적용됨':'미적용'; nvSt.className='st '+(applied?'on':'warn'); }
-  set('home-nv-sub',applied?`${nv.label||'서든어택 그래픽 최적화'} · 드라이버 재조회로 확인 완료`:'전술 도구 → 시스템 최적화에서 적용');
+  set('home-nv-sub',applied?`${nv.label||'그래픽 최적화'} · 드라이버 재조회로 확인 완료`:'전술 도구 → 시스템 최적화에서 적용');
   const accel=h.accel;
   const accelSt=$('#home-accel-st');
   if(accelSt){ accelSt.textContent=accel===false?'꺼짐':(accel===true?'켜짐':'—'); accelSt.className='st '+(accel===false?'on':''); }
@@ -5695,8 +5657,7 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     return `<div class="mb-pc${p.me ? ' me' : ''}${p.pick ? ' picked' : ''}" data-card="${team}:${slot}">
       ${mbPickInput(team, slot, p.name, p.pick)}
       <div class="mb-pc-top">
-        <span class="mb-slot">${i + 1}</span>
-        <span class="mb-ava">${escAttr(mbAva(p.name))}</span>
+        <span class="mb-ava">${i + 1}</span>
         <div class="mb-id">
           <div class="mb-nm">${escAttr(p.name || '—')}</div>
           <div class="mb-id-sub">${p.me ? '<span class="mb-tag">나</span>' : ''}${p.error
@@ -5757,46 +5718,15 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     </div>`;
   }
 
-  /* ---------- 팀 요약 ---------- */
-  function mbSummary(players, d) {
-    const list = Array.isArray(players) ? players : [];
-    const rps = list.map((p) => Number((p.solo || {}).rp) || 0).filter((v) => v > 0);
-    const wins = list.map((p) => Number((p.solo || {}).win)).filter((v) => isFinite(v));
-    const kds = list.map((p) => Number((p.solo || {}).kd)).filter((v) => isFinite(v));
-    const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
-    const rec = list.reduce(
-      (acc, p) => {
-        (p.recent || []).forEach((r) => {
-          if (r === 'W') acc.w += 1;
-          else if (r === 'L') acc.l += 1;
-        });
-        return acc;
-      },
-      { w: 0, l: 0 }
-    );
-    const partyDone = list.filter((p) => p.party && p.party.rp > 0).length;
-    const src = MB.source[MB.mode] === 'sample' ? '샘플 데이터' : MB.source[MB.mode] === 'scan' ? '대기실 OCR' : '실데이터';
-    return `<div class="mb-sum">
-      <div class="it"><span>팀 평균 솔로 RP</span><b>${rps.length ? mbN(Math.round(avg(rps))) : '—'}</b></div>
-      <div class="it"><span>평균 승률</span><b>${avg(wins) == null ? '—' : mbPct(avg(wins))}</b></div>
-      <div class="it"><span>평균 K/D</span><b>${avg(kds) == null ? '—' : mbF(avg(kds))}</b></div>
-      <div class="it"><span>최근 5판 합계</span><b>${rec.w + rec.l ? rec.w + '승' + rec.l + '패' : '—'}</b></div>
-      <div class="it"><span>파티 랭크 참여</span><b>${partyDone}/${list.length || 0}</b></div>
-      <span class="sp"></span>
-      <span class="src"><b>${src}</b>${d && d.at ? ' · ' + escAttr(String(d.at).slice(11, 16)) : ''}</span>
-    </div>`;
-  }
-
   /* ---------- 모드 1 ---------- */
   function mbLobbyHtml(d) {
     const players = (d.players || []).slice(0, 5).map(mbPlayer);
-    if (!players.length) return mbEmptyHtml('대기실 5인을 읽는 중', 'F8 스크린샷 감시가 켜지면 자동으로 채워집니다 · [샘플 채우기] 로 확인');
+    if (!players.length) return mbEmptyHtml('대기실 5인을 읽는 중', 'F8 스크린샷 감시가 켜지면 자동으로 채워집니다');
     const maps = d.maps || {};
     const cards = players.map((p, i) => mbCard(p, i));
     while (cards.length < 5) cards.push(mbCardEmpty(cards.length));
     return `<div class="mb-five">${cards.join('')}</div>
-      <div class="mb-maps">${mbMapPanel('strong', maps.picks)}${mbMapPanel('weak', maps.bans)}</div>
-      ${mbSummary(players, d)}`;
+      <div class="mb-maps">${mbMapPanel('strong', maps.picks)}${mbMapPanel('weak', maps.bans)}</div>`;
   }
   function mbEmptyHtml(title, sub) {
     return `<div class="mb-empty"><b>${escAttr(title)}</b><span>${escAttr(sub)}</span></div>`;
@@ -5822,8 +5752,7 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     return `<div class="mb-row${p.me ? ' me' : ''}${p.pick ? ' picked' : ''}" data-card="${side}:${slot}" style="--mb-side:${info.color}">
       <div class="mb-r-top">
         ${mbPickInput(side, slot, p.name, p.pick, true)}
-        <span class="mb-rnum">${i + 1}</span>
-        <span class="mb-rav">${escAttr(mbAva(p.name))}</span>
+        <span class="mb-rav">${i + 1}</span>
         <div class="mb-rname">
           <div class="n">${p.me ? '<span class="mb-tag">나</span>' : ''}<span>${escAttr(p.name || '—')}</span>${p.ace
             ? `<span class="mb-ace" title="팀에서 K/D 가 가장 높습니다 · 솔로+파티 ${p.aceGames || 0}판 · K/D ${p.kdTotal == null ? '—' : p.kdTotal}">ACE</span>` : ''}</div>
@@ -5844,10 +5773,10 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     const teams = d.teams || {};
     const ours = ((teams.ours || {}).players || d.players || []).slice(0, 5).map(mbPlayer);
     const theirs = ((teams.theirs || {}).players || []).slice(0, 5).map(mbPlayer);
-    if (!ours.length && !theirs.length) return mbEmptyHtml('10인 매치 보드를 기다리는 중', '게임이 시작되면 상단 5명 / 하단 5명을 한 화면에 보여줍니다 · [샘플 채우기] 로 확인');
+    if (!ours.length && !theirs.length) return mbEmptyHtml('10인 매치 보드를 기다리는 중', '게임이 시작되면 상단 5명 / 하단 5명을 한 화면에 보여줍니다');
     const col = (side, players) => {
       const rows = players.map((p, i) => mbRow(p, i, side));
-      while (rows.length < 5) rows.push(`<div class="mb-row empty"><span class="mb-rnum">${rows.length + 1}</span><span class="ph">아직 정보 없음</span></div>`);
+      while (rows.length < 5) rows.push(`<div class="mb-row empty"><span class="mb-rav">${rows.length + 1}</span><span class="ph">아직 정보 없음</span></div>`);
       return `<div class="mb-col" style="--mb-side:${SIDE[side].color};--mb-soft:${SIDE[side].soft}">
         ${mbTeamHeader(side, players)}
         ${rows.join('')}
@@ -6132,16 +6061,6 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
   document.addEventListener('click', function (e) {
     const seg = e.target.closest('#mb-mode button');
     if (seg) { MB.setMode(seg.dataset.mode); return; }
-    if (e.target.closest('#mb-sample')) {
-      MB.seed += 1;
-      MB.data.lobby = mbSample('lobby');
-      MB.data.match10 = mbSample('match10');
-      MB.source.lobby = 'sample';
-      MB.source.match10 = 'sample';
-      MB.render();
-      if (window.AL && AL.toast) AL.toast('샘플 데이터로 채웠습니다 · 확인용입니다', true);
-      return;
-    }
     if (e.target.closest('#mb-copy')) { MB.copy(); return; }
     if (e.target.closest('#mb-requery')) { MB.requery(); return; }
     /* v2.2.3 — 설정에서 빠진 '지금 분석'을 매치 보드 툴바로 옮겼다 */

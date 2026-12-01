@@ -1344,7 +1344,7 @@ class Api:
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         # v2.2.4 — 예전에는 `api_key` 가 allowed 에 없어서 아래 elif 분기가 절대 실행되지
         #   않는 죽은 코드였다(브리지가 보내는 개인 키 저장도 늘 버려졌다).
-        allowed = {"nickname", "api_key", "auto_sync", "hotkey_enabled", "goals", "cloud_email",
+        allowed = {"nickname", "api_key", "auto_sync", "goals", "cloud_email",
                    "onboarded", "auto_cloud",
                    "theme", "ui_scale", "ui_scale_auto",
                    "f8_watch_enabled", "f8_watch_dir", "ocr_engine",
@@ -1386,8 +1386,6 @@ class Api:
                 self.store.remember_account(clean["nickname"])
             except Exception:  # noqa: BLE001 - 계정 동기화 실패가 저장을 막지 않는다
                 log.debug("account sync failed", exc_info=True)
-        if "hotkey_enabled" in clean:
-            self._apply_hotkey(bool(clean["hotkey_enabled"]))
         if any(key.startswith("f8_") for key in clean):
             try:
                 self.apply_f8_watch()
@@ -3209,22 +3207,15 @@ class Api:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    # ------------------------------------------------------------ 트레이 · 단축키
+    # ------------------------------------------------------------ 트레이
     def attach_tray(self, tray_icon: Any = None) -> dict[str, Any]:
         """main.py 가 만든 트레이 아이콘을 API 에 연결한다 (v2.2.4).
 
-        예전에는 모듈 함수 ``attach_tray()`` 만 있고 ``Api`` 메서드가 없어, main.py 의
-        ``getattr(api, "attach_tray", None)`` 이 늘 None 이었다.  그래서 트레이
-        아이콘이 붙지 않은 채로 남아 설정의 '단축키' 스위치(``_apply_hotkey``)와
-        ``_tray_state`` 가 실제 아이콘을 몰랐다(저장만 되고 RegisterHotKey 는 호출되지 않음).
+        v2.2.5 — 전역 단축키(Ctrl+Shift+A) 기능을 사용자 지시로 없앴다.
+        트레이는 아이콘 클릭으로만 창을 다시 연다.
         """
         global _TRAY_REF
         _TRAY_REF = tray_icon
-        try:
-            if tray_icon is not None:
-                tray_icon.set_hotkey(bool(self.store.settings.get("hotkey_enabled", True)))
-        except Exception:  # noqa: BLE001 - 단축키 동기화 실패가 시작을 막지 않는다
-            log.debug("tray hotkey sync failed", exc_info=True)
         try:
             return self._tray_state()
         except Exception:  # noqa: BLE001
@@ -3235,25 +3226,14 @@ class Api:
     def _tray_state(self) -> dict[str, Any]:
         set_ = self.store.settings
         icon = tray_ref()
-        state = {"supported": tray.available(), "active": False, "icon": False,
-                 "hotkey": False, "hotkey_spec": "Ctrl+Shift+A", "error": None}
+        state = {"supported": tray.available(), "active": False, "icon": False, "error": None}
         try:
             state.update({k: v for k, v in tray.status(icon).items()})
         except Exception:  # noqa: BLE001
             pass
         state["background"] = bool(set_.get("tray_background"))
-        state["hotkey_enabled"] = bool(set_.get("hotkey_enabled", True))
         state["hidden"] = bool(getattr(self._win, "_sa_hidden", False))
         return state
-
-    def _apply_hotkey(self, enabled: bool) -> None:
-        icon = tray_ref()
-        if icon is None:
-            return
-        try:
-            icon.set_hotkey(bool(enabled))
-        except Exception:  # noqa: BLE001
-            log.debug("hotkey could not change", exc_info=True)
 
     def tray_hide(self) -> dict[str, Any]:
         if not self._win:
@@ -3265,7 +3245,7 @@ class Api:
             except Exception:  # noqa: BLE001
                 pass
             return self._ok(hidden=True,
-                            message="트레이로 숨겼습니다 · 단축키(Ctrl+Shift+A) 또는 트레이 아이콘으로 다시 엽니다")
+                            message="트레이로 숨겼습니다 · 트레이 아이콘을 누르면 다시 열립니다")
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 

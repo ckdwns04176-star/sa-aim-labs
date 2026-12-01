@@ -441,7 +441,6 @@ def main(argv: list[str] | None = None) -> int:
             on_open=lambda: (window.show(), _set_hidden(False)),
             on_settings=_show_window_and_settings,
             on_quit=_quit_app,
-            hotkey="Ctrl+Shift+A",
         )
         if tray_icon.start():
             # Older/newer Api builds may not expose attach_tray(). The tray
@@ -452,9 +451,7 @@ def main(argv: list[str] | None = None) -> int:
                 attach_tray(tray_icon)
             else:
                 log.debug("Api.attach_tray unavailable; tray is managed by main.py")
-            enabled = bool(api.store.settings.get("hotkey_enabled", True))
-            tray_icon.set_hotkey(enabled)
-            log.info("tray on · icon=%s · hotkey %s=%s", tray_icon.icon_added, tray_icon.hotkey, enabled)
+            log.info("tray on · icon=%s", tray_icon.icon_added)
         else:
             log.info("tray off · %s", tray_icon.error)
             tray_icon = None

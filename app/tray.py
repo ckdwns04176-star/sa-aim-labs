@@ -30,7 +30,6 @@ WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 WM_CONTEXTMENU = 0x007B
-WM_HOTKEY = 0x0312
 
 NIM_ADD = 0x00000000
 NIM_MODIFY = 0x00000001
@@ -60,7 +59,6 @@ MF_SEPARATOR = 0x0800
 WS_POPUP = 0x80000000
 CW_USEDEFAULT = 0x80000000
 
-HOTKEY_ID = 0xA1A1
 TRAY_CALLBACK = 0x0400 + 20  # WM_APP + 20 — 트레이 아이콘 콜백 메시지
 
 _VK = {"A": 0x41, "B": 0x42, "C": 0x43, "D": 0x44, "E": 0x45, "F": 0x46, "G": 0x47,
@@ -153,35 +151,6 @@ def _configure(user32, kernel32, shell32) -> None:
         log.debug("tray prototypes not configured", exc_info=True)
 
 
-def parse_hotkey(spec: str) -> tuple[int, int] | None:
-    """`Ctrl+Shift+A` → (MOD_*, VK).  해석할 수 없으면 None."""
-    if not spec:
-        return None
-    mods = 0
-    key = None
-    for part in str(spec).replace(" ", "").split("+"):
-        token = part.strip().upper()
-        if not token:
-            continue
-        if token in ("CTRL", "CONTROL"):
-            mods |= MOD_CONTROL
-        elif token == "SHIFT":
-            mods |= MOD_SHIFT
-        elif token == "ALT":
-            mods |= MOD_ALT
-        elif token in ("WIN", "SUPER", "META"):
-            mods |= MOD_WIN
-        elif token in _VK:
-            key = _VK[token]
-        elif len(token) == 1 and token.isalnum():
-            key = ord(token)
-        else:
-            return None
-    if key is None or not mods:
-        return None
-    return mods | MOD_NOREPEAT, key
-
-
 class TrayIcon:
     """트레이 아이콘 + 단축키.  `start()` 실패는 조용히 무시된다."""
 
@@ -190,7 +159,6 @@ class TrayIcon:
                  on_quit: Callable[[], None] | None = None,
                  on_settings: Callable[[], None] | None = None,
                  on_open: Callable[[], None] | None = None,
-                 hotkey: str = "Ctrl+Shift+A",
                  tooltip: str = "SA LABS · 클릭하면 창이 나타납니다") -> None:
         self.title = title
         self.icon_path = icon_path
@@ -198,7 +166,6 @@ class TrayIcon:
         self.on_quit = on_quit
         self.on_settings = on_settings or on_toggle
         self.on_open = on_open or on_toggle
-        self.hotkey = hotkey
         self.tooltip = tooltip[:120]
 
         self._hwnd: int | None = None
@@ -206,7 +173,6 @@ class TrayIcon:
         self._thread: threading.Thread | None = None
         self._wndproc_ref: Any = None
         self._error: str | None = None
-        self._hotkey_on = False
         self._icon_added = False
         self._ready = threading.Event()
 
@@ -247,29 +213,6 @@ class TrayIcon:
             self._thread.join(timeout=1.0)
         self._hwnd = None
 
-    def set_hotkey(self, enabled: bool) -> bool:
-        """단축키 ON/OFF (실행 중에도 즉시 반영)."""
-        if not self._hwnd or not available():
-            return False
-        try:
-            user32 = ctypes.windll.user32
-            if enabled and not self._hotkey_on:
-                parsed = parse_hotkey(self.hotkey)
-                if not parsed:
-                    return False
-                if not user32.RegisterHotKey(ctypes.c_void_p(self._hwnd), HOTKEY_ID, parsed[0], parsed[1]):
-                    self._error = f"{self.hotkey} 단축키를 다른 프로그램이 쓰고 있습니다"
-                    return False
-                self._hotkey_on = True
-            elif not enabled and self._hotkey_on:
-                user32.UnregisterHotKey(ctypes.c_void_p(self._hwnd), HOTKEY_ID)
-                self._hotkey_on = False
-            return True
-        except Exception as exc:  # noqa: BLE001
-            self._error = str(exc)
-            return False
-
-    # ---------------------------------------------------------------- internals
     def _nid(self):
         from ctypes import wintypes
 
@@ -425,9 +368,6 @@ class TrayIcon:
                 elif event in (WM_RBUTTONUP, WM_CONTEXTMENU):
                     self._menu()
                 return 0
-            if msg == WM_HOTKEY and int(wparam) == HOTKEY_ID:
-                self._toggle()
-                return 0
             if msg == WM_CLOSE:
                 ctypes.windll.user32.DestroyWindow(ctypes.c_void_p(hwnd))
                 return 0
@@ -519,18 +459,8 @@ class TrayIcon:
             except Exception as exc:  # noqa: BLE001
                 self._error = f"트레이 아이콘 등록 실패 · {exc}"
 
-            parsed = parse_hotkey(self.hotkey)
-            if parsed:
-                try:
-                    if user32.RegisterHotKey(ctypes.c_void_p(self._hwnd), HOTKEY_ID, parsed[0], parsed[1]):
-                        self._hotkey_on = True
-                    else:
-                        self._error = f"{self.hotkey} 단축키를 다른 프로그램이 쓰고 있습니다"
-                except Exception as exc:  # noqa: BLE001
-                    self._error = f"단축키 등록 실패 · {exc}"
-
             self._ready.set()
-            log.info("tray started · icon=%s hotkey=%s", self._icon_added, self._hotkey_on)
+            log.info("tray started · icon=%s", self._icon_added)
 
             msg = wintypes.MSG()
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -541,13 +471,11 @@ class TrayIcon:
             log.warning("tray unavailable · %s", exc)
         finally:
             self._hwnd = None
-            self._hotkey_on = False
             self._ready.set()
 
 
 def status(tray: TrayIcon | None) -> dict[str, Any]:
     if tray is None:
-        return {"supported": available(), "active": False, "icon": False, "hotkey": False,
-                "hotkey_spec": "Ctrl+Shift+A", "error": None}
+        return {"supported": available(), "active": False, "icon": False, "error": None}
     return {"supported": available(), "active": tray.active, "icon": tray.icon_added,
-            "hotkey": tray._hotkey_on, "hotkey_spec": tray.hotkey, "error": tray.error}
+            "error": tray.error}
