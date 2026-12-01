@@ -58,17 +58,6 @@ def data_dir() -> Path:
     return path
 
 
-def data_dir_arg() -> str:
-    """승격(UAC) 프로세스에 넘길 ``--data-dir`` 인자.
-
-    v2.2.6 — UAC 로 다른 관리자 계정의 자격을 쓰면(`runas`) 승격된 프로세스의
-    ``%APPDATA%`` 는 **그 계정** 폴더다.  그래서 백업·복구가 엉뚱한 계정 폴더에
-    쌓이고, 일반 실행 쪽에서는 되돌릴 백업을 찾지 못했다.  일반 실행 쪽 데이터
-    폴더를 그대로 넘겨 같은 폴더를 쓰게 한다 (main.py 가 ``SA_AL_DATA_DIR`` 로 받는다).
-    """
-    return f'--data-dir "{data_dir()}"'
-
-
 def data_file() -> Path:
     return data_dir() / "data.json"
 

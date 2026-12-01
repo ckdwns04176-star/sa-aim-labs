@@ -287,55 +287,13 @@ def backup_path(path: str | os.PathLike[str] | None = None) -> Path:
     return Path(path) if path else paths.data_dir() / BACKUP_FILE
 
 
-def _row_payload(row: dict[str, Any]) -> dict[str, Any]:
-    """백업 파일에 남길 값 — 원본 상태(exists · value · kind)만."""
-    return {"key": row["key"], "name": row["name"], "exists": bool(row["exists"]),
-            "value": row.get("current"), "kind": int(row.get("kind") or 4),
-            "label": row["label"]}
-
-
-def _load_backup(path: Path) -> dict[str, Any] | None:
-    """기존 백업 파일을 읽는다 — 읽을 수 없으면 None."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("values"), list):
-        return None
-    return data
-
-
 def _save_backup(rows: list[dict[str, Any]], path: Path) -> Path:
-    """적용 전 값을 백업한다 — **최초 원본을 유지**한다.
-
-    v2.2.6 — 예전에는 적용할 때마다 백업을 새로 썼다.  그래서 두 번째 '적용'부터는
-    이미 최적화된 값(1 · 0xFFFFFFFF · 24)이 '원본'으로 저장됐고, 그 뒤 복구하면
-    최적화 값이 그대로 남아 되돌리기가 무효가 됐다.  이제는
-
-      * 백업 파일이 있으면 **덮어쓰지 않는다** (최초 원본 유지)
-      * 백업에 없는 항목(새로 생긴 인터페이스·랜카드)만 **추가**한다
-      * 읽을 수 없는 백업 파일은 지우지 않고 옆에 보관한 뒤 새로 만든다
-    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    existing = _load_backup(path) if path.exists() else None
-    if existing is None:
-        if path.exists():
-            # 손상된 백업 — 지우지 않고 옆에 남겨 둔다 (사용자가 원본을 되찾을 여지).
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            try:
-                path.replace(path.with_name(f"{path.stem}.broken-{stamp}{path.suffix}"))
-            except OSError:
-                pass
-        payload = {"at": _now(), "values": [_row_payload(r) for r in rows]}
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        return path
-    known = {(row.get("key"), row.get("name")) for row in existing["values"]
-             if isinstance(row, dict)}
-    added = [_row_payload(r) for r in rows if (r["key"], r["name"]) not in known]
-    if added:
-        existing["values"].extend(added)
-        existing["updated"] = _now()
-        path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload = {"at": _now(), "values": [
+        {"key": r["key"], "name": r["name"], "exists": bool(r["exists"]),
+         "value": r.get("current"), "kind": int(r.get("kind") or 4), "label": r["label"]}
+        for r in rows]}
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
@@ -408,7 +366,7 @@ def restore(reg: Any = None, path: str | os.PathLike[str] | None = None) -> dict
             restored += 1
         except OSError as exc:
             errors.append(f"{row.get('name')} · {exc}")
-    if not errors and restored:
+    if not errors:
         try:
             target.unlink()
         except OSError:
@@ -433,27 +391,18 @@ def needs_admin() -> bool:
         return False
 
 
-def elevated_command(flag: str, result_file: str | os.PathLike[str]) -> tuple[str, str]:
-    """UAC 로 다시 띄울 실행 파일과 인자.
-
-    v2.2.6 — 승격된 프로세스가 **일반 실행 쪽 데이터 폴더**를 쓰도록 ``--data-dir``
-    를 함께 넘긴다.  다른 관리자 계정으로 승격하면 그 계정 폴더(%APPDATA%)에
-    백업이 쌓여 복구가 되지 않던 문제를 막는다.
-    """
-    data_arg = paths.data_dir_arg()
-    if getattr(sys, "frozen", False):
-        return sys.executable, f'{flag} --result "{result_file}" {data_arg}'
-    script = Path(__file__).resolve().parent.parent / "main.py"
-    return sys.executable, f'"{script}" {flag} --result "{result_file}" {data_arg}'
-
-
 def elevate_help(action: str = "apply") -> dict[str, Any]:
     """UAC 로 같은 실행 파일을 다시 띄워 레지스트리를 쓴다."""
     if not IS_WINDOWS:
         raise RuntimeError("관리자 권한 상승은 윈도우에서만 지원합니다")
     result_file = paths.data_dir() / RESULT_FILE
     flag = "--netopt-restore" if action == "restore" else "--netopt-apply"
-    exe, args = elevated_command(flag, result_file)
+    if getattr(sys, "frozen", False):
+        exe, args = sys.executable, f'{flag} --result "{result_file}"'
+    else:
+        exe = sys.executable
+        script = Path(__file__).resolve().parent.parent / "main.py"
+        args = f'"{script}" {flag} --result "{result_file}"'
     try:
         rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, args, None, 1)  # type: ignore[attr-defined]
     except Exception as exc:  # noqa: BLE001
