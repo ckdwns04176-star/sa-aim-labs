@@ -2033,7 +2033,7 @@ class Api:
                         return {"ok": False, "reason": reason,
                                 "skipped": first.get("message") or "클라우드 기록 확인에 실패해 올리지 않았습니다",
                                 "check": first}
-                if first is not None and first.get("mode") == "pull":
+                if first is not None and first.get("mode") in ("pull", "keep"):
                     result = {"ok": True, "message": first.get("message") or "☁️ 클라우드 기록을 내려받았습니다"}
                 else:
                     result = self.cloud_push()
@@ -2096,6 +2096,11 @@ class Api:
             self._match_stop.set()
         except Exception:  # noqa: BLE001
             pass
+        # v2.2.6 — 디바운스 중이던 넥슨 디스크 캐시를 마저 쓴다
+        try:
+            nexon.flush_disk_caches()
+        except Exception:  # noqa: BLE001
+            log.debug("nexon cache flush failed", exc_info=True)
         # v2.1.5 — 종료 백업을 마친 뒤, '로그인 유지' 가 꺼져 있으면 토큰을 메모리에서도 지운다
         if not self.store.cloud_keep_login():
             try:
@@ -2339,6 +2344,7 @@ class Api:
             else:
                 session = client.sign_in(email, password)
             cloud = self.store.cloud()
+            self._cloud_reset_session()
             cloud.update({
                 "email": session.get("email") or email,
                 "user_id": session.get("user_id"),
@@ -2360,6 +2366,9 @@ class Api:
             return self._err(exc)
 
     def cloud_signout(self) -> dict[str, Any]:
+        # v2.2.6 — 로그아웃하면 이번 실행의 '첫 동기화 완료' 표시를 버려야,
+        #   다음에 다른 계정으로 로그인했을 때 첫 동기화를 건너뛰지 않는다.
+        self._cloud_reset_session()
         cloud = self.store.cloud()
         try:
             url, key = self._cloud_credentials()
@@ -2392,6 +2401,34 @@ class Api:
             event = self._cloud_synced_event = _threading.Event()
         return event
 
+    def _cloud_reset_session(self) -> None:
+        """로그아웃·새 로그인 — '첫 동기화 완료' 표시와 원격 사본을 버린다 (v2.2.6).
+
+        예전에는 이 표시가 계정과 무관하게 남아 있어, 로그아웃하고 다른 계정으로
+        로그인해도 ``cloud_first_sync`` 가 "이미 첫 동기화를 마쳤습니다"로 건너뛰고
+        **앞 계정의 로컬 기록을 새 계정 클라우드에 올렸다**.
+        """
+        with self._cloud_lock():
+            self._cloud_remote_payload = None
+            self._cloud_synced().clear()
+
+    # ── 이 PC 의 기록 주인 (v2.2.6) ─────────────────────────────────
+    def _cloud_mark_owner(self, user_id: str | None) -> None:
+        """클라우드 기록을 주고받은 계정을 이 PC 에 남긴다(로그아웃해도 유지)."""
+        if not user_id:
+            return
+        cloud = self.store.cloud()
+        if str(cloud.get("owner_user_id") or "") != str(user_id):
+            cloud["owner_user_id"] = str(user_id)
+            self.store.save()
+
+    def _cloud_local_is_foreign(self, user_id: str | None) -> bool:
+        """이 PC 에 남아 있는 기록이 지금 로그인한 계정의 것이 아닌가."""
+        if not user_id:
+            return False
+        owner = str((self.store.cloud() or {}).get("owner_user_id") or "")
+        return bool(owner) and owner != str(user_id)
+
     def _cloud_payload(self) -> dict[str, Any]:
         """올릴 payload — v2.0.0 백업과 **같은 범위**(비밀 제외 · 에임 기록 없음)."""
         clean = store_scrub(self.store.data)
@@ -2412,6 +2449,22 @@ class Api:
         self.store.data = cloudmerge.apply_payload_to_store(payload or {}, self.store.data)
         self.store.save()
 
+    def _cloud_refresh(self, url: str, key: str, stale_token: str | None,
+                       cloud: dict[str, Any] | None = None) -> str:
+        """만료된 액세스 토큰 받기 — 앱 전체가 같은 락·함수를 쓴다 (v2.2.6).
+
+        refresh token 은 1회용이라 자동 백업·첫 동기화·등급 조회가 각자 갱신하면
+        서로를 지워 로그인이 통째로 풀렸다.
+        """
+        session = supabase_sync.refresh_session(self.store, url, key, stale_token=stale_token)
+        new_token = session.get("access_token")
+        if not new_token:
+            self.store.set_cloud_tokens(None, None, keep=self.store.cloud_keep_login())
+            raise ValueError("클라우드 로그인이 만료되었습니다 · 다시 로그인해 주세요")
+        if cloud is not None and session.get("user_id"):
+            cloud["user_id"] = session.get("user_id")
+        return str(new_token)
+
     def _cloud_push_payload(self, url: str, key: str, token: str, user_id: str,
                             payload: dict[str, Any]) -> None:
         client = supabase_sync.SupabaseClient(url, key)
@@ -2422,14 +2475,7 @@ class Api:
             # 재시작 전까지 계속 실패했다.  한 번 토큰을 새로 받아 재시도한다.
             if int(getattr(exc, "status", 0) or 0) not in (401, 403):
                 raise
-            refreshed = supabase_sync.SupabaseClient(url, key).refresh(
-                self.store.cloud_tokens().get("refresh_token") or "")
-            token = refreshed.get("access_token")
-            if not token:
-                self.store.set_cloud_tokens(None, None, keep=self.store.cloud_keep_login())
-                raise ValueError("클라우드 로그인이 만료되었습니다 · 다시 로그인해 주세요") from exc
-            self.store.set_cloud_tokens(token, refreshed.get("refresh_token"),
-                                        keep=self.store.cloud_keep_login())
+            token = self._cloud_refresh(url, key, token)
             client.upsert_profile(token, user_id, payload)
 
     def _cloud_get_profile(self, url: str, key: str, token: str, user_id: str,
@@ -2447,16 +2493,7 @@ class Api:
         except supabase_sync.SupabaseError as exc:
             if int(getattr(exc, "status", 0) or 0) not in (401, 403):
                 raise
-            refreshed = supabase_sync.SupabaseClient(url, key).refresh(
-                self.store.cloud_tokens().get("refresh_token") or "")
-            new_token = refreshed.get("access_token")
-            if not new_token:
-                self.store.set_cloud_tokens(None, None, keep=self.store.cloud_keep_login())
-                raise ValueError("클라우드 로그인이 만료되었습니다 · 다시 로그인해 주세요") from exc
-            self.store.set_cloud_tokens(new_token, refreshed.get("refresh_token"),
-                                        keep=self.store.cloud_keep_login())
-            if cloud is not None and refreshed.get("user_id"):
-                cloud["user_id"] = refreshed.get("user_id")
+            new_token = self._cloud_refresh(url, key, token, cloud)
             return supabase_sync.SupabaseClient(url, key).get_profile(new_token, user_id)
 
     def _cloud_guard(self, url: str, key: str, token: str, user_id: str,
@@ -2490,6 +2527,14 @@ class Api:
             token, user_id = self._cloud_token(cloud, url, key)
             if not token or not user_id:
                 raise ValueError("클라우드 로그인이 필요합니다")
+            if self._cloud_local_is_foreign(user_id):
+                # v2.2.6 — 다른 계정의 기록이 남아 있는 PC 에서 올리면 그 기록이
+                #   이 계정 클라우드로 넘어간다.  자동·수동 모두 막는다.
+                skipped = ("이 PC에 남아 있는 기록은 다른 계정 것이라 올리지 않았습니다 · "
+                           "이 계정 기록으로 바꾸려면 클라우드에서 내려받기를 실행해 주세요")
+                log.warning("cloud_push 차단(다른 계정 기록): %s", skipped)
+                return {"ok": False, "skipped": skipped, "message": skipped, "guarded": True,
+                        "state": self._build_state()}
             payload = self._cloud_payload()
             guarded = self._cloud_guard(url, key, token, user_id, payload)
             if guarded:
@@ -2510,6 +2555,7 @@ class Api:
         · 클라우드 기록 없음        → 로컬을 올린다(이때만)
         · 클라우드만 기록 있음      → 내려받는다
         · 둘 다 기록 있음           → 섹션별로 합친 뒤 올린다
+        · 이 PC 기록이 다른 계정 것 → 올리지 않는다(keep) · 클라우드 기록만 내려받는다 (v2.2.6)
         """
         with self._cloud_lock():
             if self._cloud_synced().is_set():
@@ -2520,28 +2566,42 @@ class Api:
                 token, user_id = self._cloud_token(cloud, url, key)
                 if not token or not user_id:
                     raise ValueError("클라우드 로그인이 필요합니다")
+                # v2.2.6 — 이 PC 의 기록 주인이 다른 계정이면 그 기록을 올리지 않는다.
+                foreign = self._cloud_local_is_foreign(user_id)
                 row = self._cloud_get_profile(url, key, token, user_id, cloud)
                 remote = (row or {}).get("payload") or {}
                 self._cloud_remote_payload = remote
                 local = self._cloud_payload()
                 if not cloudmerge.has_records(remote):
-                    self._cloud_push_payload(url, key, token, user_id, local)
-                    self._cloud_remote_payload = local
-                    mode = "push"
-                    message = "☁️ 클라우드에 기록을 처음 올렸습니다"
-                elif not cloudmerge.has_records(local):
+                    if foreign:
+                        mode = "keep"
+                        message = ("☁️ 이 PC에 남아 있던 기록은 다른 계정 것이라 "
+                                   "클라우드에 올리지 않았습니다")
+                    else:
+                        self._cloud_push_payload(url, key, token, user_id, local)
+                        self._cloud_remote_payload = local
+                        mode = "push"
+                        message = "☁️ 클라우드에 기록을 처음 올렸습니다"
+                elif not cloudmerge.has_records(local) or foreign:
+                    # 클라우드에만 기록이 있거나, 다른 계정 기록이 섞여 있으면
+                    #   합치지 않고 클라우드 기록만 내려받는다(남의 기록을 올리지 않게).
                     self._apply_cloud_payload(remote)
+                    cloud = self.store.cloud()   # v2.2.6 — data 가 새 dict 로 바뀌었다
                     mode = "pull"
                     message = ("☁️ 클라우드 기록을 내려받았습니다 · "
                                f"순위표 {len(remote.get('leaderboard') or [])}명")
                 else:
                     merged = cloudmerge.merge_payload(local, remote)
                     self._apply_cloud_payload(merged)
+                    cloud = self.store.cloud()   # v2.2.6 — data 가 새 dict 로 바뀌었다
                     self._cloud_push_payload(url, key, token, user_id, merged)
                     self._cloud_remote_payload = merged
                     mode = "merge"
                     message = ("☁️ 클라우드 기록과 합쳤습니다 · "
                                f"순위표 {len(merged.get('leaderboard') or [])}명")
+                if mode != "keep":
+                    self._cloud_mark_owner(user_id)
+                    cloud = self.store.cloud()
                 self._cloud_synced().set()
                 cloud["last_sync"] = now_iso()
                 self.store.save()
@@ -2583,8 +2643,11 @@ class Api:
                 payload = row.get("payload") or {}
                 backup = self.store.export_backup()
                 self._apply_cloud_payload(payload)
+                cloud = self.store.cloud()   # v2.2.6 — data 가 새 dict 로 바뀌었다
                 self._cloud_remote_payload = payload
                 self._cloud_synced().set()
+                self._cloud_mark_owner(user_id)
+                cloud = self.store.cloud()
                 cloud["last_sync"] = now_iso()
                 self.store.save()
                 return {"ok": True, "message": f"☁️ 클라우드 기록을 내려받았습니다 · 이전 상태는 {backup.name} 에 보관",
@@ -2621,6 +2684,9 @@ class Api:
         """이메일·비밀번호 로그인 → Supabase 세션 + 등급(plan) 조회."""
         try:
             result = self.account.sign_in(email, password, keep)
+            # v2.2.6 — 새 로그인은 이번 실행의 '첫 동기화 완료' 표시를 버리고 시작한다.
+            #  (예전에는 앞 계정의 표시가 남아 첫 동기화를 건너뛰었다)
+            self._cloud_reset_session()
             # v2.1.5 — 회원 로그인 직후에도 클라우드 기록을 먼저 확인한다(빈 기록으로 덮어쓰기 방지)
             sync = self.cloud_first_sync("signin")
             if sync.get("ok") and sync.get("message"):
@@ -2635,6 +2701,7 @@ class Api:
         try:
             result = self.account.sign_up(email, password, keep)
             if not result.get("needs_confirmation"):
+                self._cloud_reset_session()
                 result["sync"] = self.cloud_first_sync("signup")
             return {**result, "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
@@ -2656,6 +2723,8 @@ class Api:
 
     def auth_signout(self) -> dict[str, Any]:
         try:
+            # v2.2.6 — 로그아웃하면 이번 실행의 동기화 표시를 버린다(다음 계정 로그인 대비)
+            self._cloud_reset_session()
             result = self.account.sign_out()
             return {**result, "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001

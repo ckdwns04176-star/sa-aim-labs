@@ -14,6 +14,7 @@ import json
 import os
 import re
 import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -272,6 +273,38 @@ def _utc_now() -> str:
     import datetime as _dt
 
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------- 토큰 갱신 (v2.2.6)
+# 자동 백업·첫 동기화·등급 조회가 동시에 401 을 받으면 각자 refresh 를 불렀고,
+#   refresh token 은 1회용이라 서로를 지워 **로그인이 통째로 풀렸다**.  앱 전체가
+#   같은 락을 쓰고, 기다리는 사이 다른 스레드가 이미 갱신했으면 그 새 토큰을 쓴다.
+_REFRESH_LOCK = threading.RLock()
+
+
+def refresh_session(store: Any, url: str = "", key: str = "", *,
+                    stale_token: str | None = None,
+                    client_factory: Any = None) -> dict[str, Any]:
+    """만료된 액세스 토큰을 refresh token 으로 새로 받아 저장소에 보관한다."""
+    with _REFRESH_LOCK:
+        tokens = store.cloud_tokens()
+        current = tokens.get("access_token")
+        if stale_token and current and current != stale_token:
+            # 다른 스레드가 먼저 갱신했다 — 1회용 refresh token 을 다시 쓰지 않는다
+            return {"access_token": current, "refresh_token": tokens.get("refresh_token"),
+                    "user_id": (store.cloud() or {}).get("user_id"), "reused": True}
+        client = client_factory() if client_factory is not None else SupabaseClient(url, key)
+        session = client.refresh(tokens.get("refresh_token") or "")
+        new_token = session.get("access_token")
+        if new_token:
+            store.set_cloud_tokens(new_token, session.get("refresh_token"),
+                                   keep=store.cloud_keep_login())
+            if session.get("user_id"):
+                cloud = store.cloud()
+                if cloud.get("user_id") != session.get("user_id"):
+                    cloud["user_id"] = session.get("user_id")
+                    store.save()
+        return session
 
 
 def probe(url: str, anon_key: str) -> dict[str, Any]:

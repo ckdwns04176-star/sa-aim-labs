@@ -30,6 +30,10 @@ from v215_cloud import (test_v215_auth_login_sync, test_v215_cloud_first_sync,  
                         test_v215_cloud_no_remote, test_v215_cloud_push_guard,
                         test_v215_cloud_race, test_v215_keep_off, test_v215_keep_on,
                         test_v215_legacy_token_migration, test_v215_ui_keep_checkbox)
+from v226_data import (  # noqa: E402
+    test_v226_b1_account_switch, test_v226_b2_store_load_retry,
+    test_v226_b3_last_sync_after_pull, test_v226_b4_nexon_cache_singleton,
+    test_v226_b5_plan_refresh_401)
 from v224_audit import (  # noqa: E402
     test_v224_h2_token_refresh, test_v224_h3_paddle_fallback, test_v224_h4_store_non_dict,
     test_v224_l1_api_key, test_v224_l2_f8_build_offline, test_v224_l3_candidates_race,
@@ -4810,7 +4814,10 @@ def main() -> int:
                test_v215_cloud_first_sync, test_v215_cloud_merge_both, test_v215_cloud_no_remote,
                test_v215_cloud_race, test_v215_cloud_push_guard, test_v215_auth_login_sync,
                test_v215_keep_off, test_v215_keep_on, test_v215_legacy_token_migration,
-               test_v215_ui_keep_checkbox, test_v223_notify_off_presets_gone):
+               test_v215_ui_keep_checkbox, test_v223_notify_off_presets_gone,
+               test_v226_b1_account_switch, test_v226_b2_store_load_retry,
+               test_v226_b3_last_sync_after_pull, test_v226_b4_nexon_cache_singleton,
+               test_v226_b5_plan_refresh_401):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
