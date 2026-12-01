@@ -373,6 +373,55 @@ def _mb_maps(barracks_list: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "sample": sum(r["games"] for r in rows)}
 
 
+def _mb_loose_nick(text: Any) -> str:
+    """비교용 닉네임 — 끝에 붙은 마침표·밑줄·공백까지 떼어 낸다 (v2.2.6).
+
+    ``휴가중.`` 처럼 끝점이 든 닉네임을 OCR 이 ``휴가중`` 으로 읽으면 정확한 키도,
+    ``nick_key`` 도 서로 달라진다.  그래서 마지막에 한 번 더 관대하게 비교한다.
+    """
+    return party_lobby.nick_key(text).strip(".·_-")
+
+
+def _mb_barracks_index(cache: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """병영수첩 캐시 → 접은 이름(`nick_key`) 색인 (v2.2.6).
+
+    대기실 OCR 이 읽은 이름과 저장된 병영수첩 이름은 대소문자·공백·마침표가
+    조금씩 다르다(`휴가중.` / `휴가중` / `F1sh` / `fIsh`).  정확히 같은 키만
+    찾으면 그 선수의 맵 전적이 통째로 사라지므로, 화면용 조회도 같은 색인을 쓴다.
+    """
+    index: dict[str, dict[str, Any]] = {}
+    for key, entry in (cache or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        folded = party_lobby.nick_key(entry.get("nickname") or key)
+        if folded:
+            index.setdefault(folded, entry)
+    return index
+
+
+def _mb_cache_lookup(cache: dict[str, Any], name: str,
+                     index: dict[str, dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """이름 하나로 병영수첩 캐시 찾기 — 정확한 키 → 접은 이름 순서."""
+    entry = (cache or {}).get(name)
+    if isinstance(entry, dict):
+        return entry
+    folded = party_lobby.nick_key(name)
+    if not folded:
+        return None
+    found = (index or {}).get(folded)
+    if found is not None:
+        return found
+    loose = _mb_loose_nick(name)
+    for key, item in (cache or {}).items():
+        if not isinstance(item, dict):
+            continue
+        if party_lobby.nick_key(item.get("nickname") or key) == folded:
+            return item
+        if loose and _mb_loose_nick(item.get("nickname") or key) == loose:
+            return item
+    return None
+
+
 
 def attach_guard(guard: Any) -> None:
     """창 크기 감시자 — 드래그가 시작될 때 잠깐 멈추는 데 쓴다 (v1.3.0)."""
@@ -3631,13 +3680,9 @@ class Api:
             players: list[dict[str, Any]] = []
             used: list[dict[str, Any]] = []
             for name in wanted[:(MB_SLOTS if mode == "lobby" else MB_SLOTS * 2)]:
-                barracks = cache.get(name)
-                if not barracks:
-                    # v2.2.4 — OCR·입력 표기가 저장된 키와 대소문자가 달라도 찾는다
-                    low = str(name).lower()
-                    barracks = next((b for b in cache.values()
-                                     if isinstance(b, dict)
-                                     and str(b.get("nickname") or "").lower() == low), None)
+                # v2.2.4 — OCR·입력 표기가 저장된 키와 대소문자가 달라도 찾는다
+                # v2.2.6 — 공백·마침표까지 접은 이름(`nick_key`)으로 한 곳에서 처리
+                barracks = _mb_cache_lookup(cache, name)
                 if barracks:
                     used.append(barracks)
                     players.append(_mb_player_from_barracks(name, barracks, me))
@@ -3701,7 +3746,28 @@ class Api:
                 if ace is not None:
                     aces[team] = {"name": ace.get("name"), "slot": ace.get("slot"),
                                   "kd": ace.get("kd_total"), "games": ace.get("ace_games")}
-        maps = _mb_maps(list(used or [])) if used else {"picks": [], "bans": [], "sample": 0}
+        used_rows = [b for b in (used or []) if isinstance(b, dict)]
+        maps = _mb_maps(used_rows)
+        if not maps["picks"] and not maps["bans"] and me:
+            # v2.2.6 — 대기실 5인의 병영수첩이 아직 없으면 맵 패널이 통째로 비었다.
+            #   그때는 **내 병영수첩** 맵 전적으로 채우고 '내 기록 기준'임을 함께 남긴다
+            #   (라이브 스카우팅은 랭크 요약만 돌려줘 맵 전적이 없다).
+            own = _mb_cache_lookup(self.store.barracks_cache(), me)
+            if own:
+                own_maps = _mb_maps([own])
+                if own_maps["picks"] or own_maps["bans"]:
+                    own_maps["basis"], own_maps["owner"] = "me", me
+                    own_maps["owners"] = 1
+                    maps = own_maps
+        if "basis" not in maps:
+            names = [str((b or {}).get("nickname") or "").strip() for b in used_rows]
+            names = [n for n in names if n]
+            owners = len(names)
+            maps["owners"] = owners
+            maps["basis"] = ("me" if owners == 1 and me and party_lobby.nick_key(names[0]) == party_lobby.nick_key(me)
+                             else "team" if owners else "none")
+            if maps["basis"] == "me":
+                maps["owner"] = me
         found = len([p for p in players if not p.get("error")])
         label = "대기실 5인" if mode == "lobby" else "10인 매치"
         return self._ok(mode=mode, me=me, players=players, teams=teams, maps=maps,
@@ -3979,13 +4045,16 @@ class Api:
         wanted = self._f8_team_names(mode, names, result)
         flat = wanted["ours"] + wanted["theirs"]
         cache = self.store.barracks_cache() if live else {}
+        index = _mb_barracks_index(cache)
         cards: dict[str, dict[str, Any]] = {}
         used: list[dict[str, Any]] = []
         missing: list[str] = []
         for name in flat:
             if name in cards or name in missing:
                 continue
-            barracks = cache.get(name) if live else None
+            # v2.2.6 — OCR 이름과 저장 이름의 대소문자·마침표 차이로 맵 전적이
+            #   사라지지 않게 접은 이름으로도 찾는다(탭 경로와 같은 규칙).
+            barracks = _mb_cache_lookup(cache, name, index) if live else None
             if barracks:
                 used.append(barracks)
                 cards[name] = _mb_player_from_barracks(name, barracks, me)

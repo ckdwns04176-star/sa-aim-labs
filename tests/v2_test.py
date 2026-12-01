@@ -45,9 +45,15 @@ from v224_audit import (  # noqa: E402
     test_v224_m6_restore_keeps_backup, test_v224_m7_backup_after_save,
     test_v224_m8_ratio_guard, test_v224_m9_case_insensitive_cache, test_v224_ui_audit)
 
+
+from v226_ui import (  # noqa: E402
+    test_v226_f8_lobby_maps, test_v226_ui_match5_maps, test_v226_ui_opt_compact,
+    test_v226_ui_scout_and_balance)
+
 from v226_ocr import (  # noqa: E402
     test_v226_baseline_stat_error, test_v226_cs_dll_cache, test_v226_t1_command_line,
     test_v226_t1_policy_retry, test_v226_t1_write_fallback)
+
 
 from v226_restore import (  # noqa: E402
     test_v226_r1_netopt_backup_adds_only_new_items, test_v226_r1_netopt_backup_keeps_original,
@@ -4926,8 +4932,13 @@ def main() -> int:
         import traceback
         traceback.print_exc()
         check("test_v224_ui_audit 실행", False, str(exc))
+
+    for fn in (test_v226_f8_lobby_maps, test_v226_ui_opt_compact,
+               test_v226_ui_scout_and_balance, test_v226_ui_match5_maps):
+
     for fn in (test_v226_t1_command_line, test_v226_t1_write_fallback, test_v226_t1_policy_retry,
                test_v226_cs_dll_cache, test_v226_baseline_stat_error):
+
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
