@@ -22,6 +22,7 @@ import hashlib
 import json
 import math
 import os
+import tempfile
 import threading
 import socket
 import time
@@ -179,6 +180,18 @@ def memory_cache_stats() -> dict[str, Any]:
         return {**_MEM_STATS, "size": len(_MEM_STORE), "ttl": MEM_TTL}
 
 
+# v2.2.6 — 디스크 캐시는 **파일 경로당 한 개**만 만들고, 파일 쓰기는 2초 디바운스한다.
+#   예전에는 ``NexonClient`` 를 만들 때마다(조회 한 번에 하나씩) 캐시 파일 전체를
+#   다시 썼고, 임시 파일 이름도 고정(`….json.tmp`)이라 조회가 겹치면 서로 덮어썼다.
+DISK_FLUSH_DELAY = 2.0
+_DISK_CACHES: dict[str, "_DiskCache"] = {}
+_DISK_CACHES_LOCK = threading.Lock()
+
+# 요청 간격도 앱 전체가 나눠 쓴다 — 클라이언트를 매번 새로 만들어도 한도는 하나다.
+_PACE_LOCK = threading.Lock()
+_PACE_LAST = 0.0
+
+
 # --------------------------------------------------------------------- disk cache
 class _DiskCache:
     """JSON 파일 하나를 쓰는 디스크 캐시 — 파일은 처음 쓸 때 한 번만 읽는다.
@@ -186,13 +199,19 @@ class _DiskCache:
     v2.0.6 — 예전에는 ``NexonClient`` 를 만들 때마다 캐시 파일 전체(경기 상세는
     5,000건)를 파싱했다.  지금은 메모리 캐시(60초)가 먼저 응답하는 경우가 많아
     파일을 아예 읽지 않도록 처음 접근할 때만 읽는다.
+
+    v2.2.6 — ``put`` 은 메모리만 고치고 파일은 2초 디바운스(또는 :meth:`flush`)로
+    쓴다.  임시 파일은 ``tempfile.mkstemp`` 로 고유하게 만든다.
     """
 
     def __init__(self, path: os.PathLike[str], max_entries: int = 4000):
         self.path = path
         self.max_entries = max_entries
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._data: dict[str, dict[str, Any]] | None = None
+        self._dirty = False
+        self._timer: threading.Timer | None = None
 
     def _loaded(self) -> dict[str, dict[str, Any]]:
         if self._data is not None:
@@ -202,7 +221,8 @@ class _DiskCache:
                 rows: Any = {}
                 try:
                     if os.path.exists(self.path):
-                        rows = json.loads(open(self.path, encoding="utf-8").read())
+                        with open(self.path, encoding="utf-8") as fh:
+                            rows = json.loads(fh.read())
                 except (OSError, ValueError):
                     rows = {}
                 self._data = rows if isinstance(rows, dict) else {}
@@ -221,6 +241,7 @@ class _DiskCache:
         return row.get("data")
 
     def put(self, key: str, data: Any, ttl: int | None) -> None:
+        """메모리만 갱신하고, 파일 쓰기는 잠시 뒤 한 번로 모은다."""
         self._loaded()
         with self._lock:
             assert self._data is not None
@@ -230,14 +251,65 @@ class _DiskCache:
                 rows = sorted(self._data.items(), key=lambda kv: kv[1].get("at", 0))
                 for k, _ in rows[: len(rows) // 4]:
                     self._data.pop(k, None)
+            self._dirty = True
+            self._schedule_flush()
+
+    def _schedule_flush(self) -> None:
+        """디바운스 타이머 — 이미 돌고 있으면 그대로 둔다(마지막 쓰기가 전부 담긴다)."""
+        if self._timer is not None and self._timer.is_alive():
+            return
+        timer = threading.Timer(DISK_FLUSH_DELAY, self.flush)
+        timer.daemon = True
+        self._timer = timer
+        timer.start()
+
+    def flush(self) -> bool:
+        """메모리 내용을 파일로 쓴다 — 바뀐 것이 없으면 아무 일도 하지 않는다."""
+        with self._write_lock:
+            with self._lock:
+                if not self._dirty or self._data is None:
+                    return False
+                self._dirty = False
+                snapshot = json.dumps(self._data, ensure_ascii=False)
+            tmp = ""
             try:
-                os.makedirs(os.path.dirname(self.path), exist_ok=True)
-                tmp = str(self.path) + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump(self._data, fh, ensure_ascii=False)
+                folder = os.path.dirname(str(self.path)) or "."
+                os.makedirs(folder, exist_ok=True)
+                fd, tmp = tempfile.mkstemp(dir=folder, prefix=".nexon-", suffix=".tmp")
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(snapshot)
                 os.replace(tmp, self.path)
+                return True
             except OSError:
-                pass
+                with self._lock:
+                    self._dirty = True      # 다음 기회에 다시 쓴다
+                return False
+            finally:
+                if tmp and os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+
+
+def disk_cache(path: str | os.PathLike[str], max_entries: int = 4000) -> _DiskCache:
+    """경로별 디스크 캐시 한 개 — 앱 전체가 같은 객체를 나눠 쓴다 (v2.2.6)."""
+    key = os.path.abspath(str(path))
+    with _DISK_CACHES_LOCK:
+        cache = _DISK_CACHES.get(key)
+        if cache is None:
+            cache = _DiskCache(path, max_entries)
+            _DISK_CACHES[key] = cache
+        elif max_entries > cache.max_entries:
+            cache.max_entries = max_entries
+        return cache
+
+
+def flush_disk_caches() -> int:
+    """더러운 디스크 캐시를 모두 파일로 쓴다 — 앱 종료·테스트에서 부른다."""
+    with _DISK_CACHES_LOCK:
+        caches = list(_DISK_CACHES.values())
+    return sum(1 for cache in caches if cache.flush())
 
 
 # --------------------------------------------------------------------- client
@@ -276,8 +348,9 @@ class NexonClient:
         self.last_list_stale_error = ""
         cache_root = str(cache_dir or paths.cache_dir())
         os.makedirs(cache_root, exist_ok=True)
-        self._cache_api = _DiskCache(os.path.join(cache_root, "nexon_api.json"), 600)
-        self._cache_detail = _DiskCache(os.path.join(cache_root, "nexon_match_detail.json"), 5000)
+        # v2.2.6 — 같은 파일이면 앱 전체가 한 객체를 공유한다(파일 재파싱·전체 재작성 방지)
+        self._cache_api = disk_cache(os.path.join(cache_root, "nexon_api.json"), 600)
+        self._cache_detail = disk_cache(os.path.join(cache_root, "nexon_match_detail.json"), 5000)
 
     @property
     def endpoint(self) -> str:
@@ -290,11 +363,12 @@ class NexonClient:
 
     # ------------------------------------------------------------ http
     def _pace(self) -> None:
-        with self._lock:
-            wait = self.min_interval - (time.monotonic() - self._last)
+        global _PACE_LAST
+        with _PACE_LOCK:
+            wait = self.min_interval - (time.monotonic() - _PACE_LAST)
             if wait > 0:
                 time.sleep(wait)
-            self._last = time.monotonic()
+            _PACE_LAST = time.monotonic()
 
     def _request(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})

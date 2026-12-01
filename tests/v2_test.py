@@ -30,6 +30,10 @@ from v215_cloud import (test_v215_auth_login_sync, test_v215_cloud_first_sync,  
                         test_v215_cloud_no_remote, test_v215_cloud_push_guard,
                         test_v215_cloud_race, test_v215_keep_off, test_v215_keep_on,
                         test_v215_legacy_token_migration, test_v215_ui_keep_checkbox)
+from v226_data import (  # noqa: E402
+    test_v226_b1_account_switch, test_v226_b2_store_load_retry,
+    test_v226_b3_last_sync_after_pull, test_v226_b4_nexon_cache_singleton,
+    test_v226_b5_plan_refresh_401)
 from v224_audit import (  # noqa: E402
     test_v224_h2_token_refresh, test_v224_h3_paddle_fallback, test_v224_h4_store_non_dict,
     test_v224_l1_api_key, test_v224_l2_f8_build_offline, test_v224_l3_candidates_race,
@@ -40,9 +44,17 @@ from v224_audit import (  # noqa: E402
     test_v224_m3_cloud_pull_lock, test_v224_m4_refine_quality, test_v224_m5_update_rollback,
     test_v224_m6_restore_keeps_backup, test_v224_m7_backup_after_save,
     test_v224_m8_ratio_guard, test_v224_m9_case_insensitive_cache, test_v224_ui_audit)
+
 from v226_ocr import (  # noqa: E402
     test_v226_baseline_stat_error, test_v226_cs_dll_cache, test_v226_t1_command_line,
     test_v226_t1_policy_retry, test_v226_t1_write_fallback)
+
+from v226_restore import (  # noqa: E402
+    test_v226_r1_netopt_backup_adds_only_new_items, test_v226_r1_netopt_backup_keeps_original,
+    test_v226_r1_netopt_corrupt_backup_preserved,
+    test_v226_r2_nvidia_original_survives_prune, test_v226_r2_nvidia_restore_without_original,
+    test_v226_r3_elevated_passes_data_dir, test_v226_r3_help_text_mentions_folder)
+
 
 SHOTS = ROOT / "tests" / "shots"
 SHOTS.mkdir(parents=True, exist_ok=True)
@@ -4813,7 +4825,10 @@ def main() -> int:
                test_v215_cloud_first_sync, test_v215_cloud_merge_both, test_v215_cloud_no_remote,
                test_v215_cloud_race, test_v215_cloud_push_guard, test_v215_auth_login_sync,
                test_v215_keep_off, test_v215_keep_on, test_v215_legacy_token_migration,
-               test_v215_ui_keep_checkbox, test_v223_notify_off_presets_gone):
+               test_v215_ui_keep_checkbox, test_v223_notify_off_presets_gone,
+               test_v226_b1_account_switch, test_v226_b2_store_load_retry,
+               test_v226_b3_last_sync_after_pull, test_v226_b4_nexon_cache_singleton,
+               test_v226_b5_plan_refresh_401):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
@@ -4880,6 +4895,19 @@ def main() -> int:
                test_v224_l7_bind_once_source, test_v224_l8_netopt_already,
                test_v224_l9_watch_dir_not_frozen, test_v224_l10_stale_matches,
                test_v224_l11_verify_negative_cache):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
+    for fn in (test_v226_r1_netopt_backup_keeps_original,
+               test_v226_r1_netopt_backup_adds_only_new_items,
+               test_v226_r1_netopt_corrupt_backup_preserved,
+               test_v226_r2_nvidia_original_survives_prune,
+               test_v226_r2_nvidia_restore_without_original,
+               test_v226_r3_elevated_passes_data_dir,
+               test_v226_r3_help_text_mentions_folder):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
