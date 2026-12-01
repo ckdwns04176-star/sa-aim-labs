@@ -424,6 +424,19 @@ def open_sound_panel() -> dict[str, Any]:
         return {"ok": False, "message": f"사운드 속성 창을 열지 못했습니다 · {exc}"}
 
 
+def elevated_command(flag: str, result_file: str | os.PathLike[str]) -> tuple[str, str]:
+    """UAC 로 다시 띄울 실행 파일과 인자 — 일반 실행 쪽 데이터 폴더를 넘긴다.
+
+    v2.2.6 — 다른 관리자 계정으로 승격하면 %APPDATA% 가 그 계정 폴더라 EQ 백업이
+    엉뚱한 곳에 쌓였다 (netopt·nvidia 와 같은 경로).
+    """
+    data_arg = paths.data_dir_arg()
+    if getattr(sys, "frozen", False):
+        return sys.executable, f'{flag} --result "{result_file}" {data_arg}'
+    script = Path(__file__).resolve().parent.parent / "main.py"
+    return sys.executable, f'"{script}" {flag} --result "{result_file}" {data_arg}'
+
+
 def elevate_help(action: str = "apply") -> dict[str, Any]:
     if not IS_WINDOWS:
         raise RuntimeError("관리자 권한 상승은 윈도우에서만 지원합니다")
@@ -431,12 +444,7 @@ def elevate_help(action: str = "apply") -> dict[str, Any]:
 
     result_file = paths.data_dir() / RESULT_FILE
     flag = "--audioeq-restore" if action == "restore" else "--audioeq-apply"
-    if getattr(sys, "frozen", False):
-        exe, args = sys.executable, f'{flag} --result "{result_file}"'
-    else:
-        exe = sys.executable
-        script = Path(__file__).resolve().parent.parent / "main.py"
-        args = f'"{script}" {flag} --result "{result_file}"'
+    exe, args = elevated_command(flag, result_file)
     try:
         rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, args, None, 1)  # type: ignore[attr-defined]
     except Exception as exc:  # noqa: BLE001
