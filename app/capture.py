@@ -7,8 +7,15 @@ v2.1.1 — 인게임 오버레이를 걷어 내고 **`F8` 스크린샷 파일**�
 덕분에 DPI·해상도 배율·게임 창 위치와 무관하고, 게임 화면을 건드리지 않는다.
 
 * DLL 인젝션·후킹 없이 Windows 10/11 내장 OCR(`Windows.Media.Ocr`)을 쓴다.
-* PowerShell 스크립트는 파일로 떨어뜨리지 않고 `-EncodedCommand` 로 넘긴다 —
-  PyInstaller onefile 빌드에서도 따로 챙길 리소스가 없다.
+* v2.2.6 — PowerShell 스크립트를 **%TEMP% 의 고유 이름 `.ps1`(UTF-8 BOM)** 로 떨어뜨려
+  `-File` 로 실행하고 끝나면 지운다.  `-EncodedCommand` 는 UTF-16LE base64 라 스크립트
+  1자당 2.67자로 불어나 **10칸 배치가 3만 1천 자**(Windows 한계 32,767자)까지 갔다.
+  `.ps1` 을 못 쓰는 PC(권한·백신)에서는 예전처럼 `-EncodedCommand` 로, 그것도
+  30,000자를 넘으면 실행하지 않고 이유를 알려 준다.
+* v2.2.6 — C# 헬퍼(`SaFast`)는 **처음 한 번만** `Add-Type -OutputAssembly` 로 앱 데이터
+  폴더에 DLL(이름에 소스 해시)로 컴파일하고, 다음부터는 `Add-Type -Path` 로 바로
+  로드한다.  DLL 을 못 남기면 예전처럼 메모리에서 컴파일한다.
+* PyInstaller onefile 빌드에서도 따로 챙길 리소스가 없다(스크립트는 실행 때 만든다).
 * 줄 좌표(`OcrLine.Words` 의 `BoundingRect`)를 함께 돌려주므로, 대기실 5칸처럼
   가로로 늘어선 줄과 10인 화면처럼 위·아래 두 줄을 **위치로** 나눌 수 있다.
 * 작은 한글은 `HighQualityBicubic` 이 획을 뭉개므로 `NearestNeighbor` 정수배
@@ -19,14 +26,25 @@ v2.1.1 — 인게임 오버레이를 걷어 내고 **`F8` 스크린샷 파일**�
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import struct
 import subprocess
+import tempfile
+import uuid
+from pathlib import Path
 from typing import Any, Sequence
+
+from . import paths
 
 CREATE_NO_WINDOW = 0x08000000
 PS_TIMEOUT = 25.0
+# CreateProcess 명령줄 한계는 32,767자다. `-EncodedCommand` 폴백은 이 길이 미만일 때만 쓴다.
+PS_ENCODED_LIMIT = 30000
+# 실행 정책이 `.ps1` 을 막은 PC용 재시도 한계 — v2.2.5 가 실제로 돌던 크기(10칸 31,184자)를
+# 살리되 Windows 한계(32,767자) 아래로 둔다.
+PS_ENCODED_RETRY = 32000
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".bmp", ".png")
 
@@ -169,10 +187,41 @@ _OCR_HEAD = r"""
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
 Add-Type -AssemblyName System.Drawing
+# C# 고속 헬퍼 소스 — DLL 캐시를 못 만드는 PC 를 위해 항상 들고 다닌다.
 $csSource = @'
 __CS__
 '@
-Add-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition $csSource
+# v2.2.6 — 처음 한 번만 DLL 로 컴파일하고(이름에 소스 해시) 이후에는 Add-Type -Path 로 로드만 한다.
+#   예전에는 PowerShell 을 띄울 때마다 csc 로 C# 을 컴파일해 1~2초를 버렸다.
+$csDll = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('__CS_DLL_B64__'))
+$csLoaded = $false
+if ($csDll -and (Test-Path -LiteralPath $csDll)) {
+  try {
+    if (-not ([System.Management.Automation.PSTypeName]'SaFast').Type) { Add-Type -Path $csDll }
+    $csLoaded = $true
+  } catch { $csLoaded = $false }
+}
+if (-not $csLoaded -and $csDll) {
+  # 다른 프로세스와 겹쳐도 깨지지 않게 임시 이름으로 컴파일한 뒤 제 이름으로 옮긴다.
+  $csTemp = $csDll + '.' + [guid]::NewGuid().ToString('N') + '.tmp.dll'
+  try {
+    $csDir = [System.IO.Path]::GetDirectoryName($csDll)
+    if ($csDir -and -not (Test-Path -LiteralPath $csDir)) { $null = New-Item -ItemType Directory -Force -Path $csDir }
+    Add-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition $csSource -OutputAssembly $csTemp
+    try { Move-Item -LiteralPath $csTemp -Destination $csDll -Force -ErrorAction Stop } catch {}
+    if (-not ([System.Management.Automation.PSTypeName]'SaFast').Type) {
+      if (Test-Path -LiteralPath $csDll) { Add-Type -Path $csDll } else { Add-Type -Path $csTemp }
+    }
+    $csLoaded = $true
+  } catch {
+    $csLoaded = $false
+    if (Test-Path -LiteralPath $csTemp) { Remove-Item -LiteralPath $csTemp -Force -ErrorAction SilentlyContinue }
+  }
+}
+if (-not $csLoaded) {
+  # DLL 을 남길 수 없는 PC(권한·백신·읽기 전용) — 예전처럼 메모리에서 컴파일해 계속 돌아간다.
+  Add-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition $csSource
+}
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
@@ -402,7 +451,8 @@ def failure_hint(message: str) -> str:
 
 
 def _fill(script: str, **values: str) -> str:
-    out = script.replace("__CS__", _CS_HELPER).replace("__AWAIT__", _AWAIT)
+    out = script.replace("__CS_DLL_B64__", _b64(os.fspath(_cs_dll_path())))
+    out = out.replace("__CS__", _CS_HELPER).replace("__AWAIT__", _AWAIT)
     for key, value in values.items():
         out = out.replace(f"__{key}__", str(value))
     return out
@@ -412,11 +462,95 @@ def _b64(text: str) -> str:
     return base64.b64encode(str(text).encode("utf-8")).decode("ascii")
 
 
-def _run(script: str, timeout: float = PS_TIMEOUT) -> dict[str, Any]:
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+# ---------------------------------------------------------------- C# DLL 캐시 (v2.2.6)
+def _cs_source_hash(source: str = _CS_HELPER) -> str:
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+
+
+def _cs_dll_path(source: str = _CS_HELPER) -> Path:
+    """C# 헬퍼 DLL 경로 — 이름에 소스 해시가 들어가 소스가 바뀌면 새 파일이 된다.
+
+    앱 데이터 폴더를 못 쓰면(읽기 전용·권한) 임시 폴더로 간다 — 컴파일 캐시일 뿐이라
+    어디에 있든 결과는 같다.
+    """
+    name = f"sa_fast_{_cs_source_hash(source)}.dll"
+    try:
+        return paths.cache_dir() / "ps" / name
+    except OSError:
+        return Path(tempfile.gettempdir()) / "sa_labs_ps" / name
+
+
+# ---------------------------------------------------------------- 실행 (v2.2.6)
+def _encode_command(script: str) -> str:
+    """옛 방식 본문 — UTF-16LE base64 (`-EncodedCommand`)."""
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def _command_length(argv: Sequence[str]) -> int:
+    """CreateProcess 가 세는 명령줄 길이 — 인자마다 +1(구분자), 마지막은 NUL."""
+    return sum(len(str(part)) + 1 for part in argv)
+
+
+def _script_dir() -> Path:
+    """스크립트를 둘 곳 — %TEMP% 우선, 안 되면 앱 데이터 폴더."""
+    return paths.cache_dir() / "ps"
+
+
+def _write_script_file(script: str) -> Path:
+    """스크립트를 고유 이름 `.ps1` 로 쓴다 (**UTF-8 BOM**).
+
+    PowerShell 5.1 은 BOM 이 없으면 `.ps1` 을 ANSI(cp949) 로 읽어 한글이 깨진다.
+    그래서 BOM 을 붙인 UTF-8 로 쓴다.  실패하면 ``OSError`` — 부르는 쪽이
+    `-EncodedCommand` 로 폴백한다.
+    """
+    payload = b"\xef\xbb\xbf" + script.encode("utf-8")
+    error: OSError | None = None
+    for folder in (Path(tempfile.gettempdir()), _script_dir()):
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"sa_labs_ocr_{uuid.uuid4().hex}.ps1"
+            path.write_bytes(payload)
+            return path
+        except OSError as exc:  # 읽기 전용 %TEMP%·백신 차단 → 다음 후보
+            error = exc
+    raise error or OSError("스크립트 파일을 쓸 곳이 없습니다")
+
+
+def _file_command(path: Path | str) -> list[str]:
+    """`.ps1` 실행 명령줄 — `Bypass` 는 사용자·로컬 정책을 넘기기 위한 것."""
+    return [_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", str(path)]
+
+
+def _encoded_command(encoded: str) -> list[str]:
+    return [_powershell(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+# 실행 정책·스크립트 차단 흔적 — 이때만 옛 `-EncodedCommand` 로 한 번 더 시도한다.
+_POLICY_BLOCK_MARKERS = ("executionpolicy", "execution policy", "실행 정책", "not digitally signed",
+                         "디지털 서명", "cannot be loaded", "로드할 수 없습니다",
+                         "스크립트를 실행할 수 없습니다", "running scripts is disabled")
+
+
+def _policy_blocked(data: dict[str, Any]) -> bool:
+    if data.get("ok") or data.get("lines"):
+        return False
+    low = str(data.get("message") or "").lower()
+    return any(marker in low for marker in _POLICY_BLOCK_MARKERS)
+
+
+def _invoke(argv: Sequence[str], timeout: float) -> dict[str, Any]:
+    """PowerShell 한 번 실행 → 마지막 JSON 줄을 dict 로."""
     try:
         proc = subprocess.run(
-            [_powershell(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            list(argv),
             capture_output=True, timeout=max(4.0, float(timeout)),
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
@@ -441,6 +575,44 @@ def _run(script: str, timeout: float = PS_TIMEOUT) -> dict[str, Any]:
     except ValueError:
         return {"ok": False, "message": raw[-300:], "lines": []}
     return data if isinstance(data, dict) else {"ok": False, "message": "OCR 응답 형식 오류", "lines": []}
+
+
+def _run(script: str, timeout: float = PS_TIMEOUT) -> dict[str, Any]:
+    """PowerShell 스크립트 한 편을 실행한다.
+
+    v2.2.6 — 명령줄 길이 때문에 프로세스가 아예 안 뜨는 일을 없앤다.
+      ① 스크립트를 `.ps1`(UTF-8 BOM)로 써서 `-File` 로 실행하고 지운다(명령줄 약 104자).
+      ② 파일을 못 쓰면 예전 `-EncodedCommand` — 30,000자 미만일 때만.
+      ③ `-File` 이 실행 정책에 막히면(PC방 그룹 정책) 32,000자 미만일 때 한 번 더
+         `-EncodedCommand` 로 시도한다 — v2.2.5 가 실제로 돌던 경로를 살린다.
+    """
+    file_error = ""
+    try:
+        script_file = _write_script_file(script)
+    except OSError as exc:
+        script_file = None
+        file_error = str(exc)
+    if script_file is not None:
+        try:
+            data = _invoke(_file_command(script_file), timeout)
+        finally:
+            _remove_file(script_file)
+        if not _policy_blocked(data):
+            return data
+        encoded = _encode_command(script)
+        if len(encoded) < PS_ENCODED_RETRY:
+            return _invoke(_encoded_command(encoded), timeout)
+        return data
+    encoded = _encode_command(script)
+    if len(encoded) >= PS_ENCODED_LIMIT:
+        return {
+            "ok": False, "lines": [],
+            "message": ("OCR 스크립트를 임시 파일로 저장하지 못했습니다 · 스크립트가 길어 "
+                        f"명령줄로도 실행할 수 없습니다({len(encoded):,}자 · 한계 "
+                        f"{PS_ENCODED_LIMIT:,}자) · 임시 폴더 쓰기 권한이나 백신 예외를 "
+                        f"확인해 주세요 · {file_error[:120]}"),
+        }
+    return _invoke(_encoded_command(encoded), timeout)
 
 
 # ---------------------------------------------------------------- 이미지 크기
