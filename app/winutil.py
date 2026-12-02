@@ -660,7 +660,6 @@ def resize_limits(*, dpi: int = 96, start: tuple[int, int, int, int] | tuple[int
     return (min_w, min_h), (max(max_w, min_w), max(max_h, min_h))
 
 
-
 def start_resize_loop(hwnd: int, edge: str, *, min_size: tuple[int, int] = (640, 480),
                       max_size: tuple[int, int] = (0, 0),
                       max_seconds: float = 120.0) -> dict[str, Any]:
