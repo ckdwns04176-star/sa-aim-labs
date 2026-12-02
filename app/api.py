@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import (audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, cloudmerge,
-               f8watch, insights, netopt, nexon, nvidia, paddle_ocr, party_lobby, paths, scouting,
-               supabase_sync, tray, updates, v140, v150, winutil)
+               f8watch, insights, netopt, nexon, nvidia, ocr_feedback, paddle_ocr, party_lobby, paths,
+               scouting, supabase_sync, tray, updates, v140, v150, winutil)
 from .store import Store, now_iso, scrub_secrets as store_scrub, today_str
 
 # v1.0.1 (#12) — 내 전적 자동 최신화 주기 = 1분 5초
@@ -450,6 +450,8 @@ class Api:
         self._f8: f8watch.ScreenshotWatcher | None = None
         self._f8_board: dict[str, Any] | None = None
         self._f8_lock = __import__("threading").Lock()
+        # v2.2.7 — 선택 재조회에서 '사용자가 고친 칸'의 크롭(익명 피드백용).  보드마다 새로 만든다.
+        self._f8_crops: dict[str, dict[str, Any]] = {}
         # v2.2.4 — 없는 닉네임(오인식 후보) 30분 기억 — 매 스크린샷 재조회 방지
         self._f8_missing_cache: dict[str, float] = {}
         self._cache_cleanup: dict[str, Any] | None = None
@@ -1396,7 +1398,7 @@ class Api:
         allowed = {"nickname", "api_key", "auto_sync", "goals", "cloud_email",
                    "onboarded", "auto_cloud",
                    "theme", "ui_scale", "ui_scale_auto",
-                   "f8_watch_enabled", "f8_watch_dir", "ocr_engine",
+                   "f8_watch_enabled", "f8_watch_dir", "ocr_engine", "ocr_feedback",
                    "banner_enabled", "banner_hide_pro", "banner_source", "banner_json_url",
                    "banner_stats", "banner_stats_url"}
         clean: dict[str, Any] = {}
@@ -4098,14 +4100,77 @@ class Api:
                        "file": os.path.basename(str(result.get("path") or "")),
                        "at": result.get("at") or now_iso(),
                        "classify_by": result.get("classify_by") or "",
-                       "names": names,
+                       "names": names, "size": list(result.get("size") or []),
                        "top": list(wanted["ours"]), "bottom": list(wanted["theirs"])}})
         with self._f8_lock:
             self._f8_board = payload
+        # v2.2.7 — 선택 재조회에서 '사용자가 고친 칸'을 보낼 수 있게 칸 그림을 기억한다.
+        self._remember_feedback_crops(result, wanted, mode)
         return {"ok": bool(payload.get("ok")), "board": payload,
                 "message": payload.get("message") or ""}
 
     _f8_build._serializable = False  # type: ignore[attr-defined]
+
+    def _remember_feedback_crops(self, result: dict[str, Any], wanted: dict[str, list[str]],
+                                 mode: str) -> None:
+        """보드에 올라간 칸 그림을 ``team:slot`` 으로 기억한다 (v2.2.7).
+
+        선택 재조회는 화면이 보낸 이름만 받으므로, 그림은 F8 분석 때 잘라 둔 것만 쓸 수
+        있다.  보드가 바뀔 때마다 새로 만들고, 실패하면 빈 dict 로 둔다.
+        """
+        self._f8_crops = {}
+        if not ocr_feedback.enabled(self.store):
+            return
+        path = str(result.get("path") or "")
+        rows = [row for row in (result.get("rows") or []) if isinstance(row, dict)]
+        if not path or not rows:
+            return
+        try:
+            from PIL import Image
+
+            with Image.open(path) as handle:
+                image = handle.convert("RGB")
+        except Exception:  # noqa: BLE001 - 그림을 못 열면 피드백만 건너뛴다
+            log.debug("f8 feedback crops open failed", exc_info=True)
+            return
+        by_name: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            team = "theirs" if mode == "match10" and row.get("team") == "bottom" else "ours"
+            by_name.setdefault((team, str(row.get("name") or "").strip()), row)
+        crops: dict[str, dict[str, Any]] = {}
+        for team in ("ours", "theirs"):
+            for slot, name in enumerate(wanted.get(team) or []):
+                row = by_name.get((team, str(name).strip()))
+                if not row:
+                    continue
+                rect = (row.get("x"), row.get("y"), row.get("w"), row.get("h"))
+                if any(value is None for value in rect):
+                    continue
+                data = ocr_feedback.crop_jpeg(image, rect)
+                if not data:
+                    continue
+                crops[f"{team}:{slot}"] = {"jpeg": data,
+                                           "ocr": str(row.get("ocr_raw") or ""),
+                                           "name": str(name)}
+        self._f8_crops = crops
+
+    def _send_ocr_feedback(self, team: str, slot: int, previous: str, corrected: str,
+                           mode: str) -> None:
+        """선택 재조회가 **고친 이름으로 성공**한 칸만 익명 피드백으로 보낸다 (v2.2.7)."""
+        try:
+            if not corrected or corrected == previous:
+                return
+            crop = (self._f8_crops or {}).get(f"{team}:{slot}") or {}
+            image = crop.get("jpeg")
+            if not image:
+                return
+            f8 = (self._f8_board or {}).get("f8") or {}
+            ocr_feedback.submit(self.store, name=corrected,
+                                ocr_text=previous or str(crop.get("ocr") or ""),
+                                image=image, layout=mode, team=team, slot=slot,
+                                size=f8.get("size"))
+        except Exception:  # noqa: BLE001 - 피드백이 보드 갱신을 막지 않는다
+            log.debug("ocr feedback submit failed", exc_info=True)
 
     # ------------------------------------------------------------ v2.2.1 · 선택 재조회
     @staticmethod
@@ -4199,10 +4264,13 @@ class Api:
                 bucket = theirs if team == "theirs" else ours
                 if slot < 0 or slot >= len(bucket):
                     continue
+                # v2.2.7 — 카드에 있던 이름(사용자가 고치기 전)과 비교해 '고친 칸'만 피드백한다.
+                previous = str((bucket[slot] or {}).get("name") or "").strip()
                 row = found.get(name)
                 if row and not row.get("error"):
                     card = _mb_player_from_scout(row, me)
                     done += 1
+                    self._send_ocr_feedback(team, slot, previous, name, mode)
                 else:
                     card = _mb_player_from_barracks(name, None, me)
                     card["error"] = (row or {}).get("error") or "정보 없음"

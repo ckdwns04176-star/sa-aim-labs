@@ -1383,6 +1383,10 @@
              ${ocrChoices.map((c) => `<option value="${escAttr(c.value)}" ${c.value === ocrEngine ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
            </select>
            <button class="btn btn-ghost" data-act="ocr-engine-save">저장</button>`, { id: 'set-ocr-item' }),
+        /* v2.2.7 — 선택 재조회로 고쳐 넥슨 조회에 성공한 칸의 그림·정답을 익명으로 보낸다 */
+        setItem('선택 재조회 오답 익명 수집', '',
+          `<span title="매치 보드에서 선택 재조회로 닉네임을 고쳐 넥슨 조회에 성공한 칸만, 그 칸 그림과 정답을 익명으로 보내 OCR 을 더 학습합니다. 계정·내 닉네임은 보내지 않습니다.">${setSwitch('ocr_feedback', set.ocr_feedback !== false)}</span>`,
+          { id: 'set-ocr-feedback-item' }),
         setItem('버그 · 기능 건의', '',
           `<button class="btn btn-ghost" data-act="feedback">건의하기</button>`),
       ].join('');
@@ -3689,7 +3693,8 @@
           if (result && result.state) applyState(result.state);
           const labels = {
             auto_launch: '자동 실행', autosave: '점수 자동 저장', auto_sync: '자동 동기화',
-            auto_cloud: '자동 백업', f8_watch_enabled: 'F8 스크린샷 자동 분석'
+            auto_cloud: '자동 백업', f8_watch_enabled: 'F8 스크린샷 자동 분석',
+            ocr_feedback: '선택 재조회 오답 익명 수집'
           };
           toast(`${labels[key] || key} ${!on ? '켜짐' : '꺼짐'}`, true);
           return;
@@ -3769,7 +3774,7 @@
         if (e.target.closest('#set-reset-all')) {
           /* 화면의 입력값만 기본값으로 — 저장은 [적용]/[확인] 을 눌러야 반영된다 */
           const d = { nickname: '', f8_watch_dir: '', ocr_engine: 'auto', goals: {},
-                      auto_cloud: true, f8_watch_enabled: true };
+                      auto_cloud: true, f8_watch_enabled: true, ocr_feedback: true };
           const setVal = (id, v) => { const el = $('#' + id); if (el) el.value = v == null ? '' : v; };
           setVal('set-f8-dir', d.f8_watch_dir);
           ['win', 'kd', 'dmg', 'rp'].forEach((k, i) => setVal('set-goal-' + k, [55, 60, 1400, 4000][i]));

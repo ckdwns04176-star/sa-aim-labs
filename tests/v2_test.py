@@ -60,6 +60,10 @@ from v226_restore import (  # noqa: E402
     test_v226_r1_netopt_corrupt_backup_preserved,
     test_v226_r2_nvidia_original_survives_prune, test_v226_r2_nvidia_restore_without_original,
     test_v226_r3_elevated_passes_data_dir, test_v226_r3_help_text_mentions_folder)
+from v227_audit import (  # noqa: E402
+    test_v227_a1_suite_imports, test_v227_a2_version_not_hardcoded,
+    test_v227_a3_powershell_cp949, test_v227_a4_nvidia_backup_before_restore,
+    test_v227_a5_ocr_feedback)
 
 
 SHOTS = ROOT / "tests" / "shots"
@@ -1545,7 +1549,12 @@ def test_v207_ui_text() -> None:
     check("v2.0.7: 창 기본 1440×880", "--W:1440px" in html and "--H:880px" in html)
 
     from app import api as api_mod, paths as paths_mod, winutil
-    check("v2.2.5: 버전 2.2.5", paths_mod.APP_VERSION == "2.2.5", paths_mod.APP_VERSION)
+    # v2.2.7 — 버전을 문자열로 박아 두면 올릴 때마다 테스트가 깨졌다.
+    #   지금 버전(paths.APP_VERSION)을 그대로 쓰고, 형식과 하한만 본다.
+    _ver = paths_mod.APP_VERSION.split(".")
+    check("버전: APP_VERSION 형식(2.2.6 이상)",
+          len(_ver) == 3 and all(part.isdigit() for part in _ver)
+          and tuple(int(part) for part in _ver) >= (2, 2, 6), paths_mod.APP_VERSION)
     check("v2.0.7: 창 상수 1440×880",
           (winutil.WINDOW_WIDTH, winutil.WINDOW_HEIGHT) == (1440, 880),
           f"{winutil.WINDOW_WIDTH}x{winutil.WINDOW_HEIGHT}")
@@ -4434,8 +4443,10 @@ def test_v223_ui_settings() -> None:
               page.eval_on_selector_all("#set-run .set-item .t", "els=>els.map(e=>e.textContent)")
               == ["전적 최신화", "목표"],
               str(page.eval_on_selector_all("#set-run .set-item .t", "els=>els.map(e=>e.textContent)")))
-        check("v2.2.5 설정: 푸터는 버전만",
-              page.inner_text("#set-meta-line").strip() == "v2.2.5", page.inner_text("#set-meta-line"))
+        from app import paths as _paths
+        check("설정: 푸터는 버전만",
+              page.inner_text("#set-meta-line").strip() == f"v{_paths.APP_VERSION}",
+              page.inner_text("#set-meta-line"))
         check("v2.2.3 설정: 푸터에 순위표 인원 없음",
               "순위표" not in page.inner_text("#settings-mask .modal-ft"))
 
@@ -4633,7 +4644,10 @@ def test_v225_ui_diet() -> None:
           and "hotkey" not in (ROOT / "main.py").read_text(encoding="utf-8")
           and "parse_hotkey" not in (ROOT / "app" / "tray.py").read_text(encoding="utf-8"))
     from app import paths as paths_mod
-    check("v2.2.5: 버전 2.2.5", paths_mod.APP_VERSION == "2.2.5", paths_mod.APP_VERSION)
+    _ver = paths_mod.APP_VERSION.split(".")
+    check("버전: APP_VERSION 형식(2.2.6 이상)",
+          len(_ver) == 3 and all(part.isdigit() for part in _ver)
+          and tuple(int(part) for part in _ver) >= (2, 2, 6), paths_mod.APP_VERSION)
 
     state = build_state()
     state["digest"]["show"] = False
@@ -4810,7 +4824,9 @@ def test_v225_ui_diet() -> None:
         check("v2.2.5 UI: 목표 입력칸은 오른쪽 컨트롤", setinfo["goalInCtl"] is True)
         check("v2.2.5 UI: 단축키 행 삭제", setinfo["hotkey"] is False)
         check("v2.2.5 UI: 설정 닉네임 칸 삭제", setinfo["nick"] is False)
-        check("v2.2.5 UI: 설정 버전 표기", setinfo["version"] == "v2.2.5", setinfo["version"])
+        from app import paths as _paths
+        check("설정 UI: 버전 표기는 APP_VERSION",
+              setinfo["version"] == f"v{_paths.APP_VERSION}", setinfo["version"])
 
         check("v2.2.5 UI: 오류 없음", not errors, str(errors[:3]))
         browser.close()
@@ -4933,12 +4949,16 @@ def main() -> int:
         traceback.print_exc()
         check("test_v224_ui_audit 실행", False, str(exc))
 
+    # v2.2.7 — 두 개로 갈라진 `for fn in (...)` 이 겹쳐 있어 파일이 SyntaxError 였다.
+    #   한 줄짜리 for 문 두 개 뒤에 try 블록이 붙어 첫 for 는 본문이 없고 두 번째는
+    #   본문이 try 뿐이었다.  한 목록으로 합친다.
     for fn in (test_v226_f8_lobby_maps, test_v226_ui_opt_compact,
-               test_v226_ui_scout_and_balance, test_v226_ui_match5_maps):
-
-    for fn in (test_v226_t1_command_line, test_v226_t1_write_fallback, test_v226_t1_policy_retry,
-               test_v226_cs_dll_cache, test_v226_baseline_stat_error):
-
+               test_v226_ui_scout_and_balance, test_v226_ui_match5_maps,
+               test_v226_t1_command_line, test_v226_t1_write_fallback, test_v226_t1_policy_retry,
+               test_v226_cs_dll_cache, test_v226_baseline_stat_error,
+               test_v227_a1_suite_imports, test_v227_a2_version_not_hardcoded,
+               test_v227_a3_powershell_cp949, test_v227_a4_nvidia_backup_before_restore,
+               test_v227_a5_ocr_feedback):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

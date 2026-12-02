@@ -534,9 +534,13 @@ def _remove_file(path: Path) -> None:
 
 
 # 실행 정책·스크립트 차단 흔적 — 이때만 옛 `-EncodedCommand` 로 한 번 더 시도한다.
+#   v2.2.7 — 한국어 Windows PowerShell 이 내는 `UnauthorizedAccess`,
+#   `PSSecurityException`, `Execution_Policies` 도 차단 신호로 본다(문자열은 모두 소문자로
+#   비교하므로 소문자로 둔다).
 _POLICY_BLOCK_MARKERS = ("executionpolicy", "execution policy", "실행 정책", "not digitally signed",
                          "디지털 서명", "cannot be loaded", "로드할 수 없습니다",
-                         "스크립트를 실행할 수 없습니다", "running scripts is disabled")
+                         "스크립트를 실행할 수 없습니다", "running scripts is disabled",
+                         "unauthorizedaccess", "pssecurityexception", "execution_policies")
 
 
 def _policy_blocked(data: dict[str, Any]) -> bool:
@@ -544,6 +548,23 @@ def _policy_blocked(data: dict[str, Any]) -> bool:
         return False
     low = str(data.get("message") or "").lower()
     return any(marker in low for marker in _POLICY_BLOCK_MARKERS)
+
+
+def _decode_output(data: bytes | bytearray | None) -> str:
+    """PowerShell 출력 바이트 → 문자열 (v2.2.7).
+
+    한국어 Windows 의 PowerShell 5.1 은 출력을 콘솔 코드페이지(**CP949**)로 내보내는
+    경우가 있다.  예전에는 ``utf-8`` strict 로만 풀어서, 한글 오류 문구·JSON 이
+    섞인 출력에서 ``UnicodeDecodeError`` 가 나면 그 실행이 통째로 실패했다.
+    이제 **utf-8 → cp949 → replace** 순서로 풀어, JSON 한 줄이라도 살린다.
+    """
+    raw = bytes(data or b"")
+    for encoding in ("utf-8", "cp949"):
+        try:
+            return raw.decode(encoding).strip()
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace").strip()
 
 
 def _invoke(argv: Sequence[str], timeout: float) -> dict[str, Any]:
@@ -556,9 +577,9 @@ def _invoke(argv: Sequence[str], timeout: float) -> dict[str, Any]:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "message": f"OCR 실행 실패 · {exc}", "lines": []}
-    raw = (proc.stdout or b"").decode("utf-8", "replace").strip()
+    raw = _decode_output(proc.stdout)
     if not raw:
-        err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        err = _decode_output(proc.stderr)
         return {"ok": False, "message": err[-300:] or "OCR 응답이 비어 있습니다", "lines": []}
     # v2.2.4 — PowerShell 5.1 이 경고를 stdout 에 남기면 JSON 이 마지막 줄이 아니게 된다.
     #   뒤에서부터 `{` 로 시작하는 줄을 찾아 파싱한다.

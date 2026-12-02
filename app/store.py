@@ -65,6 +65,8 @@ DEFAULTS: dict[str, Any] = {
         "f8_watch_dir": "",        # 빈 값 = 내 문서\SuddenAttack\ScreenShot
         # v2.2.2 — 글자 인식 엔진: auto(PaddleOCR 우선·기본) / windows(내장 OCR 만)
         "ocr_engine": "auto",
+        # v2.2.7 — 선택 재조회로 고친 칸 그림 + 정답을 익명으로 보낸다 (기본 켜짐)
+        "ocr_feedback": True,
         "auto_cloud": True,
     },
     "leaderboard": [],

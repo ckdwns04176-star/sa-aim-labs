@@ -171,6 +171,15 @@ class SupabaseClient:
                                 network=True) from exc
 
     # ------------------------------------------------------------ auth
+    def rpc(self, name: str, payload: dict[str, Any] | None = None) -> Any:
+        """PostgREST RPC 호출 — `security definer` 함수만 부르는 통로 (v2.2.7).
+
+        테이블 직접 쓰기 권한 없이 서버 함수로만 데이터를 넣을 때 쓴다
+        (배너 통계 `banner_stat_add`, OCR 피드백 `ocr_feedback_add`).
+        """
+        target = urllib.parse.quote(str(name or "").strip(), safe="")
+        return self._request("POST", f"/rest/v1/rpc/{target}", body=payload or {})
+
     @staticmethod
     def _session(payload: dict[str, Any], email: str) -> dict[str, Any]:
         user = payload.get("user") or {}

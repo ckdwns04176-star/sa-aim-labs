@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -29,6 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from . import drs, nvapi_drs, paths
+
+log = logging.getLogger(__name__)
 
 DRS_DIR = Path(r"C:\ProgramData\NVIDIA Corporation\Drs")
 DRS_FILES = ("nvdrsdb0.bin", "nvdrsdb1.bin", "nvdrssel.bin", "nvAppTimestamps", "nvdrswr.lk")
@@ -861,25 +864,48 @@ class DrsManager:
             return self.apply_stairfix()
         return self.restore_latest()
 
+    def _backup_before_restore(self) -> dict[str, Any] | None:
+        """'원래대로' 로 되돌리기 **직전** 상태를 백업한다 (v2.2.7).
+
+        원본(original) 백업은 앱을 처음 쓰기 전 상태라, 그걸로 되돌리면 방금까지
+        적용해 둔 최적화 설정이 사라진다.  사용자가 마음이 바뀌었을 때 다시 돌아올
+        수 있도록 직전 상태를 ``원래대로 전 상태``(original=false)로 하나 남긴다.
+        백업 실패가 복구를 막지 않는다(로그만 남긴다).
+        """
+        try:
+            return self._make_backup("원래대로 전 상태", self.current_mode())
+        except (DrsError, OSError) as exc:  # noqa: BLE001 - 백업 실패는 복구를 막지 않는다
+            log.debug("backup before restore failed · %s", exc)
+            return None
+
     def restore_latest(self, *, force: bool = True) -> dict[str, Any]:
         """'원래대로' — 앱 쓰기 전 원본(original)이 있으면 그걸로 되돌린다.
 
         v2.2.6 — 예전에는 무조건 가장 최근 백업으로 돌아갔다.  원본 백업이
         _prune 으로 지워지면 '앱 쓰기 전' 상태로 돌아갈 길이 없었다.
+        v2.2.7 — 원본으로 되돌리기 **직전** 상태를 `원래대로 전 상태` 로 백업한다.
         """
         original = self.original_backup()
         if original:
             folder = self.backup_root / str(original["id"])
             # 원본 폴더가 비었으면(파일이 지워졌으면) 최신 백업으로 대신한다.
             if any((folder / name).exists() for name in DRS_FILES):
+                before = self._backup_before_restore()
                 result = self.restore(str(original["id"]), force=force)
                 result["original"] = True
+                if before:
+                    result["before_backup"] = str(before.get("id") or "")
+                    result["message"] = (str(result.get("message") or "")
+                                         + " · 되돌리기 직전 상태도 백업해 두었습니다")
                 return result
         backups = self.list_backups()
         if not backups:
             raise DrsError("복구 지점이 없습니다 · 먼저 프로필을 적용해 주세요")
+        before = self._backup_before_restore()
         result = self.restore(backups[0]["id"], force=force)
         result["original"] = False
+        if before:
+            result["before_backup"] = str(before.get("id") or "")
         return result
 
     # ------------------------------------------------------------ elevation
