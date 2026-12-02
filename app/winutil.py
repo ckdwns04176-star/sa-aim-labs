@@ -397,6 +397,35 @@ def fixed_style(style: int) -> int:
     return int(style) & ~(WS_MAXIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZE)
 
 
+def resizable_style(style: int) -> int:
+    """최대화만 막고 **크기 조절 테두리는 남긴** 창 스타일 (v2.2.9 · 순수 함수).
+
+    창을 640×480 까지 줄일 수 있게 하면서, 예전의 '최대화 후 복귀 어긋남' 문제는
+    그대로 막는다.
+    """
+    return int(style) & ~(WS_MAXIMIZEBOX | WS_MAXIMIZE)
+
+
+def resizable_window_style(hwnd: int) -> dict[str, Any]:
+    """실제 창에 '크기 조절 가능 · 최대화 불가' 스타일을 적용한다 (v2.2.9)."""
+    if os.name != "nt" or not hwnd:
+        return {"ok": False, "supported": False}
+    try:
+        import ctypes
+
+        user32 = win_lib("user32")  # type: ignore[attr-defined]
+        get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+        set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        style = int(get_long(ctypes.c_void_p(hwnd), GWL_STYLE))
+        target = resizable_style(style)
+        if target != style:
+            set_long(ctypes.c_void_p(hwnd), GWL_STYLE, target)
+        return {"ok": True, "supported": True, "before": f"0x{style:08X}", "after": f"0x{target:08X}",
+                "maximize": False, "resizable": bool(target & WS_THICKFRAME)}
+    except Exception as exc:  # noqa: BLE001 - 스타일 변경은 최선 노력
+        return {"ok": False, "supported": True, "message": str(exc)}
+
+
 def fixed_window_style(hwnd: int) -> dict[str, Any]:
     """실제 창에 고정 스타일을 적용한다 (Windows 전용 · 실패는 조용히)."""
     if os.name != "nt" or not hwnd:
@@ -549,6 +578,105 @@ def move_window_by(hwnd: int, dx: int, dy: int) -> dict[str, Any]:
     return {"ok": ok, "supported": True, "x": x, "y": y}
 
 
+# ---------------------------------------------------------------- v2.2.9 · 크기 변경
+_RESIZE_STATE: dict[str, Any] = {"thread": None, "stop": None, "rect": None, "cursor": None}
+
+
+def _set_rect(hwnd: int, x: int, y: int, w: int, h: int) -> bool:
+    """크기(와 왼쪽/위 가장자리일 때 위치)를 함께 바꿘다."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        return bool(win_lib("user32").SetWindowPos(  # type: ignore[attr-defined]
+            ctypes.c_void_p(hwnd), 0, int(x), int(y), int(w), int(h),
+            SWP_NOZORDER | SWP_NOACTIVATE))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def start_resize_loop(hwnd: int, edge: str, *, min_size: tuple[int, int] = (640, 480),
+                      max_size: tuple[int, int] = (WINDOW_WIDTH, WINDOW_HEIGHT),
+                      max_seconds: float = 120.0) -> dict[str, Any]:
+    """가장자리를 끄는 동안 창 크기를 커서에 맞춰 바꿘다 (v2.2.9).
+
+    frameless 창은 OS 테두리가 없어 직접 늘리고 줄여야 한다.  JS 브리지는 백그라운드
+    스레드에서 돌기 때문에 모달 크기조절 루프(WM_NCLBUTTONDOWN)를 쓰지 않고,
+    커서 위치를 읽어 ``SetWindowPos`` 로만 처리한다(이동 루프와 같은 방식).
+    """
+    if os.name != "nt" or not hwnd:
+        return {"ok": False, "supported": False}
+    rect = _window_rect(hwnd)
+    cursor = _cursor_pos()
+    if rect is None or cursor is None:
+        return {"ok": False, "supported": False, "message": "창/커서 위치를 읽지 못했습니다"}
+    thread = _RESIZE_STATE.get("thread")
+    if thread is not None and thread.is_alive():
+        _RESIZE_STATE["stop"].set()
+        thread.join(timeout=0.2)
+    stop = threading.Event()
+    _RESIZE_STATE.update({"stop": stop, "rect": rect, "cursor": cursor, "edge": str(edge or "se")})
+
+    def _run() -> None:
+        import time as _time
+
+        deadline = _time.monotonic() + max(1.0, float(max_seconds))
+        try:
+            user32 = win_lib("user32")  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            return
+        while not stop.is_set() and _time.monotonic() < deadline:
+            try:
+                if not (int(user32.GetAsyncKeyState(VK_LBUTTON)) & 0x8000):
+                    break
+            except Exception:  # noqa: BLE001
+                break
+            point = _cursor_pos()
+            if point is None:
+                break
+            box = resize_rect(rect, str(edge or "se"), point[0] - cursor[0], point[1] - cursor[1],
+                              min_size=min_size, max_size=max_size)
+            _set_rect(hwnd, *box)
+            _time.sleep(0.008)
+        _RESIZE_STATE["rect"] = None
+
+    worker = threading.Thread(target=_run, name="sa-window-resize", daemon=True)
+    _RESIZE_STATE["thread"] = worker
+    worker.start()
+    return {"ok": True, "supported": True, "rect": list(rect), "edge": str(edge or "se")}
+
+
+def end_resize_loop() -> None:
+    stop = _RESIZE_STATE.get("stop")
+    if isinstance(stop, threading.Event):
+        stop.set()
+
+
+def resize_window_by(hwnd: int, edge: str, dx: float, dy: float, *,
+                     min_size: tuple[int, int] = (640, 480),
+                     max_size: tuple[int, int] = (WINDOW_WIDTH, WINDOW_HEIGHT)) -> dict[str, Any]:
+    """JS 폴백 — 시작 사각형 기준 (dx, dy) CSS px 만큼 크기를 바꿘다 (v2.2.9)."""
+    if os.name != "nt" or not hwnd:
+        return {"ok": False, "supported": False}
+    rect = _RESIZE_STATE.get("rect") or _window_rect(hwnd)
+    if rect is None:
+        return {"ok": False, "supported": False}
+    _RESIZE_STATE["rect"] = rect
+    try:
+        import ctypes
+
+        dpi = int(win_lib("user32").GetDpiForWindow(ctypes.c_void_p(hwnd))) or 96  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        dpi = 96
+    scale = (dpi / 96.0) if dpi else 1.0
+    box = resize_rect(rect, edge, float(dx) * scale, float(dy) * scale,
+                      min_size=min_size, max_size=max_size)
+    ok = _set_rect(hwnd, *box)
+    return {"ok": ok, "supported": True, "x": box[0], "y": box[1],
+            "width": box[2], "height": box[3]}
+
+
 # ------------------------------------------------------------------ window size lock
 def work_area_of_point(x: int, y: int) -> tuple[int, int, int, int]:
     """Work area (taskbar excluded) of the monitor that contains the point."""
@@ -605,6 +733,82 @@ def window_fix_plan(rect: tuple[int, int, int, int], logical: tuple[int, int] = 
         "y": y,
         "moved": False,
     }
+
+
+def window_size_plan(rect: tuple[int, int, int, int], *,
+                     min_size: tuple[int, int] = (640, 480),
+                     max_size: tuple[int, int] = (WINDOW_WIDTH, WINDOW_HEIGHT),
+                     dpi: int = 96, work: tuple[int, int, int, int] | None = None,
+                     tolerance: int = 2) -> dict[str, Any]:
+    """창 사각형 → '범위를 벗어 났을 때만' 되돌릴 크기 (순수 함수 · v2.2.9).
+
+    v1.x 의 :func:`window_fix_plan` 은 항상 논리 1200×750 으로 되돌렸다.  그러면
+    사용자가 창을 줄일 수 없다(세로 모니터 대응 불가).  여기서는 **최대·최소 범위
+    안에서는 사용자가 고른 크기를 그대로 두고**, 해상도·DPI 가 바뀌며 창이 기본
+    크기보다 커졌을 때만 최대 크기로 돌린다.  위치는 여전히 건드리지 않는다.
+    """
+    x, y, w, h = (int(v) for v in rect)
+    scale = (float(dpi) / 96.0) if dpi else 1.0
+    min_w = max(320, int(round(int(min_size[0]) * scale)))
+    min_h = max(240, int(round(int(min_size[1]) * scale)))
+    max_w = int(round(int(max_size[0]) * scale))
+    max_h = int(round(int(max_size[1]) * scale))
+    if work:
+        left, top, area_w, area_h = work
+        if area_w > 200 and area_h > 200:
+            max_w = min(max_w, area_w)
+            max_h = min(max_h, area_h)
+    target_w = max(min_w, min(max_w, w))
+    target_h = max(min_h, min(max_h, h))
+    resize = abs(w - target_w) > tolerance or abs(h - target_h) > tolerance
+    return {"resize": resize, "width": target_w, "height": target_h,
+            "x": x, "y": y, "moved": False,
+            "min": [min_w, min_h], "max": [max_w, max_h]}
+
+
+def resize_rect(rect: tuple[int, int, int, int], edge: str, dx: float, dy: float, *,
+                min_size: tuple[int, int] = (640, 480),
+                max_size: tuple[int, int] = (0, 0)) -> tuple[int, int, int, int]:
+    """창 사각형 + 가장자리 + 마우스 이동량 → 새 (x, y, w, h) (순수 함수 · v2.2.9).
+
+    ``edge`` = ``n``/``s``/``e``/``w``/``nw``/``ne``/``sw``/``se``.  반대쪽 가장자리는
+    제자리에 두고(왼쪽을 끌면 오른쪽 고정), 최소·최대 크기를 지킨다.
+    """
+    x, y, w, h = (int(v) for v in rect)
+    left, top = float(x), float(y)
+    right, bottom = float(x + w), float(y + h)
+    key = str(edge or "").lower()
+    if "w" in key:
+        left += float(dx)
+    if "e" in key:
+        right += float(dx)
+    if "n" in key:
+        top += float(dy)
+    if "s" in key:
+        bottom += float(dy)
+    min_w = max(200, int(min_size[0] or 0))
+    min_h = max(150, int(min_size[1] or 0))
+    max_w = int(max_size[0] or 0)
+    max_h = int(max_size[1] or 0)
+
+    def _fit(near: float, far: float, minimum: int, maximum: int, low: bool) -> tuple[float, float]:
+        """한 축의 두 좌표를 최소·최대 크기에 맞춰 당긴다 (low = 왼쪽/위를 움직였나)."""
+        span = far - near
+        if span < minimum:
+            if low:
+                near = far - minimum
+            else:
+                far = near + minimum
+        elif maximum and span > maximum:
+            if low:
+                near = far - maximum
+            else:
+                far = near + maximum
+        return near, far
+
+    left, right = _fit(left, right, min_w, max_w, "w" in key)
+    top, bottom = _fit(top, bottom, min_h, max_h, "n" in key)
+    return int(round(left)), int(round(top)), int(round(right - left)), int(round(bottom - top))
 
 
 # ------------------------------------------------------------------ perf mode (전원 · 게임 모드)
@@ -813,19 +1017,22 @@ def restore_perf_mode(backup: dict[str, Any] | None) -> dict[str, Any]:
 
 
 class WindowGuard:
-    """1200×750 고정 · 화면 밖 이탈 방지 감시자.
+    """기본 크기 상한 · 최소 크기 하한 감시자 (v2.2.9 — 범위 유지).
 
     해상도·DPI 가 바뀔 때(서든 저해상도 → 바탕화면 복귀) 창이 커지는 문제를
-    막기 위해 짧은 간격으로 창 사각형을 읽어, 고정 크기를 벗어나면
-    SetWindowPos 로 바로 되돌린다.  최소화·최대화 상태는 건드리지 않는다.
+    막기 위해 짧은 간격으로 창 사각형을 읽는다.  v2.2.9 부터는 **최대(기본 크기)와
+    최소(640×480) 사이에서는 사용자가 고른 크기를 그대로 존중한다** — 세로 모니터에서
+    창을 줄일 수 있게 하기 위해서다.  범위를 벗어 났을 때만 되돌리고, 최소화·최대화
+    상태는 건드리지 않는다.
     """
 
     def __init__(self, title: str, width: int = WINDOW_WIDTH, height: int = WINDOW_HEIGHT,
-                 interval: float = 0.3) -> None:
+                 interval: float = 0.3, min_size: tuple[int, int] = (640, 480)) -> None:
         self.title = title
         self.width = int(width)
         self.height = int(height)
         self.interval = float(interval)
+        self.min_size = (int(min_size[0]), int(min_size[1]))
         self.fixes = 0
         self.moves = 0
         self.last: dict[str, Any] | None = None
@@ -884,7 +1091,9 @@ class WindowGuard:
                 self.moves += 1
                 self.last = {"skipped": "moving"}
                 return self.last
-            plan = window_fix_plan(box, (self.width, self.height), dpi, work_area_of_point(box[0] + 40, box[1] + 20))
+            plan = window_size_plan(box, min_size=self.min_size,
+                                    max_size=(self.width, self.height), dpi=dpi,
+                                    work=work_area_of_point(box[0] + 40, box[1] + 20))
             self.last = plan
             if plan["resize"]:
                 # SWP_NOMOVE — 크기만 되돌리고 위치는 사용자가 둔 그대로 둔다.

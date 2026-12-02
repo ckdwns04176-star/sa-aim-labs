@@ -1,0 +1,495 @@
+"""v2.2.9 — 가입 닉네임 필수 · 한자 1글자 · 병영 403 폴백 · 맵 패널 · 창 축소 · 후원 · API 사용량.
+
+  N1 회원가입 — 서든 닉네임(또는 병영수첩 주소) **필수**, 확인 후 1번 칸 저장
+  N2 한글·한자 1글자 닉네임이 OCR 잡음으로 걸러지지 않는다
+  N3 병영수첩 403 — 주소를 보관하고 인게임 닉네임을 받아 연결한다
+  N4 대기실 5인 F8 · 선택 재조회 — 팀원 최근 경기로 강한/약한 맵을 채운다
+  N5 창 크기 조절(최소 640×480) + 비율 유지 축소 (광고 4개 유지)
+  N6 Buy Me a Coffee 자율 후원 버튼 (조용한 스타일)
+  N7 유저별 API 조회 수 — Supabase RPC 백그라운드 기록 (실패 무시)
+  N8 버전 2.2.9
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from v2_fixtures import build_state, check, mock_js, report  # noqa: E402
+
+
+def _new_api(nick: str = "나야"):
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v229_"))
+    os.environ["SA_AL_DATA_DIR"] = str(tmp)
+    store = Store(tmp / "data.json")
+    store.update_settings({"nickname": nick, "onboarded": True})
+    store.save()
+    return Api(store=store), store
+
+
+# ---------------------------------------------------------------- N1
+def test_v229_n1_signup_nickname() -> None:
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    check("N1 가입 닉네임 입력칸", 'id="auth-nick"' in html and 'id="auth-nick-field"' in html
+          and 'id="auth-barracks"' in html, "")
+    check("N1 가입 탭에서만 보이는 필드", "nickField.hidden = mode !== 'signup'" in bridge
+          and "barrField.hidden = mode !== 'signup'" in bridge)
+    check("N1 가입 닉네임 필수 검증", "서든어택 닉네임을 입력해 주세요 · 가입에 꼭 필요합니다" in bridge)
+    check("N1 가입 호출에 닉네임·주소 전달", "call('auth_signup', email, pw, keep, nick, barr)" in bridge)
+    check("N1 자동 닉네임 팝업 제거", "safeRender('nick link'" not in bridge)
+    check("N1 수동 연결 경로 유지", "AL.openNickLink = openNickLink" in bridge)
+
+    from app import paths
+    api, store = _new_api()
+    calls: list[tuple] = []
+
+    class FakeAccount:
+        _serializable = False
+
+        def sign_up(self, email, password, keep=None):
+            calls.append(("sign_up", email))
+            return {"ok": True, "needs_confirmation": False, "message": "회원가입 완료"}
+
+        def token(self):
+            return None, None
+
+        def client(self):
+            return None
+
+    api.account = FakeAccount()  # type: ignore[assignment]
+    api._cloud_reset_session = lambda: None  # type: ignore[assignment]
+    api.cloud_first_sync = lambda kind: {"ok": True}  # type: ignore[assignment]
+    api.search_user = lambda nick, api_key=None: (  # type: ignore[assignment]
+        {"ok": True, "found": True, "user": {"name": nick}} if nick == "스나이퍼01"
+        else {"ok": True, "found": False, "message": "없음"})
+    fetched: list[str] = []
+
+    def fake_fetch(nickname=None, api_key=None):
+        fetched.append(str(nickname))
+        return {"ok": True, "barracks": {"nickname": nickname}, "state": {}}
+
+    api.fetch_barracks = fake_fetch  # type: ignore[assignment]
+
+    bad = api.auth_signup("new@example.com", "secret123", False, "없는닉")
+    check("N1 없는 닉네임은 가입 중단", bad.get("ok") is False and not calls,
+          str(bad.get("message")))
+    empty = api.auth_signup("new@example.com", "secret123", False, "")
+    check("N1 닉네임 없으면 가입 거부", empty.get("ok") is False and not calls,
+          str(empty.get("message")))
+
+    ok = api.auth_signup("new@example.com", "secret123", False, "스나이퍼01")
+    check("N1 가입 성공", ok.get("ok") is True and calls == [("sign_up", "new@example.com")],
+          str(ok.get("message")))
+    slots = store.account_slots()
+    check("N1 가입 닉네임이 1번 칸에 저장", slots[0]["nickname"] == "스나이퍼01", str(slots[:1]))
+    check("N1 가입 닉네임이 현재 닉네임", store.settings.get("nickname") == "스나이퍼01",
+          str(store.settings.get("nickname")))
+    check("N1 가입 직후 병영수첩 조회", fetched == ["스나이퍼01"], str(fetched))
+    check("N1 응답에 닉네임", ok.get("nickname") == "스나이퍼01" and ok.get("nickname_saved") is True)
+    check("N1 버전 2.2.9", paths.APP_VERSION == "2.2.9", paths.APP_VERSION)
+
+
+# ---------------------------------------------------------------- N2
+def test_v229_n2_single_char_names() -> None:
+    from app import f8watch, party_lobby
+
+    check("N2 한자 1글자 청소", party_lobby.clean_ocr_text("漢") == "漢",
+          repr(party_lobby.clean_ocr_text("漢")))
+    check("N2 한글 1글자 청소", party_lobby.clean_ocr_text("솔") == "솔")
+    check("N2 한자 1글자 잡음 아님", f8watch.is_noise("漢") is False)
+    check("N2 한글 1글자 잡음 아님", f8watch.is_noise("솔") is False)
+    check("N2 라틴 1글자는 여전히 잡음", f8watch.is_noise("s") is True)
+    check("N2 숫자 1글자는 잡음", f8watch.is_noise("1") is True)
+    check("N2 잡음 단어는 그대로", f8watch.is_noise("승") is True and f8watch.is_noise("팀") is True)
+    ranked, _ = party_lobby.rank_variants({"raw": ["漢"]}, [])
+    check("N2 한자 1글자가 투표 후보에 남음", bool(ranked) and ranked[0][0] == "漢", str(ranked))
+    ranked2, _ = party_lobby.rank_variants({"raw": ["솔"]}, [])
+    check("N2 한글 1글자가 투표 후보에 남음", bool(ranked2) and ranked2[0][0] == "솔", str(ranked2))
+    check("N2 한자 1글자 한글 선호", party_lobby.short_name_ok("漢") is True
+          and party_lobby.short_name_ok("s") is False)
+
+    api, _store = _new_api()
+    nick, note = api._nick_from_input("漢")
+    check("N2 api 닉네임 입력 1글자 허용", nick == "漢", f"{nick} / {note}")
+    nick2, _ = api._nick_from_input("솔")
+    check("N2 api 한글 1글자 허용", nick2 == "솔", nick2)
+
+
+# ---------------------------------------------------------------- N3
+class _Resp:
+    def __init__(self, status: int) -> None:
+        self.status_code = status
+
+    def json(self):
+        return {}
+
+
+def test_v229_n3_barracks_403() -> None:
+    from app import barracks as barracks_mod
+
+    sn = "0123456789ABCDEFSA"
+    resolver = barracks_mod.Resolver({})
+    resolver._request = lambda *a, **k: _Resp(403)  # type: ignore[assignment]
+    row = resolver.lookup_sn(sn)
+    check("N3 403 이면 차단 안내", row.get("blocked") is True
+          and row.get("reason") == barracks_mod.BLOCKED_HINT, str(row))
+    check("N3 실패해도 주소는 저장", resolver.get(sn).get("sn") == sn, str(resolver.get(sn)))
+    check("N3 차단 상태 표시", resolver.blocked is True)
+    check("N3 안내 문구", "인게임 닉네임" in barracks_mod.BLOCKED_HINT)
+
+    api, store = _new_api()
+    blocked = barracks_mod.Resolver(store.barracks_ids(), save=store.save)
+    blocked._request = lambda *a, **k: _Resp(403)  # type: ignore[assignment]
+    api._barracks_resolver = lambda: blocked  # type: ignore[assignment]
+    api.search_user = lambda nick, api_key=None: {"ok": True, "found": True,  # type: ignore[assignment]
+                                                  "user": {"name": nick}}
+    api.fetch_barracks = lambda nickname=None, api_key=None: {  # type: ignore[assignment]
+        "ok": True, "barracks": {"nickname": nickname}, "state": {}}
+
+    first = api.connect_nickname(f"https://barracks.sa.nexon.com/{sn}/detail")
+    check("N3 연결 시 닉네임 요구", first.get("ok") is False and first.get("need_nick") is True,
+          str(first.get("message")))
+    check("N3 차단 표시를 응답에", first.get("blocked") is True, str(first))
+    pending = store.data.get("barracks_pending") or {}
+    check("N3 보류 주소 저장", str(pending.get("sn")) == sn, str(pending))
+
+    second = api.connect_nickname("휴가중.")
+    check("N3 닉네임 입력이면 연결", second.get("ok") is True, str(second.get("message")))
+    linked = (store.barracks_ids().get("휴가중.") or {}).get("sn")
+    check("N3 입력한 주소가 닉네임에 연결", linked == sn, str(linked))
+    check("N3 보류 주소 정리", not (store.data.get("barracks_pending") or {}).get("sn"),
+          str(store.data.get("barracks_pending")))
+
+
+# ---------------------------------------------------------------- N4
+_MAPS = ["이탈리아-폭파", "프로방스(심플)", "시티캣-심플"]
+
+
+class _MapFake:
+    """최근 경기 6판 + 경기 상세(맵 이름) 를 돌려주는 테스트 클라이언트."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.detail_calls = 0
+        self.force = False
+
+    def resolve_ouid(self, name):
+        return f"ouid-{name}"
+
+    def recent_matches(self, ouid, limit=10, fresh=False):
+        name = str(ouid).replace("ouid-", "")
+        return [{"match_id": f"{name}-{i}", "match_result": "1" if i % 2 else "0",
+                 "kill": 10 + i, "death": 8 + i,
+                 "date_match": f"2026-11-30T20:1{i}:00Z"} for i in range(6)]
+
+    def match_detail_cached(self, match_id):
+        return None
+
+    def match_detail(self, match_id):
+        self.detail_calls += 1
+        name, _, idx = str(match_id).partition("-")
+        return {"match_map": _MAPS[int(idx) % len(_MAPS)],
+                "match_detail": [{"user_name": name, "damage": 900}]}
+
+
+def test_v229_n4_map_panel() -> None:
+    from app import scouting
+
+    api, store = _new_api()
+    fake = _MapFake()
+    api._client = lambda *a, **k: fake  # type: ignore[assignment]
+
+    players = [{"name": "가람"}, {"name": "", "error": "정보 없음"},
+               {"name": "나래", "error": "정보 없음"}, {"name": "다온"}]
+    maps = api._mb_maps_from_players(players, "나야")
+    check("N4 조회 성공한 팀원으로 맵 계산", bool(maps and maps.get("picks")), str(maps)[:180])
+    check("N4 강한/약한 맵 3개", len((maps or {}).get("picks") or []) >= 3
+          and len((maps or {}).get("bans") or []) >= 3, str((maps or {}).get("picks")))
+    check("N4 최근 경기 기준 표시", (maps or {}).get("recent") is True
+          and (maps or {}).get("basis") == "team", str({k: maps.get(k) for k in ("basis", "owners")}) if maps else "")
+    check("N4 빈 칸·오류 칸은 제외", (maps or {}).get("owners") == 2, str((maps or {}).get("owners")))
+    check("N4 맵 이름이 실제 경기 맵", {m["map"] for m in (maps or {}).get("picks", [])} <= set(_MAPS),
+          str((maps or {}).get("picks")))
+    check("N4 경기 상세 조회 상한", fake.detail_calls <= 12, str(fake.detail_calls))
+
+    # F8 대기실 5인 — 스카우팅 성공 + 병영 캐시 없음 → 맵 패널이 채워진다
+    original = scouting.quick_scout
+    try:
+        def fake_scout(client, names, map_name="", **kwargs):
+            return {"ok": True, "raw": [{"name": n, "solo_stats": {"games": 5, "win": 50.0, "kd": 55.0},
+                                         "party_stats": {}, "weapon": "sniper"} for n in names],
+                    "rows": [], "message": "ok"}
+
+        scouting.quick_scout = fake_scout  # type: ignore[assignment]
+        api.store.barracks_cache().clear()
+        built = api._f8_build({"ok": True, "screen": "lobby", "label": "파티랭크 대기실",
+                               "names": ["가람", "나래", "다온"], "path": ""}, live=True)
+    finally:
+        scouting.quick_scout = original  # type: ignore[assignment]
+    board = (built or {}).get("board") or {}
+    bmaps = board.get("maps") or {}
+    check("N4 대기실 F8 맵 패널 채움", bool(bmaps.get("picks")), str(bmaps)[:180])
+    check("N4 대기실 F8 맵 근거 표시", bmaps.get("recent") is True, str(bmaps.get("basis")))
+
+    # 선택 재조회 — 이전 맵이 비어 있으면 그 자리에서 채운다
+    api._f8_board = {
+        "ok": True, "mode": "lobby", "me": "나야", "source": "f8-live",
+        "teams": {"ours": {"label": "대기실 5인", "players": [
+            {"name": "가람", "team": "ours", "slot": 0, "error": "정보 없음"}]},
+            "theirs": {"players": []}},
+        "maps": {"picks": [], "bans": [], "owners": 0, "basis": "none"},
+    }
+    try:
+        def fake_scout2(client, names, map_name="", **kwargs):
+            return {"ok": True, "raw": [{"name": n, "solo_stats": {"games": 3, "win": 50.0, "kd": 50.0},
+                                         "party_stats": {}, "weapon": "sniper"} for n in names],
+                    "rows": [], "message": "ok"}
+
+        scouting.quick_scout = fake_scout2  # type: ignore[assignment]
+        res = api.mb_requery([{"team": "ours", "slot": 0, "name": "가람"}])
+    finally:
+        scouting.quick_scout = original  # type: ignore[assignment]
+    rmaps = ((res.get("board") or {}).get("maps") or {})
+    check("N4 선택 재조회가 맵 패널을 채움", res.get("ok") is True and bool(rmaps.get("picks")),
+          str(rmaps)[:180])
+
+
+# ---------------------------------------------------------------- N5
+def test_v229_n5_window_resize() -> None:
+    from app import winutil
+
+    main_src = (ROOT / "main.py").read_text(encoding="utf-8")
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    check("N5 최소 크기 640×480", "min_size=(int(640 * zoom), int(480 * zoom))" in main_src)
+    check("N5 크기조절 스타일 적용", "winutil.resizable_window_style(" in main_src)
+    style = winutil.WS_THICKFRAME | winutil.WS_MAXIMIZEBOX | winutil.WS_MAXIMIZE | 0x00CF0000
+    after = winutil.resizable_style(style)
+    check("N5 크기조절 테두리 유지", bool(after & winutil.WS_THICKFRAME), hex(after))
+    check("N5 최대화는 차단", not (after & (winutil.WS_MAXIMIZEBOX | winutil.WS_MAXIMIZE)), hex(after))
+
+    box = winutil.resize_rect((100, 100, 1440, 880), "se", -400, -300,
+                              min_size=(640, 480), max_size=(1440, 880))
+    check("N5 모서리 축소", box == (100, 100, 1040, 580), str(box))
+    box = winutil.resize_rect((100, 100, 1440, 880), "w", 200, 0,
+                              min_size=(640, 480), max_size=(1440, 880))
+    check("N5 왼쪽 가장자리는 오른쪽 고정", box == (300, 100, 1240, 880), str(box))
+    box = winutil.resize_rect((100, 100, 1000, 700), "e", -2000, 0,
+                              min_size=(640, 480), max_size=(1440, 880))
+    check("N5 최소 640 아래로 안 줄어듬", box == (100, 100, 640, 700), str(box))
+    box = winutil.resize_rect((100, 100, 1000, 700), "se", 900, 900,
+                              min_size=(640, 480), max_size=(1440, 880))
+    check("N5 최대 기본 크기 유지", box == (100, 100, 1440, 880), str(box))
+    plan = winutil.window_size_plan((0, 0, 900, 600))
+    check("N5 범위 안이면 건드리지 않음", plan["resize"] is False, str(plan))
+    plan = winutil.window_size_plan((0, 0, 1600, 1000))
+    check("N5 기본보다 커지면 되돌림", plan["resize"] is True and plan["width"] == winutil.WINDOW_WIDTH,
+          str(plan))
+    plan = winutil.window_size_plan((0, 0, 400, 300))
+    check("N5 최소보다 작으면 늘림", plan["width"] == 640 and plan["height"] == 480, str(plan))
+
+    check("N5 비율 유지 축소 함수", "function fitWindowZoom()" in bridge
+          and "Math.min(iw / FIT_W, ih / FIT_H)" in bridge)
+    check("N5 크기 변경 리스너", "window.addEventListener('resize', refit)" in bridge)
+    check("N5 가장자리 손잡이", html.count('class="wres') >= 8 and "start_window_resize" in bridge)
+
+
+# ---------------------------------------------------------------- N6
+def test_v229_n6_support_button() -> None:
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    check("N6 후원 버튼 마크업", 'id="support-btn"' in html)
+    check("N6 후원 문구", "개발자 응원하기" in html and "Buy Me a Coffee" in html)
+    check("N6 후원 링크", "https://buymeacoffee.com/salabs" in bridge)
+    check("N6 외부 브라우저로 열기", "call('open_external', url)" in bridge)
+    check("N6 강제 아님 안내", "강제·유료화가 아니다" in html)
+
+
+# ---------------------------------------------------------------- N7
+def test_v229_n7_api_usage() -> None:
+    from app import api_usage
+    from app.supabase_sync import SupabaseClient
+
+    api, store = _new_api()
+
+    class FakeSupabase:
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+
+        def rpc(self, name, payload=None, token=None):
+            self.calls.append((name, payload, token))
+            return None
+
+    api_usage.reset_for_tests()
+    fake = FakeSupabase()
+    sent = api_usage.bump(store, 4, token="tok", client_factory=lambda: fake, sync=True)
+    check("N7 RPC 로 전송", sent.get("ok") is True and fake.calls, str(sent))
+    check("N7 RPC 이름·횟수·토큰", fake.calls[0] == ("user_api_usage_bump", {"p_count": 4}, "tok"),
+          str(fake.calls[:1]))
+    usage = api_usage.local_count(store)
+    check("N7 앱 안 오늘/누적 카운트", usage.get("today") == 4 and usage.get("total") == 4, str(usage))
+
+    api_usage.reset_for_tests()
+    signed_out = api_usage.bump(store, 1, sync=True)
+    store.clear_cloud_tokens()
+    signed_out = api_usage.bump(store, 1, sync=True)
+    check("N7 로그인 전에는 보내지 않음", signed_out.get("skipped") == "signed_out", str(signed_out))
+
+    api_usage.reset_for_tests()
+    held = FakeSupabase()
+    api_usage.bump(store, 2, token="tok", client_factory=lambda: held)
+    second = api_usage.bump(store, 2, token="tok", client_factory=lambda: held)
+    api_usage.wait(2.0)
+    check("N7 너무 잦으면 모아 둠", second.get("held") is True or len(held.calls) <= 1, str(second))
+
+    seen: dict = {}
+    client = SupabaseClient("https://example.supabase.co", "anon")
+    client._request = lambda method, path, body=None, token=None, **kw: (  # type: ignore[assignment]
+        seen.update({"method": method, "path": path, "body": body, "token": token}))
+
+    class _C:
+        def rpc(self, name, payload=None, token=None):
+            client.rpc(name, payload, token=token)
+
+    api_usage.reset_for_tests()
+    api_usage.bump(store, 1, token="user-token", client_factory=lambda: client, sync=True)
+    check("N7 access token 으로 RPC", seen.get("token") == "user-token"
+          and seen.get("path") == "/rest/v1/rpc/user_api_usage_bump", str(seen))
+
+    sql = (ROOT / "supabase" / "api_usage.sql").read_text(encoding="utf-8")
+    check("N7 서버 함수 SQL", "user_api_usage_bump" in sql and "auth.uid()" in sql
+          and "security definer" in sql)
+
+    api_usage.reset_for_tests()
+    calls: list[int] = []
+    api._client = lambda *a, **k: _MapFake()  # type: ignore[assignment]
+    original_bump = api_usage.bump
+
+    def spy(store_, count=1, **kwargs):
+        calls.append(int(count))
+        return {"ok": True}
+
+    api_usage.bump = spy  # type: ignore[assignment]
+    try:
+        api._usage_bump(_MapFake(), 0)
+    finally:
+        api_usage.bump = original_bump  # type: ignore[assignment]
+    check("N7 조회 동작이 사용량 기록을 부른다", calls == [1], str(calls))
+
+
+# ---------------------------------------------------------------- UI
+def test_v229_n8_ui_scale_and_support() -> None:
+    from playwright.sync_api import sync_playwright
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True, "email": "t@example.com"}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        page = browser.new_page(viewport={"width": 1000, "height": 640})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(900)
+        zoom = page.evaluate("()=>getComputedStyle(document.documentElement).getPropertyValue('--ui').trim()")
+        check("N5 좁은 창에서 비율 축소", abs(float(zoom) - 0.781) < 0.02, zoom)
+        box = page.evaluate("""()=>{const b=document.body;
+            return {w:innerWidth,h:innerHeight,sw:document.documentElement.scrollWidth,
+                    sh:document.documentElement.scrollHeight};}""")
+        check("N5 가로 넘침 없음", box["sw"] <= box["w"] + 1, str(box))
+        ads = page.evaluate("""()=>{const out=[];
+            const rail=document.querySelector('.ad-rail');
+            if(rail){const r=rail.getBoundingClientRect(); out.push({name:'rail',w:r.width,h:r.height,right:r.right,bottom:r.bottom,vis:getComputedStyle(rail).display!=='none'});}
+            const bottom=document.querySelector('.ad-bottom');
+            if(bottom){const r=bottom.getBoundingClientRect(); out.push({name:'bottom',w:r.width,h:r.height,right:r.right,bottom:r.bottom,vis:getComputedStyle(bottom).display!=='none'});}
+            document.querySelectorAll('.ad-bottom-slot > *').forEach((el,i)=>{const r=el.getBoundingClientRect();
+              out.push({name:'bottom-'+i,w:r.width,h:r.height,right:r.right,bottom:r.bottom,vis:getComputedStyle(el).display!=='none'});});
+            return out;}""")
+        check("N5 광고 지면 4개 유지", len(ads) >= 4 and all(a["vis"] and a["w"] > 0 and a["h"] > 0
+                                                    for a in ads), str(ads))
+        check("N5 광고가 화면 안", all(a["right"] <= 1002 and a["bottom"] <= 642 for a in ads), str(ads))
+        page.click("#support-btn")
+        page.wait_for_timeout(250)
+        calls = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='open_external')")
+        check("N6 후원 버튼 → 외부 브라우저", calls and calls[-1][1] == "https://buymeacoffee.com/salabs",
+              str(calls))
+        page.set_viewport_size({"width": 1440, "height": 880})
+        page.wait_for_timeout(350)
+        zoom2 = page.evaluate("()=>getComputedStyle(document.documentElement).getPropertyValue('--ui').trim()")
+        check("N5 기본 크기에서는 100%", abs(float(zoom2) - 1.0) < 0.01, zoom2)
+        check("N5 UI 오류 없음", not errors, str(errors[:3]))
+        browser.close()
+
+
+def test_v229_n9_signup_ui() -> None:
+    from playwright.sync_api import sync_playwright
+
+    state = build_state(signed_in=False)
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": False}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        page = browser.new_page(viewport={"width": 1200, "height": 750})
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(1200)
+        page.click('#auth-tabs [data-auth-tab="signup"]')
+        page.wait_for_timeout(200)
+        visible = page.evaluate("""()=>({nick:!document.getElementById('auth-nick-field').hidden,
+            barr:!document.getElementById('auth-barracks-field').hidden})""")
+        check("N1 가입 탭에 닉네임 칸", visible["nick"] is True and visible["barr"] is True, str(visible))
+        page.click('#auth-tabs [data-auth-tab="login"]')
+        page.wait_for_timeout(150)
+        hidden = page.evaluate("()=>document.getElementById('auth-nick-field').hidden")
+        check("N1 로그인 탭에서는 숨김", hidden is True)
+        page.click('#auth-tabs [data-auth-tab="signup"]')
+        page.wait_for_timeout(150)
+        page.evaluate("""()=>{window.__SIGNUP=[]; window.pywebview.api.auth_signup=async function(...a){
+            window.__SIGNUP.push(a); return {ok:true, message:'회원가입 완료', state:window.__PY_STATE};};}""")
+        page.fill("#auth-email", "new@example.com")
+        page.fill("#auth-password", "secret123")
+        page.click("#auth-submit")
+        page.wait_for_timeout(300)
+        calls = page.evaluate("()=>window.__SIGNUP")
+        check("N1 닉네임 없이 가입 요청 안 감", not calls, str(calls))
+        page.fill("#auth-nick", "휴가중.")
+        page.fill("#auth-barracks", "https://barracks.sa.nexon.com/0123456789ABCDEFSA/detail")
+        page.click("#auth-submit")
+        page.wait_for_timeout(400)
+        calls = page.evaluate("()=>window.__SIGNUP")
+        check("N1 닉네임·주소를 함께 보냄", len(calls) == 1 and calls[0][3] == "휴가중."
+              and "0123456789ABCDEFSA" in str(calls[0][4]), str(calls))
+        browser.close()
+
+
+def main() -> int:
+    for fn in (test_v229_n1_signup_nickname, test_v229_n2_single_char_names,
+               test_v229_n3_barracks_403, test_v229_n4_map_panel,
+               test_v229_n5_window_resize, test_v229_n6_support_button,
+               test_v229_n7_api_usage, test_v229_n8_ui_scale_and_support,
+               test_v229_n9_signup_ui):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f"{fn.__name__} 실행", False, str(exc))
+    return report()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

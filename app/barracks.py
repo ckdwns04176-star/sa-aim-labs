@@ -49,6 +49,12 @@ SN_RE = re.compile(r"([0-9A-Fa-f]{16}SA)")
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
+# v2.2.9 — 병영수첩이 403(차단)으로 막혔을 때 사용자에게 그대로 보여 줄 안내.
+#   주소는 저장해 두고, 인게임 닉네임을 함께 받아 그 주소에 연결한다.
+BLOCKED_HINT = "병영수첩 사이트가 차단 중이라 인게임 닉네임(특수문자 포함)을 함께 입력해 주세요"
+BLOCKED_STATUS = (403, 429, 503)
+MAX_NICK = 12
+
 
 def parse_sn(text: str) -> str:
     """병영수첩 URL·ID 어디서든 `user_nexon_sn` 만 뽑는다."""
@@ -175,6 +181,12 @@ class Resolver:
         self.timeout = timeout
         self.save = save
         self.last_error: str | None = None
+        self.last_status: int = 0          # v2.2.9 — 마지막 HTTP 상태 (403 차단 판별)
+
+    @property
+    def blocked(self) -> bool:
+        """마지막 조회가 병영수첩 차단(403·429·503)으로 끝났는지 (v2.2.9)."""
+        return int(self.last_status or 0) in BLOCKED_STATUS
 
     # ---------------------------------------------------------- 저장소
     def _key(self, nickname: str) -> str:
@@ -204,6 +216,22 @@ class Resolver:
             return {}
         row = {"sn": sn, "profile": profile_url(sn), "source": "paste"}
         return self.put(nickname or sn, row)
+
+    def link(self, nickname: str, sn: str, *, source: str = "manual") -> dict[str, Any]:
+        """닉네임 ↔ 병영수첩 ID(…SA) 를 **직접** 연결한다 (v2.2.9).
+
+        병영수첩이 403 으로 막혀 닉네임을 역조회할 수 없을 때, 사용자가 인게임
+        닉네임을 입력하면 그 주소(…SA)에 붙여 둔다.  이후 `내 병영수첩` 버튼과
+        프로필 사진·클랜이 이 주소를 쓴다.
+        """
+        clean_sn = parse_sn(sn) or str(sn or "").strip().upper()
+        nick = str(nickname or "").strip()[:MAX_NICK]
+        if not clean_sn or not nick:
+            return {}
+        row = {"sn": clean_sn, "nickname": nick, "profile": profile_url(clean_sn),
+               "source": source}
+        self.put(nick, row)          # 닉네임 → 주소
+        return self.put(clean_sn, row)  # 주소 → 닉네임 (역조회도 바로 된다)
 
     # ---------------------------------------------------------- HTTP
     def _session(self, *, weak_ok: bool = False):
@@ -270,6 +298,10 @@ class Resolver:
                     sn = _find_sn(resp.json(), nick)
                     if sn:
                         return sn
+                elif resp.status_code in BLOCKED_STATUS:
+                    # v2.2.9 — 차단은 '못 찾음'이 아니다. 사용자에게 이유를 알린다.
+                    self.last_status = int(resp.status_code)
+                    self.last_error = BLOCKED_HINT
             except (requests.RequestException, ValueError, json.JSONDecodeError):
                 continue
         return ""
@@ -280,6 +312,9 @@ class Resolver:
         try:
             resp = self._request("get", f"{BASE}/api/Profile/GetProfileMain/{sn}")
             if resp.status_code != 200:
+                if resp.status_code in BLOCKED_STATUS:
+                    self.last_status = int(resp.status_code)
+                    self.last_error = BLOCKED_HINT
                 return {}
             payload = resp.json()
         except (requests.RequestException, ValueError):
@@ -306,6 +341,7 @@ class Resolver:
     def lookup(self, nickname: str, *, refresh: bool = False) -> dict[str, Any]:
         nick = str(nickname or "").strip()
         self.last_error = None
+        self.last_status = 0
         if not nick:
             return {"ok": False, "reason": "닉네임이 없습니다"}
         sn = parse_sn(nick)
@@ -328,6 +364,10 @@ class Resolver:
             if self.last_error == SSL_HINT:
                 # PC방·백신 HTTPS 검사로 인증서를 확인하지 못한 경우 — 원인을 그대로 알린다
                 return {"ok": False, "reason": SSL_HINT, "search": search_page()}
+            if self.blocked:
+                # v2.2.9 — 403 차단: 재시도 대기(30분)로 묶지 않고 이유를 그대로 알린다.
+                return {"ok": False, "blocked": True, "reason": BLOCKED_HINT,
+                        "search": search_page()}
             self.cache["__miss__"] = {"at": time.time()}
             self.last_error = ("병영수첩에서 닉네임을 찾지 못했습니다 "
                                "(사이트가 요청을 막았을 수 있습니다 · 병영수첩 주소를 붙여넣으면 바로 연결됩니다)")
@@ -337,18 +377,28 @@ class Resolver:
         return {**self.put(nick, row), "ok": True}
 
     def lookup_sn(self, sn: str) -> dict[str, Any]:
-        """`/{sn}/detail` URL → 닉네임 역조회 (#13)."""
+        """`/{sn}/detail` URL → 닉네임 역조회 (#13).
+
+        v2.2.9 — 병영수첩이 403 으로 막히면 주소(…SA)는 **지우지 않고 저장**하고,
+        인게임 닉네임을 함께 받도록 `blocked`·`reason` 을 돌려준다.
+        """
         self.last_error = None
+        self.last_status = 0
         clean = parse_sn(sn)
         if not clean:
             return {"ok": False, "reason": "병영수첩 ID(…SA)를 찾지 못했습니다"}
         cached = self.get(clean)
         if cached.get("nickname") and cached.get("sn") == clean:
             return {**cached, "ok": True}
+        # v2.2.9 — 역조회가 실패해도 주소 자체는 먼저 기억해 둔다(입력한 주소가 날아가지 않게).
+        self.put(clean, {"sn": clean, "profile": profile_url(clean), "source": "url"})
         row = self._profile(clean)
         if not row.get("nickname"):
+            if self.blocked:
+                return {"ok": False, "blocked": True, "sn": clean, "reason": BLOCKED_HINT,
+                        "profile": profile_url(clean)}
             reason = (SSL_HINT if self.last_error == SSL_HINT
-                      else "병영수첩 프로필에서 닉네임을 읽지 못했습니다")
-            return {"ok": False, "reason": reason,
+                      else "병영수첩 프로필에서 닉네임을 읽지 못했습니다 · 인게임 닉네임을 함께 입력해 주세요")
+            return {"ok": False, "reason": reason, "need_nick": True,
                     "sn": clean, "profile": profile_url(clean)}
         return {**self.put(row["nickname"], row), "ok": True}

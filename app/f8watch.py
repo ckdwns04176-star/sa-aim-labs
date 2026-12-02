@@ -360,8 +360,9 @@ def is_noise(text: str, *, allow_rank: bool = False) -> bool:
 
     v2.1.2 — `NOISE_WORDS` 는 **정확히 일치**할 때만 잡음이다.  v2.1.1 은 부분
     문자열로 봐서 `스나이퍼킹`(`스나`) · `준비완료`(`준비`) · `teamkill`(`team`) ·
-    `진짜초대장`(`초대`) 같은 진짜 닉네임을 버렸다.  대신 **한글 한 글자 닉네임
-    (`솔`)은 통과**시킨다(낱개 `s`/`w`/`l` UI 아이콘만 아래에서 계속 거른다).
+    `진짜초대장`(`초대`) 같은 진짜 닉네임을 버렸다.  대신 **한글·한자 한 글자
+    닉네임(`솔`·`漢`)은 통과**시킨다(낱개 `s`/`w`/`l` UI 아이콘만 아래에서 계속 거른다).
+v2.2.9 — 한자 1글자 닉네임이 잡음으로 버려지지 않게 `\u4e00-\u9fff` 도 허용한다.
     """
     raw = str(text or "").strip()
     clean = party_lobby.clean_ocr_text(raw)
@@ -373,8 +374,9 @@ def is_noise(text: str, *, allow_rank: bool = False) -> bool:
     if packed in NOISE_WORDS or clean.lower() in NOISE_WORDS:
         return True
     if len(clean) < 2:
-        # 한 글자 한글(솔·김·별)은 닉네임이다. 그 밖의 한 글자는 UI 아이콘·잡음.
-        return re.search(r"[가-힣]", clean) is None
+        # 한 글자 한글(솔·김·별)·한자(漢·神)는 닉네임이다. 그 밖의 한 글자는 UI 아이콘·잡음.
+        # v2.2.9 — 한자 1글자 닉네임이 통째로 버려지지 않게 \u4e00-\u9fff 도 통과시킨다.
+        return re.search(r"[가-힣\u4e00-\u9fff]", clean) is None
     if re.fullmatch(r"[\d.]+", packed):
         return True
     # 낱개 `s`/`w`/`l` 은 UI 아이콘이지만, `ㅎㅎㅋㅋㄴㄴ` 같은 호환용 자모 닉네임은

@@ -3,9 +3,9 @@
   G1 `ui/bridge.js` — 로그인 전에는 닫기가 막히고, ESC·바깥 클릭도 막히며,
      '프로그램 종료' 만 앱을 끝낸다(close_window).
   G2 `ui/index.html` — 게이트 CSS(✕·닫기 숨김 · 종료 버튼 · 안내 문구)가 있다.
-  G3 버전 — `paths.APP_VERSION` 이 2.2.8.
-  G4 UI — 첫 실행(온보딩 대기 + 비로그인): 로그인이 온보딩보다 먼저 뜨고,
-     로그인하면 온보딩 → 서든 닉네임 연결로 이어진다.
+  G3 버전 — `paths.APP_VERSION` 이 2.2.8 이상.
+  G4 UI — 첫 실행(온보딩 대기 + 비로그인): 로그인이 온보딩보다 먼저 뜬다.
+     (v2.2.9 부터 가입에서 닉네임을 필수로 받으므로 자동 닉네임 팝업은 없다)
   G5 UI — 이메일 확인이 필요한 가입은 게이트를 유지하고 확인 메일을 안내한다.
   G6 UI — 로그인한 사용자가 여는 로그인 창(계정 설정)은 예전처럼 닫을 수 있다.
 """
@@ -51,7 +51,9 @@ def test_v228_g2_html_gate() -> None:
 def test_v228_g3_version() -> None:
     from app import paths
 
-    check("G3 버전 2.2.8", paths.APP_VERSION == "2.2.8", paths.APP_VERSION)
+    # v2.2.9 이후 버전에서도 이 회귀 검사는 유지된다 — 하위 호환으로 2.2.8 이상.
+    parts = [int(p) for p in paths.APP_VERSION.split(".") if p.isdigit()]
+    check("G3 버전 2.2.8 이상", parts >= [2, 2, 8], paths.APP_VERSION)
 
 
 def _boot(page_mod, state: dict, wait_ms: int = 1300):
@@ -85,7 +87,8 @@ def test_v228_g4_first_run_gate_then_onboarding() -> None:
         page.wait_for_timeout(900)
         after = page.evaluate("()=>[...document.querySelectorAll('.mask.show')].map(m=>m.id)")
         check("G4 로그인 뒤 온보딩", after == ["onb-mask"], str(after))
-        # 온보딩을 건너뛰면 → 서든 닉네임이 없는 상태이므로 닉네임 연결 팝업
+        # (v2.2.9) 가입에서 닉네임을 필수로 받으므로 자동 닉네임 팝업은 없다.
+        #   수동 경로(설정 닉네임 칸 · 병영수첩 슬롯 · AL.openNickLink)는 그대로다.
         page.evaluate("""()=>{const s=window.__PY_STATE;
             s.account={...(s.account||{}), signed_in:true, email:'tester@example.com'};
             s.nexon={...(s.nexon||{}), nickname:''}; s.settings={...(s.settings||{}), nickname:''};
@@ -93,8 +96,10 @@ def test_v228_g4_first_run_gate_then_onboarding() -> None:
         page.evaluate("()=>document.getElementById('onb-skip').click()")
         page.wait_for_timeout(1300)
         nick = page.evaluate("()=>document.getElementById('nick-mask').classList.contains('show')")
-        check("G4 로그인 뒤 닉네임 연결 팝업", nick is True,
+        check("G4 로그인 뒤 닉네임 팝업 자동 오픈 없음 (v2.2.9)", nick is False,
               page.evaluate("()=>JSON.stringify({m:[...document.querySelectorAll('.mask.show')].map(x=>x.id),signed:AL.authSignedIn()})"))
+        check("G4 수동 닉네임 연결 경로 유지",
+              page.evaluate("()=>typeof AL.openNickLink === 'function'") is True)
         check("G4 오류 없음", not errors, str(errors[:3]))
         browser.close()
 

@@ -45,8 +45,27 @@ WEIGHTS_VARIANT = {
 }
 
 # v2.1.1 — 서든어택 닉네임에 실제로 쓰이는 특수문자(기호)를 살린다.
+# v2.2.9 — 한자 닉네임(漢字 1글자 포함)도 지우지 않는다.  예전 정규식은 한글만
+#   남기고 한자를 지워 `漢` · `神` 같은 1글자 닉네임을 통째로 빈 값으로 만들었다.
 NICK_SPECIALS = "♡♥★☆'^!~@#$%&+=,.-_"
-_CLEAN_RE = re.compile(r"[^0-9A-Za-z가-힣\u3131-\u318e" + re.escape(NICK_SPECIALS) + r"]")
+_CLEAN_RE = re.compile(r"[^0-9A-Za-z가-힣\u4e00-\u9fff\u3131-\u318e"
+                       + re.escape(NICK_SPECIALS) + r"]")
+# 1글자 닉네임으로 인정하는 글자 — 한글 음절(가-힣)과 한자(\u4e00-\u9fff).
+#   `s`·`w`·`l` 같은 UI 아이콘과 `1`·`.` 같은 기호는 여기 없다.
+_NAME_CHAR_RE = re.compile(r"[가-힣\u4e00-\u9fff]")
+
+
+def short_name_ok(text: Any) -> bool:
+    """2글자 이상이거나, 한글·한자 **1글자**면 닉네임 후보로 인정한다 (v2.2.9).
+
+    `솔` · `김` · `漢` 같은 1글자 닉네임은 실제로 쓰인다.  반면 `s`·`w`·`l`
+    아이콘, `1`, `.` 같은 한 글자는 닉네임이 아니다.  OCR 후보 투표와 줄 골라내기가
+    같은 기준을 쓰도록 이 함수 하나로 모은다.
+    """
+    clean = str(text or "")
+    if len(clean) >= 2:
+        return True
+    return bool(_NAME_CHAR_RE.search(clean))
 _CLAN_RE = re.compile(r"^\[[^\]]{1,12}\]")
 _VISUAL = str.maketrans({
     "0": "o", "1": "l", "|": "l", "I": "l", "5": "s", "2": "z",
@@ -202,7 +221,7 @@ def pick_line(lines: Sequence[str], known: Iterable[str] = ()) -> tuple[str, lis
         if raw_line.startswith("__ERR__") or raw_line.startswith("ERR:"):
             continue
         cleaned = clean_ocr_text(raw_line)
-        if len(cleaned) >= 2:
+        if short_name_ok(cleaned):
             candidates.append(cleaned)
     if not candidates:
         return "", []
@@ -220,8 +239,8 @@ def pick_line(lines: Sequence[str], known: Iterable[str] = ()) -> tuple[str, lis
     def score(key: str) -> tuple[int, float, int, int, int]:
         text = display[key]
         known_score = max((similarity(text, item) for item in known_list), default=0.0)
-        has_korean = int(bool(re.search(r"[가-힣]", text)))
-        korean_count = len(re.findall(r"[가-힣]", text))
+        has_korean = int(bool(re.search(r"[가-힣\u4e00-\u9fff]", text)))
+        korean_count = len(re.findall(r"[가-힣\u4e00-\u9fff]", text))
         # 같은 OCR 결과의 반복을 가장 중요하게 보고, 저장 이름 유사도는 동률일 때만 사용한다.
         return (counts[key], known_score, has_korean, korean_count, -first_seen[key])
 
@@ -304,7 +323,7 @@ def rank_variants(variants: dict[str, Sequence[str]],
             if not raw_line or raw_line.startswith(("__ERR__", "ERR:")):
                 continue
             cleaned = clean_ocr_text(raw_line)
-            if len(cleaned) < 2:
+            if not short_name_ok(cleaned):
                 continue
             cleaned_rows.append(cleaned)
             key = nick_key(cleaned)
@@ -329,8 +348,8 @@ def rank_variants(variants: dict[str, Sequence[str]],
     def rank(key: str) -> tuple[float, int, float, int, int, int]:
         text = display[key]
         known_score = max((similarity(text, item) for item in known_list), default=0.0)
-        has_korean = int(bool(re.search(r"[가-힣]", text)))
-        korean_count = len(re.findall(r"[가-힣]", text))
+        has_korean = int(bool(re.search(r"[가-힣\u4e00-\u9fff]", text)))
+        korean_count = len(re.findall(r"[가-힣\u4e00-\u9fff]", text))
         # 서로 다른 전처리의 합의를 먼저 보고, 저장 이름 유사도는 동률일 때만 쓴다.
         # 길이가 같으면 긴 쪽 — 잘린 조각(`뽀혜`)보다 전체(`뽀혜♡♡`)를 살린다(v2.1.2).
         return (totals[key], len(method_hits.get(key, set())), known_score,
@@ -526,7 +545,7 @@ def _line_row(line: dict[str, Any]) -> dict[str, Any] | None:
     if not text:
         return None
     cleaned = clean_ocr_text(text)
-    if len(cleaned) < 2 or cleaned.isdigit():
+    if not short_name_ok(cleaned) or cleaned.isdigit():
         return None
     if UI_LABEL_RE.match(cleaned) or UI_LABEL_RE.match(text.replace(" ", "")):
         return None
