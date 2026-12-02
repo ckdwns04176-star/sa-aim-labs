@@ -176,19 +176,31 @@ _CLOSE_ALLOWED = False
 MB_SLOTS = 5
 MB_MIN_MAP_GAMES = 3
 # v2.2.9 — 대기실 5인/선택 재조회에서 팀원 최근 경기로 맵 패널을 채울 때의 상한.
-#   인당 10판(5인 = 50판)까지 본다.  화면은 보드를 먼저 띄우고 맵만 뒤에서
-#   채우므로(=_f8_publish → _start_f8_maps) 기다리는 시간이 체감되지 않는다.
-MB_MAP_LOOKBACK = 10        # 플레이어당 볼 최근 경기 수
-MB_MAP_PER_PLAYER = 10      # 플레이어당 새로 읽는 경기 상세 상한 (인당 10판)
-MB_MAP_DETAIL_MAX = 50      # 5인 × 인당 10판 — 맵 이름을 새로 받는 경기 상세 수 (30일 캐시)
-# v2.2.9 점검 — 2.5초는 직접 API(호출 간격 0.13초)에서 목록 15콜 + 상세 12콜(약 3.5초)을
+#   선수당 최근 50판까지 보고, 한 번의 집계에서 새로 읽는 상세는 인당 15판(5인 = 75판)
+#   까지다.  화면은 보드를 먼저 띄우고 맵만 뒤에서 채우므로(=_f8_publish → _start_f8_maps)
+#   기다리는 시간이 체감되지 않는다.  상세는 30일 디스크 캐시(`match_detail_cached`)에
+#   남으므로, 다음 대기실 조회는 **저장된 판을 건너뛰고 그 다음 미조회 판부터** 이어서
+#   채운다 (15 → 30 → 45 → 50판).
+MB_MAP_LOOKBACK = 50        # 플레이어당 볼 최근 경기 수 (선수당 50판)
+MB_MAP_PER_PLAYER = 15      # 한 번의 집계에서 플레이어당 새로 읽는 경기 상세 상한
+MB_MAP_DETAIL_MAX = 75      # 5인 × 인당 15판 — 맵 이름을 새로 받는 경기 상세 수 (30일 캐시)
+# 맵 패널 표시 기준 — `nexon.aggregate` 의 MAP_MIN(5판) 과 같은 값.  5판 이상인 맵이
+#   하나도 없으면 빈 칸 대신 '자료 모으는 중 (m/50판)' 을 보여 준다 (v2.2.9).
+MB_MAP_MIN = nexon.MAP_MIN
+# v2.2.9 — 2.5초는 직접 API(호출 간격 0.13초)에서 목록 15콜 + 상세 12콜(약 3.5초)을
 #   기다리지 못해 상세가 앞 선수에게 몰렸다.  예산은 호출 간격으로 계산하고(=_mb_map_budget)
-#   이 값은 그 상한이다.  프록시(0.03초)에서는 1.5초 안쪽에 끝난다.
-#   50콜 + 목록 15콜 = 65콜이 직접 API(간격 0.13초)에서 약 8.5초이므로 상한을 12초로
-#   올려, 뒤쪽 선수의 상세가 예산에 잘려 '확인 0판'이 되는 일이 없게 한다.
-MB_MAP_BUDGET = 12.0        # 맵 집계에 쓰는 최대 시간(초)
+#   이 값은 그 상한이다.  프록시(0.03초)에서는 예산 안에서 더 빨리 끝난다.
+#   선수당 50판으로 늘리면 5인 한 번에 목록 15콜 + 상세 75콜 = 90콜이다.  직접 API 는
+#   0.13초 간격만으로 11.7초이고 응답 지연까지 붙으므로(콜당 0.06초 가정) 17.5초가
+#   필요하다.  그래서 상한을 18초로 올린다 — 90콜이 예산 때문에 뒤에서 잘려 '확인 0판'
+#   선수가 생기는 일을 막고, 그래도 백그라운드 스레드라 화면을 막지 않는다.
+MB_MAP_BUDGET = 18.0        # 맵 집계에 쓰는 최대 시간(초) — 백그라운드 데몬 스레드
 MB_MAP_BUDGET_FLOOR = 2.5   # 하한 — 프록시(0.03초)에서 예산이 예전(2.5초)보다 줄지 않게
 MB_MAP_CALL_INTERVAL = 0.13  # 직접 API 호출 간격 (프록시는 client.min_interval 를 따른다)
+MB_MAP_CALL_LATENCY = 0.06   # 콜당 응답 지연 여유(초) — 예산 계산에만 쓴다
+# 선택 재조회·탭 조회는 화면이 기다리는 요청이라 맵 집계 예산을 짧게 둔다.
+#   모자란 판은 다음 조회가 30일 상세 캐시에서 이어서 채운다 (F8 대기실은 백그라운드).
+MB_FOREGROUND_MAP_BUDGET = 8.0
 # v2.2.1 — F8 10인 전적 조회 예산(초).  예전 5.0초는 닉네임 해석(최대 1.8초)을 빼면
 # 50콜(10명 × basic·tier·솔로·파티·최근정보)에 2.5초도 못 줘서 절반이 '조회 시간 초과'로
 # 비었다.  사용자 요청("1번은 전적 다 채우는게 좋을꺼같아")대로 10명이면 12초,
@@ -363,12 +375,13 @@ def _mb_player_from_scout(row: dict[str, Any], me: str = "") -> dict[str, Any]:
 
 
 def _mb_maps(barracks_list: Sequence[dict[str, Any]], *,
-             min_games: int = MB_MIN_MAP_GAMES) -> dict[str, Any]:
+             min_games: int = MB_MAP_MIN) -> dict[str, Any]:
     """우리 팀 병영수첩의 맵 전적을 모아 강한/약한 맵 TOP 3.
 
-    ``min_games`` — 맵을 보여 주기 위한 최소 판수.  병영수첩 캐시는 3판,
-    v2.2.9 의 '최근 경기 기준' 보조 집계는 표본이 덜 쌓였어도 패널이 비지 않게
-    더 낮은 기준으로 한 번 더 시도한다.
+    ``min_games`` — 맵을 보여 주기 위한 최소 판수.  기본값은 ``nexon.MAP_MIN``(5판)이며,
+    5판 이상인 맵이 하나도 없으면 ``picks``/``bans`` 가 빈 목록으로 돌아온다 — 화면은
+    그때 빈 칸 대신 '자료 모으는 중 (m/50판)' 을 그린다 (v2.2.9).  예전처럼 2·1판짜리
+    맵을 TOP3 로 올리지 않는다.
     """
     agg: dict[str, dict[str, Any]] = {}
     for b in barracks_list:
@@ -398,6 +411,31 @@ def _mb_maps(barracks_list: Sequence[dict[str, Any]], *,
     bans = sorted(rows, key=lambda r: (r["win"], -r["games"]))[:3]
     return {"picks": picks, "bans": bans,
             "sample": sum(r["games"] for r in rows)}
+
+
+def _mb_barracks_map_rows(entry: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """병영수첩 캐시 한 건의 `maps` → 집계용 행 (없으면 빈 목록).
+
+    병영수첩 페이지는 맵별 누적 전적(최대 100판)을 준다.  이 값이 있으면 최근 경기
+    상세를 읽지 않고 그대로 맵 패널에 쓴다 (v2.2.9).
+    """
+    rows: list[dict[str, Any]] = []
+    for m in (entry or {}).get("maps") or []:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("map") or "").strip()
+        try:
+            games = int(m.get("games") or 0)
+        except (TypeError, ValueError):
+            games = 0
+        if not name or games <= 0:
+            continue
+        try:
+            win = float(m.get("win") or 0)
+        except (TypeError, ValueError):
+            win = 0.0
+        rows.append({"map": name, "games": games, "win": round(win, 1), "kd": m.get("kd")})
+    return rows
 
 
 def _mb_loose_nick(text: Any) -> str:
@@ -4056,17 +4094,23 @@ class Api:
             return self._err(exc, players=[], teams={}, maps={"picks": [], "bans": []})
 
     def _mb_map_budget(self, players: int, *, interval: float | None = None) -> float:
-        """맵 집계 시간 예산 — 호출 간격 × 예상 호출 수 (v2.2.9 점검 · v2.2.9 점검).
+        """맵 집계 시간 예산 — (호출 간격 + 응답 지연 여유) × 예상 호출 수.
 
-        선수당 목록 호출 3회(닉네임 해석 1 + 랭크전 솔로·파티 2)와 상세 상한(인당 10판 —
-        5인이면 50콜)을 더하고, 응답 시간 여유 0.4초를 둔다.  ``MB_MAP_BUDGET`` 이 상한이다.
+        선수당 목록 호출 3회(닉네임 해석 1 + 랭크전 솔로·파티 2)와 상세
+        ``min(MB_MAP_DETAIL_MAX, 인당 상한 × 인원)`` 를 더한다.  5인이면 15 + 75 = 90콜이라
+        직접 API(0.13초)에서 11.7초이고, 응답 지연(콜당 ``MB_MAP_CALL_LATENCY``)까지
+        넣어야 75판을 다 읽는다.  ``MB_MAP_BUDGET`` 이 상한이다 (v2.2.9 확장 · 백그라운드).
         """
         try:
             gap = float(interval if interval is not None else MB_MAP_CALL_INTERVAL)
         except (TypeError, ValueError):
             gap = MB_MAP_CALL_INTERVAL
-        planned = max(1, int(players or 0)) * 3 + MB_MAP_DETAIL_MAX
-        return min(float(MB_MAP_BUDGET), max(float(MB_MAP_BUDGET_FLOOR), gap * planned + 0.4))
+        count = max(1, int(players or 0))
+        detail = min(MB_MAP_DETAIL_MAX, MB_MAP_PER_PLAYER * count)
+        planned = count * 3 + detail
+        return min(float(MB_MAP_BUDGET),
+                   max(float(MB_MAP_BUDGET_FLOOR),
+                       (gap + MB_MAP_CALL_LATENCY) * planned + 0.4))
 
     def _mb_map_rows_live(self, names: Sequence[str], *, budget: float | None = None,
                           client: Any = None,
@@ -4079,9 +4123,13 @@ class Api:
         돌려준다.
 
         * 빈 칸·오인식 칸이 섞여 있어도 **조회에 성공한 이름만** 쓴다.
-        * 상세 상한(MB_MAP_DETAIL_MAX = 인당 10판 × 5인)은 **선수별 라운드 로빈**으로 나눈다 —
+        * 상세 상한(MB_MAP_DETAIL_MAX = 인당 15판 × 5인 = 75)은 **선수별 라운드 로빈**으로 나눈다 —
           최근 경기 한 판씩 돌아가며 받아서, 앞 선수가 예산을 다 쓰고 뒷 선수가 `detail=None` 이
-          되는 일을 막는다 (v2.2.9 점검).  한 선수가 가져가는 상세는 ``MB_MAP_PER_PLAYER`` 판까지다.
+          되는 일을 막는다.  한 선수가 가져가는 상세는 ``MB_MAP_PER_PLAYER`` 판까지다.
+        * 상세는 30일 디스크 캐시(`match_detail_cached`)에 남는다.  캐시에 있는 판은 **새 호출
+          상한(``detail_calls``)에서 차감하지 않고**, 그 다음 미조회 판부터 이어서 채운다
+          (15 → 30 → 45 → 50판).
+        * 병영수첩 `maps` 가 있는 선수는 상세를 읽지 않고 그 값을 그대로 쓴다 (`source="barracks"`).
         * 상세를 못 읽은 판은 **집계에서 뺍니다.**  `nexon.aggregate` 가 그것을
           `"기타"` 행으로 만들면 없는 맵 전적이 생기기 때문입니다.
         * 확인 판수(`checked_games`/`total_games`)와 선수별 호출 수를 함께 돌려준다.
@@ -4093,8 +4141,8 @@ class Api:
         if not wanted:
             return []
         started = time.monotonic()
-        out: list[dict[str, Any]] = []
         per_player: list[dict[str, Any]] = []
+        rows_by_name: dict[str, dict[str, Any]] = {}
         try:
             client = client or self._client()
         except Exception:  # noqa: BLE001 - 클라이언트를 만들 수 없으면 맵 패널만 빈다
@@ -4113,8 +4161,24 @@ class Api:
                 return True
             return time.monotonic() - started > budget
 
-        # 1) 선수별 최근 경기 목록 (최근 경기부터)
+        # 0) 병영수첩에 맵 전적이 있는 선수는 상세를 읽지 않고 그 값을 그대로 쓴다 (v2.2.9)
+        try:
+            cache = self.store.barracks_cache() or {}
+        except Exception:  # noqa: BLE001 - 캐시를 못 읽으면 최근 경기로 간다
+            cache = {}
+        index = _mb_barracks_index(cache) if cache else {}
+        pending: list[str] = []
         for name in wanted:
+            entry = _mb_cache_lookup(cache, name, index) if cache else None
+            bmaps = _mb_barracks_map_rows(entry)
+            if bmaps:
+                rows_by_name[name] = {"nickname": name, "maps": bmaps, "source": "barracks",
+                                      "checked_games": 0, "total_games": 0, "detail_calls": 0}
+            else:
+                pending.append(name)
+
+        # 1) 선수별 최근 경기 목록 (최근 경기부터)
+        for name in pending:
             if stopped():
                 break
             try:
@@ -4174,19 +4238,25 @@ class Api:
                 entry["details"][depth] = detail
             depth += 1
 
-        # 3) 상세를 읽은 판만 집계한다 — 못 읽은 판은 "기타" 로 만들지 않고 뺀다
+        # 3) 상세를 읽은 판만 집계한다 — 못 읽은 판은 "기타" 로 만들지 않고 뺀다.
+        #    상세를 하나도 못 읽은 선수도 **진행률을 위해 행은 남긴다** (maps 는 빈 목록).
         for entry in per_player:
             pairs = [(row, det) for row, det in zip(entry["rows"], entry["details"])
                      if _mb_detail_map(det)]
             total = len(entry["rows"])
             checked = len(pairs)
+            row = {"nickname": entry["name"], "maps": [], "source": "recent",
+                   "checked_games": checked, "total_games": total,
+                   "detail_calls": entry["detail_calls"]}
             if not checked:
-                log.info("mb live maps · %s detail=0/%d → 행 없음", entry["name"], total)
+                log.info("mb live maps · %s detail=0/%d → 맵 없이 진행률만", entry["name"], total)
+                rows_by_name[entry["name"]] = row
                 continue
             try:
                 maps = (nexon.aggregate([p[0] for p in pairs], [p[1] for p in pairs],
                                         entry["name"]) or {}).get("maps") or []
             except Exception:  # noqa: BLE001 - 집계 실패는 그 사람만 건너뛴다
+                rows_by_name[entry["name"]] = row
                 continue
             cleaned = [{"map": str(m.get("map") or "").strip(),
                         "games": int(m.get("games") or 0),
@@ -4198,10 +4268,9 @@ class Api:
                        and int(m.get("games") or 0) > 0]
             log.info("mb live maps · %s list=1 detail=%d checked=%d/%d maps=%d",
                      entry["name"], entry["detail_calls"], checked, total, len(cleaned))
-            if cleaned:
-                out.append({"nickname": entry["name"], "maps": cleaned, "source": "recent",
-                            "checked_games": checked, "total_games": total,
-                            "detail_calls": entry["detail_calls"]})
+            row["maps"] = cleaned
+            rows_by_name[entry["name"]] = row
+        out = [rows_by_name[name] for name in wanted if name in rows_by_name]
         log.info("mb live maps · players=%d details=%d/%d %.1fs (budget %.1fs, gap %.2fs)",
                  len(per_player), detail_calls, MB_MAP_DETAIL_MAX,
                  time.monotonic() - started, budget, interval)
@@ -4214,11 +4283,18 @@ class Api:
         return out
 
     def _mb_maps_from_players(self, players: Sequence[dict[str, Any]], me: str,
-                              *, cancel: Any = None) -> dict[str, Any] | None:
+                              *, cancel: Any = None,
+                              budget: float | None = None) -> dict[str, Any] | None:
         """조회 성공한 카드들(또는 내 기록)의 최근 경기로 강한/약한 맵 TOP 3 (v2.2.9).
 
-        ``cancel``(``threading.Event``)은 백그라운드 채우기(_f8_maps_worker)가 새 F8
-        스크린샷으로 중단될 때 넘어온다 — 서면 상세 조회를 더 하지 않는다 (v2.2.9).
+        * 대상은 **선수당 최근 50판**이고, 한 번에 새로 읽는 상세는 인당 15판(5인 75판)까지다.
+          상세는 30일 캐시에 남아 다음 조회에서 저장된 판을 건너뛰고 이어서 채운다.
+        * 표시는 ``nexon.MAP_MIN``(5판) 이상인 맵만 — 5판 이상 맵이 하나도 없으면
+          ``collecting`` 을 켜고 ``per_player``(확인 m판 / 50판)를 넘겨 화면이
+          '자료 모으는 중 (m/50판)' 을 그리게 한다.  2·1판짜리 맵으로 TOP3 를 만들지 않는다.
+        * 병영수첩 `maps` 가 있는 선수는 상세를 읽지 않고 그 값이 행에 들어 온다.
+        * ``cancel``(``threading.Event``)은 백그라운드 채우기(_f8_maps_worker)가 새 F8
+          스크린샷으로 중단될 때 넘어온다 — 서면 상세 조회를 더 하지 않는다 (v2.2.9).
         """
         def stopped() -> bool:
             return cancel is not None and bool(getattr(cancel, "is_set", lambda: False)())
@@ -4226,35 +4302,42 @@ class Api:
         names = [str((p or {}).get("name") or "").strip() for p in players
                  if isinstance(p, dict) and not p.get("error")]
         names = [n for n in dict.fromkeys(names) if n]
-        rows = self._mb_map_rows_live(names, cancel=cancel)
+        rows = self._mb_map_rows_live(names, cancel=cancel, budget=budget)
         if stopped():
             return None
         if not rows and me:
-            rows = self._mb_map_rows_live([me], cancel=cancel)
+            rows = self._mb_map_rows_live([me], cancel=cancel, budget=budget)
         if stopped():
             return None
         if not rows:
             return None
-        maps = _mb_maps(rows)
-        if not maps.get("picks") and not maps.get("bans"):
-            # 표본이 적어 3판 기준을 넘는 맵이 없을 수 있다 — 최근 경기 기준은 2판·1판까지 내려
-            #   패널이 빈 채로 남지 않게 한다(화면에 판수를 함께 보여 준다).
-            for floor in (2, 1):
-                maps = _mb_maps(rows, min_games=floor)
-                if maps.get("picks") or maps.get("bans"):
-                    break
-        if not maps.get("picks") and not maps.get("bans"):
-            return None
-        owners = len(rows)
-        maps["recent"] = True
+        maps = _mb_maps(rows, min_games=MB_MAP_MIN)
+        live_rows = [r for r in rows if str(r.get("source") or "") == "recent"]
+        owner_rows = [r for r in rows if r.get("maps")]
+        owners = len(owner_rows)
+        maps["recent"] = bool(live_rows)
         maps["owners"] = owners
-        # v2.2.9 점검 — 상세를 못 읽어 집계에서 뺸 판이 있다.  화면이 'n판 중 m판 확인'을
-        #   그릴 수 있게 확인 판수를 함께 넘긴다.
-        maps["checked_games"] = sum(int(r.get("checked_games") or 0) for r in rows)
-        maps["total_games"] = sum(int(r.get("total_games") or 0) for r in rows)
-        maps["basis"] = ("me" if owners == 1 and me
-                         and party_lobby.nick_key(rows[0].get("nickname")) == party_lobby.nick_key(me)
-                         else "team")
+        # v2.2.9 — 상세를 못 읽어 집계에서 뺸 판이 있다.  화면이 '확인 m판 / 50판'을
+        #   그릴 수 있게 확인 판수를 함께 넘긴다 (팀 합계 + 선수당 바닥값).
+        maps["checked_games"] = sum(int(r.get("checked_games") or 0) for r in live_rows)
+        maps["total_games"] = sum(int(r.get("total_games") or 0) for r in live_rows)
+        checks = [int(r.get("checked_games") or 0) for r in live_rows]
+        totals = [int(r.get("total_games") or 0) for r in live_rows]
+        maps["per_player"] = {
+            "checked": min(checks) if checks else 0,
+            "total": min(MB_MAP_LOOKBACK, min(totals)) if totals else 0,
+            "players": len(live_rows),
+        }
+        # 5판 이상인 맵이 하나도 없으면 TOP3 대신 '자료 모으는 중 (m/50판)'
+        maps["collecting"] = not maps.get("picks") and not maps.get("bans")
+        basis_names = [str(r.get("nickname") or "") for r in (owner_rows or rows)]
+        if me and len(basis_names) == 1 \
+                and party_lobby.nick_key(basis_names[0]) == party_lobby.nick_key(me):
+            maps["basis"] = "me"
+        elif basis_names:
+            maps["basis"] = "team"
+        else:
+            maps["basis"] = "none"
         if maps["basis"] == "me":
             maps["owner"] = me
         return maps
@@ -4326,7 +4409,8 @@ class Api:
             # v2.2.9 — 병영 캐시까지 비면 **조회 성공한 팀원의 최근 경기**로 맵을 모은다.
             #   (빈 칸·오인식 칸이 섞여 있어도 채워진 이름만 쓴다. 상한은 헬퍼 안에)
             try:
-                live_maps = self._mb_maps_from_players(players, me)
+                live_maps = self._mb_maps_from_players(players, me,
+                                                      budget=MB_FOREGROUND_MAP_BUDGET)
             except Exception:  # noqa: BLE001 - 맵 패널 때문에 보드를 막지 않는다
                 log.debug("mb live maps failed", exc_info=True)
                 live_maps = None
@@ -4884,11 +4968,13 @@ class Api:
             live_maps = None
             if need_maps:
                 try:
-                    live_maps = self._mb_maps_from_players(ours + theirs, me)
+                    live_maps = self._mb_maps_from_players(ours + theirs, me,
+                                                           budget=MB_FOREGROUND_MAP_BUDGET)
                 except Exception:  # noqa: BLE001 - 재조회 결과를 맵 때문에 버리지 않는다
                     log.debug("mb requery maps failed", exc_info=True)
                     live_maps = None
-            if live_maps:
+            # 새로 모은 판이 아직 5판 기준을 못 넘으면(collecting) 이전 TOP3 를 그대로 둔다.
+            if live_maps and (not live_maps.get("collecting") or not previous_maps.get("picks")):
                 payload["maps"] = live_maps
             elif previous_maps:
                 # 맵 패널은 이번 재조회와 무관하다 — 이전 값을 그대로 유지한다.
