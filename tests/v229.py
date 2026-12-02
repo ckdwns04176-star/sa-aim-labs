@@ -617,6 +617,14 @@ def test_v229_n12_pending_barracks_ttl() -> None:
     check("N12 연결 거절을 응답에 남김", bool(res.get("pending_skipped")),
           str({k: res.get(k) for k in ("ok", "pending_skipped", "message")}))
 
+    # 주소를 직접 준 가입이 끝나면 보관값도 정리된다
+    api._barracks_resolver = lambda: OwnerResolver("휴가중.")  # type: ignore[assignment]
+    api._remember_pending_sn(sn, f"https://barracks.sa.nexon.com/{sn}/detail")
+    done = api.connect_nickname(f"https://barracks.sa.nexon.com/{sn}/detail")
+    check("N12 주소를 직접 연결하면 보관값 정리", done.get("ok") is True
+          and not (store.data.get("barracks_pending") or {}).get("sn"),
+          str(store.data.get("barracks_pending")))
+
     same = OwnerResolver("휴가중.")
     api._barracks_resolver = lambda: same  # type: ignore[assignment]
     api._remember_pending_sn(sn, f"https://barracks.sa.nexon.com/{sn}/detail")

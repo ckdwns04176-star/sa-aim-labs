@@ -2173,6 +2173,9 @@ class Api:
             if not sn:
                 pending_note, extra = self._link_pending_sn(real)
                 note = note or pending_note
+            else:
+                # 직접 받은 주소를 연결했으면 예전에 보관한 주소는 더 쓸 일이 없다.
+                self._clear_pending_sn()
             result = self.fetch_barracks(real)
             if not result.get("ok"):
                 return {**result, "need_nick": True, **extra}
@@ -3020,6 +3023,8 @@ class Api:
                     note = note or f"병영수첩 주소로 연결 · {sn_hint}"
                 except Exception:  # noqa: BLE001
                     log.debug("signup barracks link failed", exc_info=True)
+                # 가입이 끝났으면(주소를 직접 줬어도) 예전 보관값은 정리한다.
+                self._clear_pending_sn()
             else:
                 # v2.2.9 — 앞서 병영수첩 주소만 받아 둔 경우(차단), 이번 닉네임에 연결한다.
                 #   v2.2.9 점검 — 30분 TTL · 주인이 같은 닉네임일 때만(_link_pending_sn).
