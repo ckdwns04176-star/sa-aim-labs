@@ -530,7 +530,9 @@ def test_v229_n11_map_detail_fair() -> None:
     budget = api._mb_map_budget(5, interval=0.13)
     check("N11 예산이 호출 간격에 맞춰 늘어남", budget >= 0.13 * 27, str(budget))
     check("N11 예산 기본 상한", budget <= api_mod.MB_MAP_BUDGET + 1e-6, str(budget))
-    check("N11 예산이 고정 2.5초보다 큼", api_mod.MB_MAP_BUDGET > 2.5, str(api_mod.MB_MAP_BUDGET))
+    check("N11 예산이 완전 2.5초보다 큼", api_mod.MB_MAP_BUDGET > 2.5, str(api_mod.MB_MAP_BUDGET))
+    proxy_budget = api._mb_map_budget(5, interval=0.03)
+    check("N11 프록시 예산은 예전 2.5초 아래로 줄지 않음", proxy_budget == 2.5, str(proxy_budget))
 
 
 # ---------------------------------------------------------------- N12 (v2.2.9 점검 · 수정 3)

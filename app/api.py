@@ -182,7 +182,8 @@ MB_MAP_DETAIL_MAX = 12      # 맵 이름을 읽으려고 새로 받는 경기 �
 #   기다리지 못해 상세가 앞 선수에게 몰렸다.  예산은 호출 간격으로 계산하고(=_mb_map_budget)
 #   이 값은 그 상한이다.  프록시(0.03초)에서는 1.5초 안쪽에 끝난다.
 MB_MAP_BUDGET = 4.0         # 맵 집계에 쓰는 최대 시간(초)
-MB_MAP_CALL_INTERVAL = 0.13  # 직접 API 호출 간격 (프록시는 client.min_interval 을 따른다)
+MB_MAP_BUDGET_FLOOR = 2.5   # 하한 — 프록시(0.03초)에서 예산이 예전(2.5초)보다 줄지 않게
+MB_MAP_CALL_INTERVAL = 0.13  # 직접 API 호출 간격 (프록시는 client.min_interval 를 따른다)
 # v2.2.1 — F8 10인 전적 조회 예산(초).  예전 5.0초는 닉네임 해석(최대 1.8초)을 빼면
 # 50콜(10명 × basic·tier·솔로·파티·최근정보)에 2.5초도 못 줘서 절반이 '조회 시간 초과'로
 # 비었다.  사용자 요청("1번은 전적 다 채우는게 좋을꺼같아")대로 10명이면 12초,
@@ -4055,7 +4056,7 @@ class Api:
         except (TypeError, ValueError):
             gap = MB_MAP_CALL_INTERVAL
         planned = max(1, int(players or 0)) * 3 + MB_MAP_DETAIL_MAX
-        return min(float(MB_MAP_BUDGET), max(1.2, gap * planned + 0.4))
+        return min(float(MB_MAP_BUDGET), max(float(MB_MAP_BUDGET_FLOOR), gap * planned + 0.4))
 
     def _mb_map_rows_live(self, names: Sequence[str], *, budget: float | None = None,
                           client: Any = None) -> list[dict[str, Any]]:
