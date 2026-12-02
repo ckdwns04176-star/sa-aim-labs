@@ -5796,22 +5796,31 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     /* v2.2.9 점검 — 경기 상세를 못 읽어 집계에서 뺀 판이 있으면 확인 판수를 보여 준다 */
     const checkedN = Number((maps && maps.checked_games) || 0);
     const totalN = Number((maps && maps.total_games) || 0);
-    const seen = (recent && totalN > 0 && checkedN > 0 && checkedN < totalN)
-      ? `<span class="mb-own" title="경기 상세를 읽은 판만 집계했습니다 · 확인 ${checkedN}판 / 전체 ${totalN}판">${totalN}판 중 ${checkedN}판 확인</span>`
+    /* v2.2.9 확장 — 진행률은 '확인 m판 / 50판'.  팀이면 선수당 기준임을 함께 밝힌다 */
+    const pp = (maps && maps.per_player) || null;
+    const ppChecked = pp ? Number(pp.checked || 0) : checkedN;
+    const ppTotal = pp ? Number(pp.total || 50) : (totalN || 50);
+    const perHead = pp && Number(pp.players || 0) > 1 ? '선수당 ' : '';
+    const seen = (recent && ppTotal > 0 && ppChecked > 0 && ppChecked < ppTotal)
+      ? `<span class="mb-own" title="경기 상세를 읽은 판만 집계했습니다 · ${perHead}확인 ${ppChecked}판 / ${ppTotal}판">${perHead}확인 ${ppChecked}판 / ${ppTotal}판</span>`
       : '';
     /* v2.2.9 — F8 보드는 먼저 뜨고 맵은 백그라운드에서 채운다 (AL.updateMaps) */
     const pending = basis === 'pending';
+    /* 5판(MAP_MIN) 이상인 맵이 아직 없으면 빈 칸 대신 이어서 모으는 중임을 보여 준다 */
+    const collecting = !!(maps && maps.collecting) && !pending;
     const rows = pending
-      ? '<div class="mb-map-loading"><b>맵 불러오는 중…</b><span>팀원 최근 경기에서 계산하고 있습니다 · 인당 10판</span></div>'
-      : list.length
-        ? list.map((m, i) => mbMapRow(m, i, color)).join('')
-        : '<div class="mb-map-empty">아직 판수가 쌓이지 않았습니다<br>3판 이상인 맵부터 집계합니다 · 병영수첩을 한 번 열면 채워집니다</div>';
+      ? '<div class="mb-map-loading"><b>맵 불러오는 중…</b><span>팀원 최근 경기에서 계산하고 있습니다 · 선수당 50판까지</span></div>'
+      : collecting
+        ? `<div class="mb-map-empty">자료 모으는 중 (${ppChecked}/${ppTotal}판)<br>5판 이상인 맵부터 보여 줍니다 · 대기실에 다시 들어오면 이어서 채웁니다</div>`
+        : list.length
+          ? list.map((m, i) => mbMapRow(m, i, color)).join('')
+          : '<div class="mb-map-empty">아직 판수가 쌓이지 않았습니다<br>병영수첩을 한 번 열면 채워집니다</div>';
     return `<div class="mb-map-panel" style="--mb-map:${color};--mb-soft:${soft}">
       <div class="mb-map-hd">
         <span class="bar"></span><b>${strong ? '강한 맵 TOP 3' : '약한 맵 TOP 3'}</b>
         <span class="sub">${strong ? '이겨주는 맵 — 먼저 픽' : '지는 맵 — 밴 후보'}</span>${own}${recent}${seen}
         <span class="sp"></span>
-        <span class="tm">${pending ? '계산 중' : '평균 ' + avg + ' <i>· ' + games + '판</i>'}</span>
+        <span class="tm">${pending ? '계산 중' : collecting ? '자료 모으는 중' : '평균 ' + avg + ' <i>· ' + games + '판</i>'}</span>
       </div>
       <div class="mb-map-list">${rows}</div>
     </div>`;
