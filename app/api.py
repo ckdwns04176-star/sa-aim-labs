@@ -178,7 +178,11 @@ MB_MIN_MAP_GAMES = 3
 # v2.2.9 — 대기실 5인/선택 재조회에서 팀원 최근 경기로 맵 패널을 채울 때의 상한.
 MB_MAP_LOOKBACK = 10        # 플레이어당 볼 최근 경기 수
 MB_MAP_DETAIL_MAX = 12      # 맵 이름을 읽으려고 새로 받는 경기 상세 수 (30일 캐시)
-MB_MAP_BUDGET = 2.5         # 맵 집계에 쓰는 최대 시간(초)
+# v2.2.9 점검 — 2.5초는 직접 API(호출 간격 0.13초)에서 목록 15콜 + 상세 12콜(약 3.5초)을
+#   기다리지 못해 상세가 앞 선수에게 몰렸다.  예산은 호출 간격으로 계산하고(=_mb_map_budget)
+#   이 값은 그 상한이다.  프록시(0.03초)에서는 1.5초 안쪽에 끝난다.
+MB_MAP_BUDGET = 4.0         # 맵 집계에 쓰는 최대 시간(초)
+MB_MAP_CALL_INTERVAL = 0.13  # 직접 API 호출 간격 (프록시는 client.min_interval 을 따른다)
 # v2.2.1 — F8 10인 전적 조회 예산(초).  예전 5.0초는 닉네임 해석(최대 1.8초)을 빼면
 # 50콜(10명 × basic·tier·솔로·파티·최근정보)에 2.5초도 못 줘서 절반이 '조회 시간 초과'로
 # 비었다.  사용자 요청("1번은 전적 다 채우는게 좋을꺼같아")대로 10명이면 12초,
@@ -193,6 +197,13 @@ MB_REQUERY_BUDGET = 10.0
 _MB_MAP_SUFFIX = re.compile(
     r"\s*(\((심플|폭파|폭파미션|클래식|개인전|인질|할로윈|클리어)\)|-(심플|폭파|폭파미션|클래식|개인전|인질|할로윈|클리어))\s*$"
 )
+
+
+def _mb_detail_map(detail: dict[str, Any] | None) -> str:
+    """경기 상세 → 맵 이름.  상세가 없거나 맵 이름이 없으면 빈 문자열(집계 제외)."""
+    if not isinstance(detail, dict):
+        return ""
+    return str(detail.get("match_map") or "").strip()
 
 
 def _mb_map_key(name: str) -> str:
@@ -3940,31 +3951,57 @@ class Api:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc, players=[], teams={}, maps={"picks": [], "bans": []})
 
-    def _mb_map_rows_live(self, names: Sequence[str], *, budget: float = MB_MAP_BUDGET,
+    def _mb_map_budget(self, players: int, *, interval: float | None = None) -> float:
+        """맵 집계 시간 예산 — 호출 간격 × 예상 호출 수 (v2.2.9 점검).
+
+        선수당 목록 호출 3회(닉네임 해석 1 + 랭크전 솔로·파티 2)와 상세 상한을
+        더하고, 응답 시간 여유 0.4초를 둔다.  ``MB_MAP_BUDGET`` 이 상한이다.
+        """
+        try:
+            gap = float(interval if interval is not None else MB_MAP_CALL_INTERVAL)
+        except (TypeError, ValueError):
+            gap = MB_MAP_CALL_INTERVAL
+        planned = max(1, int(players or 0)) * 3 + MB_MAP_DETAIL_MAX
+        return min(float(MB_MAP_BUDGET), max(1.2, gap * planned + 0.4))
+
+    def _mb_map_rows_live(self, names: Sequence[str], *, budget: float | None = None,
                           client: Any = None) -> list[dict[str, Any]]:
-        """플레이어들의 최근 경기 → 병영수첩 모양(`maps`) 행 (v2.2.9).
+        """플레이어들의 최근 경기 → 병영수첩 모양(`maps`) 행 (v2.2.9 · v2.2.9 점검).
 
         대기실 5인 F8 · 선택 재조회는 `scouting.quick_scout` 만 돌려 랭크만 받아오고
-        맵 전적(`maps`)은 가져오지 않는다.  그래서 병영 캐시가 비어 있으면 맵 패널이
-        통째로 비었다.  여기서는 경기 목록(2콜 · 10분 캐시)과 경기 상세(30일 캐시)로
-        맵 이름·승패·K/D 를 모아 `_mb_maps` 가 바로 쓰는 모양으로 돌려준다.
+        맵 전적(`maps`)은 가져오지 않는다.  여기서는 경기 목록(2콜 · 10분 캐시)과
+        경기 상세(30일 캐시)로 맵 이름·승패·K/D 를 모아 `_mb_maps` 가 바로 쓰는 모양으로
+        돌려준다.
 
         * 빈 칸·오인식 칸이 섞여 있어도 **조회에 성공한 이름만** 쓴다.
-        * 상세를 새로 받는 수(MB_MAP_DETAIL_MAX)와 시간(MB_MAP_BUDGET)에 상한을 둔다.
+        * 상세 상한(MB_MAP_DETAIL_MAX)은 **선수별 라운드 로빈**으로 나눈다 — 최근 경기
+          한 판씩 돌아가며 받아서, 앞 선수가 예산을 다 쓰고 뒷 선수가 `detail=None` 이
+          되는 일을 막는다 (v2.2.9 점검).
+        * 상세를 못 읽은 판은 **집계에서 뺍니다.**  `nexon.aggregate` 가 그것을
+          `"기타"` 행으로 만들면 없는 맵 전적이 생기기 때문입니다.
+        * 확인 판수(`checked_games`/`total_games`)와 선수별 호출 수를 함께 돌려준다.
         * 실패는 조용히 건너뛴다 — 맵 패널 때문에 F8 분석이 느려지면 안 된다.
         """
         wanted = [str(n or "").strip() for n in names if str(n or "").strip()][:MB_SLOTS]
         if not wanted:
             return []
         started = time.monotonic()
-        details_left = MB_MAP_DETAIL_MAX
         out: list[dict[str, Any]] = []
+        per_player: list[dict[str, Any]] = []
         try:
             client = client or self._client()
         except Exception:  # noqa: BLE001 - 클라이언트를 만들 수 없으면 맵 패널만 빈다
             log.debug("mb live maps · client unavailable", exc_info=True)
             return []
         before_calls = int(getattr(client, "calls", 0) or 0)
+        interval = float(getattr(client, "min_interval", MB_MAP_CALL_INTERVAL)
+                         or MB_MAP_CALL_INTERVAL)
+        if budget is None:
+            budget = self._mb_map_budget(len(wanted), interval=interval)
+        budget = float(budget)
+        detail_calls = 0
+
+        # 1) 선수별 최근 경기 목록 (최근 경기부터)
         for name in wanted:
             if time.monotonic() - started > budget:
                 break
@@ -3981,28 +4018,59 @@ class Api:
                 else:
                     for mtype in getattr(nexon, "MATCH_TYPES", ()):  # 옛·테스트 클라이언트
                         rows.extend(client.matches(ouid, mtype))
-                    rows.sort(key=nexon.match_time, reverse=True)
-                    rows = rows[:MB_MAP_LOOKBACK]
+                rows.sort(key=nexon.match_time, reverse=True)
+                rows = rows[:MB_MAP_LOOKBACK]
             except Exception:  # noqa: BLE001
                 continue
             if not rows:
                 continue
-            details: list[dict[str, Any] | None] = []
-            for match in rows:
-                mid = str(match.get("match_id") or "")
-                detail = None
+            per_player.append({"name": name, "rows": rows,
+                               "details": [None] * len(rows), "detail_calls": 0})
+
+        # 2) 상세는 최근 경기부터 한 판씩 **선수별 라운드 로빈**
+        details_left = MB_MAP_DETAIL_MAX
+        depth = 0
+        while details_left > 0 and per_player and depth < MB_MAP_LOOKBACK:
+            if time.monotonic() - started > budget:
+                break
+            for entry in per_player:
+                if depth >= len(entry["rows"]):
+                    continue
+                mid = str(entry["rows"][depth].get("match_id") or "")
+                if not mid:
+                    continue
+                detail: dict[str, Any] | None = None
                 try:
                     cached = getattr(client, "match_detail_cached", None)
                     if callable(cached):
                         detail = cached(mid)
-                    if detail is None and details_left > 0 and time.monotonic() - started <= budget:
-                        detail = client.match_detail(mid)
-                        details_left -= 1
-                except Exception:  # noqa: BLE001 - 상세 하나 실패는 그 판만 건너뛴다
+                except Exception:  # noqa: BLE001 - 캐시 조회 실패는 새 조회로 넘긴다
                     detail = None
-                details.append(detail)
+                if detail is None:
+                    if details_left <= 0 or time.monotonic() - started > budget:
+                        break
+                    try:
+                        detail_calls += 1
+                        entry["detail_calls"] += 1
+                        detail = client.match_detail(mid)
+                    except Exception:  # noqa: BLE001 - 상세 하나 실패는 그 판만 건너뛴다
+                        detail = None
+                    details_left -= 1
+                entry["details"][depth] = detail
+            depth += 1
+
+        # 3) 상세를 읽은 판만 집계한다 — 못 읽은 판은 "기타" 로 만들지 않고 뺀다
+        for entry in per_player:
+            pairs = [(row, det) for row, det in zip(entry["rows"], entry["details"])
+                     if _mb_detail_map(det)]
+            total = len(entry["rows"])
+            checked = len(pairs)
+            if not checked:
+                log.info("mb live maps · %s detail=0/%d → 행 없음", entry["name"], total)
+                continue
             try:
-                maps = (nexon.aggregate(rows, details, name) or {}).get("maps") or []
+                maps = (nexon.aggregate([p[0] for p in pairs], [p[1] for p in pairs],
+                                        entry["name"]) or {}).get("maps") or []
             except Exception:  # noqa: BLE001 - 집계 실패는 그 사람만 건너뛴다
                 continue
             cleaned = [{"map": str(m.get("map") or "").strip(),
@@ -4010,9 +4078,18 @@ class Api:
                         "win": float(m.get("win") or 0),
                         "kd": m.get("kd")}
                        for m in maps if isinstance(m, dict)
-                       and str(m.get("map") or "").strip() and int(m.get("games") or 0) > 0]
+                       and str(m.get("map") or "").strip()
+                       and str(m.get("map") or "").strip() != "기타"
+                       and int(m.get("games") or 0) > 0]
+            log.info("mb live maps · %s list=1 detail=%d checked=%d/%d maps=%d",
+                     entry["name"], entry["detail_calls"], checked, total, len(cleaned))
             if cleaned:
-                out.append({"nickname": name, "maps": cleaned, "source": "recent"})
+                out.append({"nickname": entry["name"], "maps": cleaned, "source": "recent",
+                            "checked_games": checked, "total_games": total,
+                            "detail_calls": entry["detail_calls"]})
+        log.info("mb live maps · players=%d details=%d/%d %.1fs (budget %.1fs, gap %.2fs)",
+                 len(per_player), detail_calls, MB_MAP_DETAIL_MAX,
+                 time.monotonic() - started, budget, interval)
         # 경기 목록·상세로 실제 호출이 나갔으면 사용량에도 더한다 (v2.2.9).
         try:
             if int(getattr(client, "calls", 0) or 0) > before_calls:
@@ -4044,6 +4121,10 @@ class Api:
         owners = len(rows)
         maps["recent"] = True
         maps["owners"] = owners
+        # v2.2.9 점검 — 상세를 못 읽어 집계에서 뺸 판이 있다.  화면이 'n판 중 m판 확인'을
+        #   그릴 수 있게 확인 판수를 함께 넘긴다.
+        maps["checked_games"] = sum(int(r.get("checked_games") or 0) for r in rows)
+        maps["total_games"] = sum(int(r.get("total_games") or 0) for r in rows)
         maps["basis"] = ("me" if owners == 1 and me
                          and party_lobby.nick_key(rows[0].get("nickname")) == party_lobby.nick_key(me)
                          else "team")

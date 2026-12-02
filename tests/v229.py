@@ -438,6 +438,101 @@ def test_v229_n10_window_resize_ceiling() -> None:
           and "앱 시작 크기" in api_src and "start_window_resize" in api_src)
 
 
+# ---------------------------------------------------------------- N11 (v2.2.9 점검 · 수정 2)
+class _FairMapFake:
+    """선수마다 최근 N판 · 경기 상세는 요청받은 만큼만 세는 테스트 클라이언트."""
+
+    def __init__(self, rows: int = 10, none_for: tuple[str, ...] = (), cached: bool = False) -> None:
+        self.rows = int(rows)
+        self.none_for = tuple(none_for)
+        self.cached = bool(cached)
+        self.detail_calls = 0
+        self.per_player: dict[str, int] = {}
+        self.calls = 0
+
+    def resolve_ouid(self, name):
+        self.calls += 1
+        return f"ouid-{name}"
+
+    def recent_matches(self, ouid, limit=10, fresh=False):
+        self.calls += 1
+        name = str(ouid).replace("ouid-", "")
+        return [{"match_id": f"{name}-{i}", "match_result": "1" if i % 2 else "0",
+                 "kill": 10 + i, "death": 9 + i,
+                 "date_match": f"2026-11-30T20:{59 - i:02d}:00Z"} for i in range(self.rows)]
+
+    def match_detail_cached(self, match_id):
+        if not self.cached:
+            return None
+        name, _, idx = str(match_id).partition("-")
+        return {"match_map": _MAPS[int(idx) % len(_MAPS)],
+                "match_detail": [{"user_name": name, "damage": 900}]}
+
+    def match_detail(self, match_id):
+        name, _, idx = str(match_id).partition("-")
+        self.calls += 1
+        self.detail_calls += 1
+        self.per_player[name] = self.per_player.get(name, 0) + 1
+        if name in self.none_for:
+            return None
+        return {"match_map": _MAPS[int(idx) % len(_MAPS)],
+                "match_detail": [{"user_name": name, "damage": 900}]}
+
+
+def test_v229_n11_map_detail_fair() -> None:
+    """상세 12콜을 5명에게 라운드 로빈으로 나누고, 못 읽은 판은 집계에서 뺀다."""
+    from app import api as api_mod
+
+    api, store = _new_api()
+    names = ["가람", "나래", "다온", "라온", "마루"]
+
+    fake = _FairMapFake(rows=10)
+    out = api._mb_map_rows_live(names, budget=60.0, client=fake)
+    check("N11 5명 모두 행이 생김", len(out) == 5,
+          str([(r.get("nickname"), len(r.get("maps") or [])) for r in out]))
+    check("N11 상세 호출은 상한 12건", fake.detail_calls == api_mod.MB_MAP_DETAIL_MAX,
+          str(fake.detail_calls))
+    counts = [int(r.get("detail_calls") or 0) for r in out]
+    check("N11 상세가 선수별로 고르게 배분", bool(counts) and max(counts) - min(counts) <= 1, str(counts))
+    check("N11 상세 0건 선수 없음", min(counts) >= 1 if counts else False, str(counts))
+    check("N11 확인 판수 전달", all(int(r.get("checked_games") or 0) >= 1
+                                 and int(r.get("total_games") or 0) == 10 for r in out),
+          str([(r.get("checked_games"), r.get("total_games")) for r in out]))
+    check("N11 '기타' 가짜 행 없음", all(str(m.get("map")) != "기타"
+                                    for r in out for m in (r.get("maps") or [])),
+          str([[m.get("map") for m in (r.get("maps") or [])] for r in out]))
+    fake_panel = _FairMapFake(rows=10)
+    api._client = lambda *a, **k: fake_panel  # type: ignore[assignment]
+    maps = api._mb_maps_from_players([{"name": n} for n in names], "나야") or {}
+    check("N11 패널에도 '기타' 없음", all(str(m.get("map")) != "기타"
+                                    for m in (maps.get("picks") or []) + (maps.get("bans") or [])),
+          str(maps.get("picks")))
+    check("N11 패널에 확인 판수", int(maps.get("checked_games") or 0) == 12
+          and int(maps.get("total_games") or 0) == 50,
+          str({k: maps.get(k) for k in ("checked_games", "total_games")}))
+
+    # 상세를 못 읽은 선수는 행을 만들지 않는다
+    fake2 = _FairMapFake(rows=4, none_for=("다온",))
+    out2 = api._mb_map_rows_live(["가람", "다온", "나래"], budget=60.0, client=fake2)
+    check("N11 상세 0건인 선수는 행 없음", all(r.get("nickname") != "다온" for r in out2),
+          str([r.get("nickname") for r in out2]))
+    check("N11 나머지 선수는 행 유지", {r.get("nickname") for r in out2} == {"가람", "나래"},
+          str([r.get("nickname") for r in out2]))
+
+    # 상세 캐시가 차 있으면 호출 0건
+    fake3 = _FairMapFake(rows=6, cached=True)
+    out3 = api._mb_map_rows_live(["가람", "나래"], budget=60.0, client=fake3)
+    check("N11 캐시가 있으면 상세 호출 0건", fake3.detail_calls == 0, str(fake3.detail_calls))
+    check("N11 캐시만으로도 맵 계산", len(out3) == 2 and all(r.get("maps") for r in out3),
+          str([(r.get("nickname"), len(r.get("maps") or [])) for r in out3]))
+
+    # 예산은 호출 간격 × 예상 호출 수로 계산한다
+    budget = api._mb_map_budget(5, interval=0.13)
+    check("N11 예산이 호출 간격에 맞춰 늘어남", budget >= 0.13 * 27, str(budget))
+    check("N11 예산 기본 상한", budget <= api_mod.MB_MAP_BUDGET + 1e-6, str(budget))
+    check("N11 예산이 고정 2.5초보다 큼", api_mod.MB_MAP_BUDGET > 2.5, str(api_mod.MB_MAP_BUDGET))
+
+
 # ---------------------------------------------------------------- UI
 def test_v229_n8_ui_scale_and_support() -> None:
     from playwright.sync_api import sync_playwright
@@ -533,6 +628,7 @@ def main() -> int:
                test_v229_n3_barracks_403, test_v229_n4_map_panel,
                test_v229_n5_window_resize, test_v229_n6_support_button,
                test_v229_n7_api_usage, test_v229_n10_window_resize_ceiling,
+               test_v229_n11_map_detail_fair,
                test_v229_n8_ui_scale_and_support, test_v229_n9_signup_ui):
         try:
             fn()
