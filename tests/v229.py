@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -448,6 +450,7 @@ class _FairMapFake:
         self.cached = bool(cached)
         self.detail_calls = 0
         self.per_player: dict[str, int] = {}
+        self.order: list[str] = []
         self.calls = 0
 
     def resolve_ouid(self, name):
@@ -473,6 +476,7 @@ class _FairMapFake:
         self.calls += 1
         self.detail_calls += 1
         self.per_player[name] = self.per_player.get(name, 0) + 1
+        self.order.append(name)
         if name in self.none_for:
             return None
         return {"match_map": _MAPS[int(idx) % len(_MAPS)],
@@ -507,7 +511,7 @@ def test_v229_n11_map_detail_fair() -> None:
     check("N11 패널에도 '기타' 없음", all(str(m.get("map")) != "기타"
                                     for m in (maps.get("picks") or []) + (maps.get("bans") or [])),
           str(maps.get("picks")))
-    check("N11 패널에 확인 판수", int(maps.get("checked_games") or 0) == 12
+    check("N11 패널에 확인 판수", int(maps.get("checked_games") or 0) == 50
           and int(maps.get("total_games") or 0) == 50,
           str({k: maps.get(k) for k in ("checked_games", "total_games")}))
 
@@ -729,6 +733,272 @@ def test_v229_n14_map_checked_badge() -> None:
     check("N14 배지를 패널 머리에", "${own}${recent}${seen}" in html, "")
 
 
+# ---------------------------------------------------------------- N15 (대기실 맵 인당 10판)
+def test_v229_n15_map_detail_per_player() -> None:
+    """5인 콜드 캐시 — 인당 10판씩 최대 50콜을 라운드 로빈으로 나눈다."""
+    from app import api as api_mod
+
+    api, _store = _new_api()
+    check("N15 인당 상한 10판 상수", getattr(api_mod, "MB_MAP_PER_PLAYER", None) == 10,
+          str(getattr(api_mod, "MB_MAP_PER_PLAYER", None)))
+    check("N15 상세 상한 50 (5인 × 10판)", api_mod.MB_MAP_DETAIL_MAX == 50,
+          str(api_mod.MB_MAP_DETAIL_MAX))
+    check("N15 상한이 인당 상한 × 자리수 이상",
+          api_mod.MB_MAP_DETAIL_MAX >= api_mod.MB_MAP_PER_PLAYER * api_mod.MB_SLOTS,
+          str(api_mod.MB_MAP_DETAIL_MAX))
+    check("N15 최근 경기 조회 깊이가 인당 상한 이상",
+          api_mod.MB_MAP_LOOKBACK >= api_mod.MB_MAP_PER_PLAYER, str(api_mod.MB_MAP_LOOKBACK))
+
+    names = ["가람", "나래", "다온", "라온", "마루"]
+    fake = _FairMapFake(rows=12)
+    out = api._mb_map_rows_live(names, budget=60.0, client=fake)
+    check("N15 5인 콜드 캐시에서 상세 50콜", fake.detail_calls == 50, str(fake.detail_calls))
+    check("N15 인당 10판씩 배분", sorted(fake.per_player.values()) == [10] * 5, str(fake.per_player))
+    check("N15 카드마다 상세 10콜", [int(r.get("detail_calls") or 0) for r in out] == [10] * 5,
+          str([r.get("detail_calls") for r in out]))
+    check("N15 확인 판수 10/10", all(int(r.get("checked_games") or 0) == 10
+                                 and int(r.get("total_games") or 0) == 10 for r in out),
+          str([(r.get("checked_games"), r.get("total_games")) for r in out]))
+    check("N15 라운드 로빈 순서", fake.order == names * 10, str(fake.order[:12]))
+
+
+# ---------------------------------------------------------------- N16 (맵 예산)
+def test_v229_n16_map_budget_for_fifty() -> None:
+    """예산은 50콜 + 목록 15콜을 직접 API(0.13초)·프록시(0.03초) 모두에서 담는다."""
+    from app import api as api_mod
+
+    api, _store = _new_api()
+    direct = api._mb_map_budget(5, interval=0.13)
+    check("N16 직접 API 예산이 65콜을 담음", direct >= 0.13 * 65, str(direct))
+    check("N16 예산 상한 안", direct <= api_mod.MB_MAP_BUDGET + 1e-6, str(direct))
+    check("N16 상한이 9초 이상", api_mod.MB_MAP_BUDGET >= 9.0, str(api_mod.MB_MAP_BUDGET))
+    proxy = api._mb_map_budget(5, interval=0.03)
+    check("N16 프록시 예산이 65콜을 담음", proxy >= 0.03 * 65, str(proxy))
+    check("N16 프록시 예산은 여전히 하한 위", proxy >= api_mod.MB_MAP_BUDGET_FLOOR, str(proxy))
+    single = api._mb_map_budget(1, interval=0.13)
+    check("N16 한 명일 때 예산이 더 짧음", single < direct, f"{single} {direct}")
+
+
+# ---------------------------------------------------------------- N17 (F8 보드 먼저 · 맵은 뒤에서)
+class _FakeWindow:
+    """evaluate_js 만 기록하는 가짜 pywebview 창."""
+
+    def __init__(self) -> None:
+        self.js: list[str] = []
+        self._lock = threading.Lock()
+        self.board_shown = 0
+
+    def evaluate_js(self, js: str) -> None:
+        with self._lock:
+            self.js.append(js)
+            if "showF8Board" in js:
+                self.board_shown += 1
+
+    def calls(self, needle: str) -> list[str]:
+        with self._lock:
+            return [js for js in self.js if needle in js]
+
+
+def _scout_ok(client, names, map_name="", **kwargs):
+    return {"ok": True,
+            "raw": [{"name": n, "solo_stats": {"games": 5, "win": 50.0, "kd": 55.0},
+                     "party_stats": {}, "weapon": "sniper"} for n in names],
+            "rows": [], "message": "ok"}
+
+
+def test_v229_n17_f8_board_first() -> None:
+    """F8 보드는 맵 계산 전에 먼저 뜨고, 맵 패널은 백그라운드 updateMaps 로 채운다."""
+    from app import scouting
+
+    api, store = _new_api()
+    store.barracks_cache().clear()
+    win = _FakeWindow()
+    api.attach(win)  # type: ignore[arg-type]
+    api._client = lambda *a, **k: _MapFake()  # type: ignore[assignment]
+    order: list[int] = []
+    seen: dict[str, object] = {}
+
+    def fake_maps(players, me, cancel=None):
+        order.append(win.board_shown)
+        seen["names"] = [p.get("name") for p in players]
+        seen["cancel"] = cancel
+        return {"picks": [{"map": "지하철", "games": 6, "win": 61.0, "kd": 57.1}],
+                "bans": [{"map": "프로방스", "games": 5, "win": 22.0, "kd": 44.1}],
+                "basis": "team", "recent": True, "owners": 3,
+                "checked_games": 42, "total_games": 50}
+
+    original_maps = api._mb_maps_from_players
+    api._mb_maps_from_players = fake_maps  # type: ignore[assignment]
+    original = scouting.quick_scout
+    try:
+        scouting.quick_scout = _scout_ok  # type: ignore[assignment]
+        api._f8_publish({"ok": True, "screen": "lobby", "label": "파티랭크 대기실",
+                         "names": ["가람", "나래", "다온"], "path": ""})
+        first = win.calls("showF8Board")
+        check("N17 보드를 먼저 띄움", len(first) == 1, str(len(first)))
+        check("N17 첫 보드는 맵 대기 상태", bool(first) and '"basis": "pending"' in first[0],
+              first[0][-200:] if first else "")
+        check("N17 맵 계산 전에 보드가 이미 떠 있음", order == [1], str(order))
+        check("N17 취소 이벤트를 백그라운드에 전달", seen.get("cancel") is not None,
+              str(seen.get("cancel")))
+        thread = api._f8_map_thread
+        check("N17 데몬 스레드로 실행", thread is not None and thread.daemon is True, str(thread))
+        if thread is not None:
+            thread.join(10)
+        updates = win.calls("updateMaps")
+        check("N17 백그라운드가 updateMaps 로 채움", len(updates) == 1, str(len(updates)))
+        token = int((api._f8_board or {}).get("token") or 0)
+        check("N17 updateMaps 에 맵·토큰", bool(updates) and "지하철" in updates[0]
+              and f", {token})" in updates[0], updates[0][:160] if updates else "")
+        board = api._f8_board or {}
+        check("N17 보드 상태도 갱신",
+              ((board.get("maps") or {}).get("picks") or [{}])[0].get("map") == "지하철",
+              str((board.get("maps") or {}).get("picks")))
+        check("N17 선수 카드는 그대로", [c.get("name") for c in (board.get("players") or [])]
+              == ["가람", "나래", "다온"], str([c.get("name") for c in (board.get("players") or [])]))
+        check("N17 조회한 선수 목록", seen.get("names") == ["가람", "나래", "다온"],
+              str(seen.get("names")))
+
+        # 2) 실제 _mb_maps_from_players 로도 같은 흐름이 도는지 (가짜 클라이언트 · 경기 6판씩)
+        api._mb_maps_from_players = original_maps  # type: ignore[assignment]
+        win2 = _FakeWindow()
+        api.attach(win2)  # type: ignore[arg-type]
+        api._f8_publish({"ok": True, "screen": "lobby", "label": "파티랭크 대기실",
+                         "names": ["가람", "나래"], "path": ""})
+        real_thread = api._f8_map_thread
+        if real_thread is not None:
+            real_thread.join(20)
+        real_ups = win2.calls("updateMaps")
+        check("N17 실제 계산도 updateMaps 로 채움", len(real_ups) == 1
+              and '"basis": "team"' in real_ups[0], real_ups[0][:200] if real_ups else "")
+        real_board = api._f8_board or {}
+        check("N17 실제 맵이 보드에", bool((real_board.get("maps") or {}).get("picks")),
+              str((real_board.get("maps") or {}).get("picks")))
+        check("N17 실제 확인 판수", int((real_board.get("maps") or {}).get("checked_games") or 0) == 12
+              and int((real_board.get("maps") or {}).get("total_games") or 0) == 12,
+              str({k: (real_board.get("maps") or {}).get(k)
+                   for k in ("checked_games", "total_games", "owners")}))
+
+        before = len(api._f8_map_threads)
+        top = ["레드1", "레드2", "레드3", "레드4", "레드5"]
+        bottom = ["블루1", "블루2", "블루3", "블루4", "블루5"]
+        api._f8_publish({"ok": True, "screen": "match10", "label": "10인 매치", "path": "",
+                         "top": top, "bottom": bottom, "names": top + bottom})
+        check("N17 10인 매치는 맵 백그라운드를 안 띄움", len(api._f8_map_threads) == before,
+              str(len(api._f8_map_threads) - before))
+    finally:
+        scouting.quick_scout = original  # type: ignore[assignment]
+        api.attach(None)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- N18 (레이스 · 취소)
+def test_v229_n18_stale_maps_dropped() -> None:
+    """새 F8 스크린샷(새 토큰)이 오면 이전 백그라운드 맵 결과는 버린다."""
+    from app import scouting
+
+    api, store = _new_api()
+    store.barracks_cache().clear()
+    win = _FakeWindow()
+    api.attach(win)  # type: ignore[arg-type]
+    api._client = lambda *a, **k: _MapFake()  # type: ignore[assignment]
+    gate = threading.Event()
+    started: list[int] = []
+
+    def slow_maps(players, me, cancel=None):
+        started.append(1)
+        who = str((players[0] or {}).get("name") or "?")
+        gate.wait(5.0)
+        return {"picks": [{"map": f"맵-{who}", "games": 6, "win": 61.0}], "bans": [],
+                "basis": "team", "recent": True}
+
+    api._mb_maps_from_players = slow_maps  # type: ignore[assignment]
+    original = scouting.quick_scout
+    try:
+        scouting.quick_scout = _scout_ok  # type: ignore[assignment]
+        api._f8_publish({"ok": True, "screen": "lobby", "label": "대기실 A", "path": "",
+                         "names": ["가람", "나래"]})
+        for _ in range(150):
+            if started:
+                break
+            time.sleep(0.02)
+        check("N18 첫 백그라운드 시작", bool(started), str(started))
+        token_a = int((api._f8_board or {}).get("token") or 0)
+        cancel_a = api._f8_map_cancel
+        api._f8_publish({"ok": True, "screen": "lobby", "label": "대기실 B", "path": "",
+                         "names": ["다온", "라온"]})
+        token_b = int((api._f8_board or {}).get("token") or 0)
+        check("N18 새 보드에 새 토큰", token_b > token_a, f"{token_a} → {token_b}")
+        check("N18 이전 백그라운드에 취소 요청", cancel_a is not None and cancel_a.is_set(),
+              str(cancel_a))
+        gate.set()
+        for thread in list(api._f8_map_threads):
+            thread.join(10)
+        updates = win.calls("updateMaps")
+        check("N18 살아 있는 보드만 한 번 갱신", len(updates) == 1 and f", {token_b})" in updates[0]
+              and "맵-다온" in updates[0] and "맵-가람" not in updates[0],
+              str([js[-60:] for js in updates]))
+        dropped = api._apply_f8_maps(token_a, {"picks": [{"map": "올드타운"}], "bans": []})
+        check("N18 토큰이 다른 결과는 무시", dropped is False
+              and len(win.calls("updateMaps")) == 1, str(dropped))
+        check("N18 새 보드 결과만 남음",
+              ((api._f8_board or {}).get("maps") or {}).get("picks", [{}])[0].get("map") == "맵-다온",
+              str((api._f8_board or {}).get("maps")))
+    finally:
+        scouting.quick_scout = original  # type: ignore[assignment]
+        api.attach(None)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- N19 (pending 화면)
+def test_v229_n19_pending_maps_ui() -> None:
+    """'맵 불러오는 중' 표시 → updateMaps 로 패널만 갱신 (오래된 토큰 무시)."""
+    from playwright.sync_api import sync_playwright
+
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    check("N19 맵 로딩 문구", "맵 불러오는 중" in html)
+    check("N19 updateMaps 훅", "AL.updateMaps = function (maps, token)" in html)
+    check("N19 토큰 비교", "d.token" in html and "!== String(token)" in html)
+    check("N19 bridge pending 판정", "AL.f8MapsPending" in bridge and "basis === 'pending'" in bridge)
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True, "email": "t@example.com"}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        page = browser.new_page(viewport={"width": 1440, "height": 880})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(700)
+        page.evaluate("""()=>{AL.showMatchBoard('lobby', {mode:'lobby', token:7,
+            at:'2026-12-03T06:20:00', source:'f8',
+            players:[{name:'가람', team:'ours', slot:0,
+                      solo:{games:5, win:50, kd:55, rp:3100, tier:'그랜드마스터 II'}},
+                     {name:'나래', team:'ours', slot:1,
+                      solo:{games:4, win:45, kd:51, rp:3000, tier:'그랜드마스터 III'}}],
+            teams:{ours:{label:'대기실 5인', players:[]}, theirs:{players:[]}},
+            maps:{picks:[], bans:[], basis:'pending', owners:2}}, 'f8');}""")
+        pending = page.inner_text("#mb-lobby")
+        check("N19 대기 중 문구 표시", "맵 불러오는 중" in pending, pending[:160])
+        page.evaluate("""()=>AL.updateMaps({picks:[{map:'지하철',games:6,win:61.0,kd:57.1}],
+            bans:[{map:'프로방스',games:5,win:22.0,kd:44.1}], basis:'team', recent:true,
+            checked_games:42, total_games:50}, 7)""")
+        filled = page.inner_text("#mb-lobby")
+        check("N19 맵이 패널에 채워짐", "지하철" in filled and "프로방스" in filled, filled[:160])
+        check("N19 '50판 중 42판 확인' 배지", "50판 중 42판 확인" in filled, filled[:240])
+        check("N19 카드 체크 상태 유지", page.evaluate(
+            "()=>!!document.querySelector('#mb-lobby .mb-pc')") is True)
+        page.evaluate("""()=>AL.updateMaps({picks:[{map:'올드타운',games:3,win:30.0}],
+            bans:[], basis:'team'}, 6)""")
+        stale = page.inner_text("#mb-lobby")
+        check("N19 오래된 토큰은 무시", "올드타운" not in stale and "지하철" in stale, stale[:160])
+        check("N19 UI 오류 없음", not errors, str(errors[:3]))
+        browser.close()
+
+
 # ---------------------------------------------------------------- UI
 def test_v229_n8_ui_scale_and_support() -> None:
     from playwright.sync_api import sync_playwright
@@ -826,6 +1096,9 @@ def main() -> int:
                test_v229_n7_api_usage, test_v229_n10_window_resize_ceiling,
                test_v229_n11_map_detail_fair, test_v229_n12_pending_barracks_ttl,
                test_v229_n13_signup_validation_order, test_v229_n14_map_checked_badge,
+               test_v229_n15_map_detail_per_player, test_v229_n16_map_budget_for_fifty,
+               test_v229_n17_f8_board_first, test_v229_n18_stale_maps_dropped,
+               test_v229_n19_pending_maps_ui,
                test_v229_n8_ui_scale_and_support, test_v229_n9_signup_ui):
         try:
             fn()

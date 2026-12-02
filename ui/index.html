@@ -2980,6 +2980,13 @@ body.ad-off .mask{right:0;bottom:0}
 .mb-mw i{display:block;font-style:normal;font-family:var(--num);font-size:9.5px;font-weight:700;
   color:#8C9AB0;margin-top:3px}
 .mb-map-empty{padding:14px;text-align:center;font-size:10.5px;font-weight:700;color:#6F7E94;line-height:1.7}
+/* v2.2.9 — 보드가 먼저 뜨고 맵 패널은 뒤에서 채워진다 */
+.mb-map-loading{padding:16px 14px;text-align:center;line-height:1.7}
+.mb-map-loading b{display:block;font-size:11px;font-weight:700;color:#8FA4BF}
+.mb-map-loading span{display:block;margin-top:3px;font-size:10px;color:#5F7088}
+.mb-map-loading i{display:inline-block;width:9px;height:9px;margin-right:5px;border-radius:50%;
+  border:1.5px solid rgba(143,164,191,.35);border-top-color:#8FA4BF;animation:mbSpin .8s linear infinite;vertical-align:-1px}
+@keyframes mbSpin{to{transform:rotate(360deg)}}
 
 /* ---------- 하단 팀 요약 ---------- */
 .mb-sum{flex:0 0 40px;height:40px;display:flex;align-items:center;padding:0 12px;border-radius:10px;
@@ -5792,15 +5799,19 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     const seen = (recent && totalN > 0 && checkedN > 0 && checkedN < totalN)
       ? `<span class="mb-own" title="경기 상세를 읽은 판만 집계했습니다 · 확인 ${checkedN}판 / 전체 ${totalN}판">${totalN}판 중 ${checkedN}판 확인</span>`
       : '';
-    const rows = list.length
-      ? list.map((m, i) => mbMapRow(m, i, color)).join('')
-      : '<div class="mb-map-empty">아직 판수가 쌓이지 않았습니다<br>3판 이상인 맵부터 집계합니다 · 병영수첩을 한 번 열면 채워집니다</div>';
+    /* v2.2.9 — F8 보드는 먼저 뜨고 맵은 백그라운드에서 채운다 (AL.updateMaps) */
+    const pending = basis === 'pending';
+    const rows = pending
+      ? '<div class="mb-map-loading"><b>맵 불러오는 중…</b><span>팀원 최근 경기에서 계산하고 있습니다 · 인당 10판</span></div>'
+      : list.length
+        ? list.map((m, i) => mbMapRow(m, i, color)).join('')
+        : '<div class="mb-map-empty">아직 판수가 쌓이지 않았습니다<br>3판 이상인 맵부터 집계합니다 · 병영수첩을 한 번 열면 채워집니다</div>';
     return `<div class="mb-map-panel" style="--mb-map:${color};--mb-soft:${soft}">
       <div class="mb-map-hd">
         <span class="bar"></span><b>${strong ? '강한 맵 TOP 3' : '약한 맵 TOP 3'}</b>
         <span class="sub">${strong ? '이겨주는 맵 — 먼저 픽' : '지는 맵 — 밴 후보'}</span>${own}${recent}${seen}
         <span class="sp"></span>
-        <span class="tm">평균 ${avg} <i>· ${games}판</i></span>
+        <span class="tm">${pending ? '계산 중' : '평균 ' + avg + ' <i>· ' + games + '판</i>'}</span>
       </div>
       <div class="mb-map-list">${rows}</div>
     </div>`;
@@ -6134,10 +6145,32 @@ if(window.SPLASH) window.SPLASH.set(42, '병영수첩 · 순위표 준비…');
     if (!payload || !payload.mode) return '';
     const m = AL.showMatchBoard(payload.mode, payload, 'f8');
     const info = payload.f8 || {};
+    const waiting = !!(AL.f8MapsPending && AL.f8MapsPending(payload));
     if (window.AL.toast) {
-      AL.toast(`F8 · ${info.label || '매치 보드'} · ${payload.message || ''}`.trim(), true, 4200);
+      AL.toast((`F8 · ${info.label || '매치 보드'} · ${payload.message || ''}`.trim()
+        + (waiting ? ' · 맵 불러오는 중' : '')), true, 4200);
     }
     return m;
+  };
+  /* v2.2.9 — F8 보드는 먼저 뜨고, 맵 패널만 백엔드(_f8_maps_worker)가 이 훅으로 채운다.
+     토큰이 다르면(그 사이 새 F8 스크린샷·재조회로 보드가 바뀌었으면) 버린다. */
+  window.AL.updateMaps = function (maps, token) {
+    const d = MB.data && MB.data.lobby;
+    if (!d) return false;
+    /* 토큰이 있는 보드만 받는다 — 탭에서 불러온 보드나 이미 바뀐 보드에는 늦은 결과를 안 붙인다 */
+    if (token != null && String(d.token == null ? '' : d.token) !== String(token)) return false;
+    d.maps = maps || {};
+    const host = document.getElementById('mb-lobby');
+    if (host && MB.mode === 'lobby') {
+      const box = host.querySelector('.mb-maps');
+      if (box) {
+        box.innerHTML = mbMapPanel('strong', (d.maps || {}).picks, d.maps)
+          + mbMapPanel('weak', (d.maps || {}).bans, d.maps);
+      } else {
+        MB.render();
+      }
+    }
+    return true;
   };
   window.AL.f8Notice = function (info) {
     const text = [info && info.label, info && info.message].filter(Boolean).join(' · ') || 'F8 스크린샷을 읽지 못했습니다';

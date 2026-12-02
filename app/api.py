@@ -176,12 +176,17 @@ _CLOSE_ALLOWED = False
 MB_SLOTS = 5
 MB_MIN_MAP_GAMES = 3
 # v2.2.9 — 대기실 5인/선택 재조회에서 팀원 최근 경기로 맵 패널을 채울 때의 상한.
+#   인당 10판(5인 = 50판)까지 본다.  화면은 보드를 먼저 띄우고 맵만 뒤에서
+#   채우므로(=_f8_publish → _start_f8_maps) 기다리는 시간이 체감되지 않는다.
 MB_MAP_LOOKBACK = 10        # 플레이어당 볼 최근 경기 수
-MB_MAP_DETAIL_MAX = 12      # 맵 이름을 읽으려고 새로 받는 경기 상세 수 (30일 캐시)
+MB_MAP_PER_PLAYER = 10      # 플레이어당 새로 읽는 경기 상세 상한 (인당 10판)
+MB_MAP_DETAIL_MAX = 50      # 5인 × 인당 10판 — 맵 이름을 새로 받는 경기 상세 수 (30일 캐시)
 # v2.2.9 점검 — 2.5초는 직접 API(호출 간격 0.13초)에서 목록 15콜 + 상세 12콜(약 3.5초)을
 #   기다리지 못해 상세가 앞 선수에게 몰렸다.  예산은 호출 간격으로 계산하고(=_mb_map_budget)
 #   이 값은 그 상한이다.  프록시(0.03초)에서는 1.5초 안쪽에 끝난다.
-MB_MAP_BUDGET = 4.0         # 맵 집계에 쓰는 최대 시간(초)
+#   50콜 + 목록 15콜 = 65콜이 직접 API(간격 0.13초)에서 약 8.5초이므로 상한을 12초로
+#   올려, 뒤쪽 선수의 상세가 예산에 잘려 '확인 0판'이 되는 일이 없게 한다.
+MB_MAP_BUDGET = 12.0        # 맵 집계에 쓰는 최대 시간(초)
 MB_MAP_BUDGET_FLOOR = 2.5   # 하한 — 프록시(0.03초)에서 예산이 예전(2.5초)보다 줄지 않게
 MB_MAP_CALL_INTERVAL = 0.13  # 직접 API 호출 간격 (프록시는 client.min_interval 를 따른다)
 # v2.2.1 — F8 10인 전적 조회 예산(초).  예전 5.0초는 닉네임 해석(최대 1.8초)을 빼면
@@ -487,6 +492,11 @@ class Api:
         self._f8: f8watch.ScreenshotWatcher | None = None
         self._f8_board: dict[str, Any] | None = None
         self._f8_lock = __import__("threading").Lock()
+        # v2.2.9 — 보드 토큰과 맵 패널 백그라운드 채우기(취소·스레드)
+        self._f8_token = 0
+        self._f8_map_cancel: Any = None
+        self._f8_map_thread: Any = None
+        self._f8_map_threads: list[Any] = []
         # v2.2.7 — 선택 재조회에서 '사용자가 고친 칸'의 크롭(익명 피드백용).  보드마다 새로 만든다.
         self._f8_crops: dict[str, dict[str, Any]] = {}
         # v2.2.4 — 없는 닉네임(오인식 후보) 30분 기억 — 매 스크린샷 재조회 방지
@@ -4046,10 +4056,10 @@ class Api:
             return self._err(exc, players=[], teams={}, maps={"picks": [], "bans": []})
 
     def _mb_map_budget(self, players: int, *, interval: float | None = None) -> float:
-        """맵 집계 시간 예산 — 호출 간격 × 예상 호출 수 (v2.2.9 점검).
+        """맵 집계 시간 예산 — 호출 간격 × 예상 호출 수 (v2.2.9 점검 · v2.2.9 점검).
 
-        선수당 목록 호출 3회(닉네임 해석 1 + 랭크전 솔로·파티 2)와 상세 상한을
-        더하고, 응답 시간 여유 0.4초를 둔다.  ``MB_MAP_BUDGET`` 이 상한이다.
+        선수당 목록 호출 3회(닉네임 해석 1 + 랭크전 솔로·파티 2)와 상세 상한(인당 10판 —
+        5인이면 50콜)을 더하고, 응답 시간 여유 0.4초를 둔다.  ``MB_MAP_BUDGET`` 이 상한이다.
         """
         try:
             gap = float(interval if interval is not None else MB_MAP_CALL_INTERVAL)
@@ -4059,7 +4069,8 @@ class Api:
         return min(float(MB_MAP_BUDGET), max(float(MB_MAP_BUDGET_FLOOR), gap * planned + 0.4))
 
     def _mb_map_rows_live(self, names: Sequence[str], *, budget: float | None = None,
-                          client: Any = None) -> list[dict[str, Any]]:
+                          client: Any = None,
+                          cancel: Any = None) -> list[dict[str, Any]]:
         """플레이어들의 최근 경기 → 병영수첩 모양(`maps`) 행 (v2.2.9 · v2.2.9 점검).
 
         대기실 5인 F8 · 선택 재조회는 `scouting.quick_scout` 만 돌려 랭크만 받아오고
@@ -4068,12 +4079,14 @@ class Api:
         돌려준다.
 
         * 빈 칸·오인식 칸이 섞여 있어도 **조회에 성공한 이름만** 쓴다.
-        * 상세 상한(MB_MAP_DETAIL_MAX)은 **선수별 라운드 로빈**으로 나눈다 — 최근 경기
-          한 판씩 돌아가며 받아서, 앞 선수가 예산을 다 쓰고 뒷 선수가 `detail=None` 이
-          되는 일을 막는다 (v2.2.9 점검).
+        * 상세 상한(MB_MAP_DETAIL_MAX = 인당 10판 × 5인)은 **선수별 라운드 로빈**으로 나눈다 —
+          최근 경기 한 판씩 돌아가며 받아서, 앞 선수가 예산을 다 쓰고 뒷 선수가 `detail=None` 이
+          되는 일을 막는다 (v2.2.9 점검).  한 선수가 가져가는 상세는 ``MB_MAP_PER_PLAYER`` 판까지다.
         * 상세를 못 읽은 판은 **집계에서 뺍니다.**  `nexon.aggregate` 가 그것을
           `"기타"` 행으로 만들면 없는 맵 전적이 생기기 때문입니다.
         * 확인 판수(`checked_games`/`total_games`)와 선수별 호출 수를 함께 돌려준다.
+        * ``cancel``(``threading.Event``)이 서면 **바로 멈춘다** — 새 F8 스크린샷이 들어와
+          이전 맵 계산이 쓸모없어졌을 때 남은 API 콜을 쓰지 않게 한다 (v2.2.9).
         * 실패는 조용히 건너뛴다 — 맵 패널 때문에 F8 분석이 느려지면 안 된다.
         """
         wanted = [str(n or "").strip() for n in names if str(n or "").strip()][:MB_SLOTS]
@@ -4095,9 +4108,14 @@ class Api:
         budget = float(budget)
         detail_calls = 0
 
+        def stopped() -> bool:
+            if cancel is not None and bool(getattr(cancel, "is_set", lambda: False)()):
+                return True
+            return time.monotonic() - started > budget
+
         # 1) 선수별 최근 경기 목록 (최근 경기부터)
         for name in wanted:
-            if time.monotonic() - started > budget:
+            if stopped():
                 break
             try:
                 ouid = name if v140.is_ouid(name) else client.resolve_ouid(name)
@@ -4125,10 +4143,13 @@ class Api:
         details_left = MB_MAP_DETAIL_MAX
         depth = 0
         while details_left > 0 and per_player and depth < MB_MAP_LOOKBACK:
-            if time.monotonic() - started > budget:
+            if stopped():
                 break
             for entry in per_player:
                 if depth >= len(entry["rows"]):
+                    continue
+                # 인당 상한 — 한 선수가 상세를 독식하지 않는다 (v2.2.9)
+                if int(entry["detail_calls"]) >= MB_MAP_PER_PLAYER:
                     continue
                 mid = str(entry["rows"][depth].get("match_id") or "")
                 if not mid:
@@ -4141,7 +4162,7 @@ class Api:
                 except Exception:  # noqa: BLE001 - 캐시 조회 실패는 새 조회로 넘긴다
                     detail = None
                 if detail is None:
-                    if details_left <= 0 or time.monotonic() - started > budget:
+                    if details_left <= 0 or stopped():
                         break
                     try:
                         detail_calls += 1
@@ -4192,14 +4213,26 @@ class Api:
             log.debug("mb live maps usage bump failed", exc_info=True)
         return out
 
-    def _mb_maps_from_players(self, players: Sequence[dict[str, Any]], me: str) -> dict[str, Any] | None:
-        """조회 성공한 카드들(또는 내 기록)의 최근 경기로 강한/약한 맵 TOP 3 (v2.2.9)."""
+    def _mb_maps_from_players(self, players: Sequence[dict[str, Any]], me: str,
+                              *, cancel: Any = None) -> dict[str, Any] | None:
+        """조회 성공한 카드들(또는 내 기록)의 최근 경기로 강한/약한 맵 TOP 3 (v2.2.9).
+
+        ``cancel``(``threading.Event``)은 백그라운드 채우기(_f8_maps_worker)가 새 F8
+        스크린샷으로 중단될 때 넘어온다 — 서면 상세 조회를 더 하지 않는다 (v2.2.9).
+        """
+        def stopped() -> bool:
+            return cancel is not None and bool(getattr(cancel, "is_set", lambda: False)())
+
         names = [str((p or {}).get("name") or "").strip() for p in players
                  if isinstance(p, dict) and not p.get("error")]
         names = [n for n in dict.fromkeys(names) if n]
-        rows = self._mb_map_rows_live(names)
+        rows = self._mb_map_rows_live(names, cancel=cancel)
+        if stopped():
+            return None
         if not rows and me:
-            rows = self._mb_map_rows_live([me])
+            rows = self._mb_map_rows_live([me], cancel=cancel)
+        if stopped():
+            return None
         if not rows:
             return None
         maps = _mb_maps(rows)
@@ -4229,12 +4262,17 @@ class Api:
     def _mb_board_payload(self, mode: str, players: list[dict[str, Any]], me: str,
                           source: str, used: Sequence[dict[str, Any]] | None = None,
                           *, live: bool = False, split: dict[str, Any] | None = None,
-                          extra: dict[str, Any] | None = None) -> dict[str, Any]:
+                          extra: dict[str, Any] | None = None,
+                          defer_maps: bool = False) -> dict[str, Any]:
         """선수 카드 목록 → 매치 보드 한 화면분 (탭·F8 이 같은 모양을 쓴다).
 
         ``split`` = ``{"ours": [...], "theirs": [...]}`` — F8 10인처럼 **팀이 이미
         나뉘어** 있으면 그 목록을 그대로 쓴다.  v2.1.x 는 이름을 한 줄로 펴 놓고
         5명씩 잘라서, 상단에서 1칸이라도 못 읽으면 하단 선수가 상단으로 올라왔다.
+
+        ``defer_maps`` — 대기실 5인에서 **맵만 나중에** 채운다(v2.2.9).  병영 캐시에 맵이
+        있으면 그걸 쓰고, 없으면 ``maps:"basis": "pending"`` 으로 표시해 화면이
+        '맵 불러오는 중'을 그리게 한다.  실제 채우기는 ``_start_f8_maps`` 가 한다.
         """
         if mode == "match10":
             ours = theirs = None
@@ -4283,7 +4321,8 @@ class Api:
                     own_maps["basis"], own_maps["owner"] = "me", me
                     own_maps["owners"] = 1
                     maps = own_maps
-        if not maps["picks"] and not maps["bans"] and live and mode == "lobby":
+        if (not maps["picks"] and not maps["bans"] and live and mode == "lobby"
+                and not defer_maps):
             # v2.2.9 — 병영 캐시까지 비면 **조회 성공한 팀원의 최근 경기**로 맵을 모은다.
             #   (빈 칸·오인식 칸이 섞여 있어도 채워진 이름만 쓴다. 상한은 헬퍼 안에)
             try:
@@ -4302,6 +4341,12 @@ class Api:
                              else "team" if owners else "none")
             if maps["basis"] == "me":
                 maps["owner"] = me
+        if (defer_maps and live and mode == "lobby"
+                and not maps["picks"] and not maps["bans"]):
+            # v2.2.9 — 병영 캐시에도 없으면 기다리지 않는다.  화면은 '맵 불러오는 중'을
+            #   먼저 그리고, 맵은 데몬 스레드가 채워 AL.updateMaps 로 패널만 다시 그린다.
+            maps = {"picks": [], "bans": [], "sample": 0, "basis": "pending",
+                    "owners": len([b for b in used_rows if (b or {}).get("nickname")])}
         found = len([p for p in players if not p.get("error")])
         label = "대기실 5인" if mode == "lobby" else "10인 매치"
         return self._ok(mode=mode, me=me, players=players, teams=teams, maps=maps,
@@ -4559,7 +4604,8 @@ class Api:
             pairs.append((name, row if isinstance(row, dict) else None))
         return pairs
 
-    def _f8_build(self, result: dict[str, Any], *, live: bool = True) -> dict[str, Any]:
+    def _f8_build(self, result: dict[str, Any], *, live: bool = True,
+                  defer_maps: bool = False) -> dict[str, Any]:
         """OCR 결과 → 매치 보드 payload (없는 사람만 NEXON API 로 병렬 조회).
 
         v2.2.1 — 팀 분리·예산·행 짝짓기를 고쳤다.
@@ -4570,6 +4616,8 @@ class Api:
           해석에 절반을 쓰고 50콜을 2.5초에 몰아넣어 절반이 '조회 시간 초과'였다.
         * **짝짓기**: ``quick_scout`` 의 전체 행(``raw``)을 쓴다 — 화면용 슬림 행에는
           최근 5판(`recent5`)이 없어 칩이 비고, 무기도 한글 라벨로 바뀐다.
+        * **맵(v2.2.9)**: ``defer_maps`` 면 대기실 5인의 맵 계산을 기다리지 않는다 —
+          ``maps.basis="pending"`` 으로 보드를 먼저 내보내고 ``_start_f8_maps`` 가 뒤에서 채운다.
         """
         names = [str(n) for n in (result.get("names") or []) if str(n or "").strip()]
         mode = "match10" if result.get("screen") == "match10" else "lobby"
@@ -4633,6 +4681,7 @@ class Api:
         payload = self._mb_board_payload(
             mode, players, me, source, used, live=live,
             split={"ours": ours, "theirs": theirs} if mode == "match10" else None,
+            defer_maps=bool(defer_maps and mode == "lobby"),
             extra={
                 "f8": {"screen": result.get("screen"), "label": result.get("label"),
                        "file": os.path.basename(str(result.get("path") or "")),
@@ -4640,12 +4689,15 @@ class Api:
                        "classify_by": result.get("classify_by") or "",
                        "names": names, "size": list(result.get("size") or []),
                        "top": list(wanted["ours"]), "bottom": list(wanted["theirs"])}})
+        # v2.2.9 — 맵 백그라운드가 '지금 보드'의 결과인지 가리는 토큰
+        payload["token"] = self._next_f8_token()
         with self._f8_lock:
             self._f8_board = payload
         # v2.2.7 — 선택 재조회에서 '사용자가 고친 칸'을 보낼 수 있게 칸 그림을 기억한다.
         self._remember_feedback_crops(result, wanted, mode)
+        pending = str((payload.get("maps") or {}).get("basis") or "") == "pending"
         return {"ok": bool(payload.get("ok")), "board": payload,
-                "message": payload.get("message") or ""}
+                "message": payload.get("message") or "", "maps_pending": pending}
 
     _f8_build._serializable = False  # type: ignore[attr-defined]
 
@@ -4766,6 +4818,8 @@ class Api:
                 board = dict(self._f8_board or {})
             if not board:
                 return self._err("재조회할 매치 보드가 없습니다 · F8 스크린샷을 먼저 읽어 주세요")
+            # v2.2.9 — 재조회는 보드를 새로 만든다.  진행 중인 맵 채우기는 멈춘다.
+            self._cancel_f8_maps()
             mode = "match10" if board.get("mode") == "match10" else "lobby"
             teams = board.get("teams") or {}
             ours = [dict(card) for card in ((teams.get("ours") or {}).get("players") or [])
@@ -4839,6 +4893,8 @@ class Api:
             elif previous_maps:
                 # 맵 패널은 이번 재조회와 무관하다 — 이전 값을 그대로 유지한다.
                 payload["maps"] = previous_maps
+            # v2.2.9 — 재조회 결과에도 새 토큰 (뒤쳐진 맵 결과가 덮지 않게)
+            payload["token"] = self._next_f8_token()
             with self._f8_lock:
                 self._f8_board = payload
             return {"ok": True, "board": payload, "requeried": fixed,
@@ -4847,12 +4903,19 @@ class Api:
             return self._err(exc)
 
     def _f8_publish(self, result: dict[str, Any]) -> None:
-        """감시 결과를 화면에 반영 — OS 창을 끌어올리지 않고 앱 탭만 바꾼다."""
+        """감시 결과를 화면에 반영 — OS 창을 끌어올리지 않고 앱 탭만 바꾼다.
+
+        v2.2.9 — 대기실 5인은 **보드를 먼저** 띄우고, 맵 패널(인당 10판 · 최대 50콜)은
+        데몬 스레드가 뒤에서 채워 ``AL.updateMaps`` 로 그 패널만 다시 그린다.  예전에는
+        맵 계산(최대 9초)이 끝나야 보드가 떠서 F8을 읽자마자 화면이 늦게 바뀌었다.
+        """
         board: dict[str, Any] | None = None
+        pending_maps = False
         if result.get("ok"):
             try:
-                built = self._f8_build(result, live=True)
+                built = self._f8_build(result, live=True, defer_maps=True)
                 board = built.get("board")
+                pending_maps = bool(built.get("maps_pending"))
             except Exception:  # noqa: BLE001 - 한 장 실패는 다음 스크린샷으로
                 log.exception("f8 board build failed")
         window = self._win
@@ -4863,6 +4926,8 @@ class Api:
                 window.evaluate_js(
                     "window.AL && AL.showF8Board ? AL.showF8Board(%s) : null"
                     % json.dumps(board, ensure_ascii=False))
+                if pending_maps:
+                    self._start_f8_maps(board)
             else:
                 window.evaluate_js(
                     "window.AL && AL.f8Notice ? AL.f8Notice(%s) : null"
@@ -4873,6 +4938,96 @@ class Api:
             log.debug("f8 push failed", exc_info=True)
 
     _f8_publish._serializable = False  # type: ignore[attr-defined]
+
+    # ------------------------------------------------- v2.2.9 · 맵 패널 백그라운드 채우기
+    def _next_f8_token(self) -> int:
+        """보드마다 새 토큰 — 뒤쳐진 맵 결과가 지금 보드를 덮어쓰지 않게 한다."""
+        with self._f8_lock:
+            self._f8_token = int(getattr(self, "_f8_token", 0) or 0) + 1
+            return self._f8_token
+
+    _next_f8_token._serializable = False  # type: ignore[attr-defined]
+
+    def _cancel_f8_maps(self) -> None:
+        """진행 중인 맵 채우기에 중단 신호 — 남은 API 콜을 쓰지 않게 한다."""
+        with self._f8_lock:
+            event = self._f8_map_cancel
+        if event is not None:
+            try:
+                event.set()
+            except Exception:  # noqa: BLE001 - 이미 끝난 이벤트는 무시
+                log.debug("f8 map cancel failed", exc_info=True)
+
+    _cancel_f8_maps._serializable = False  # type: ignore[attr-defined]
+
+    def _start_f8_maps(self, board: dict[str, Any]) -> Any:
+        """보드를 띄운 뒤 맵 패널만 데몬 스레드로 채운다 (v2.2.9)."""
+        self._cancel_f8_maps()
+        cancel = __import__("threading").Event()
+        with self._f8_lock:
+            self._f8_map_cancel = cancel
+        token = int(board.get("token") or 0)
+        players = [dict(card)
+                   for team in ("ours", "theirs")
+                   for card in ((((board.get("teams") or {}).get(team) or {}).get("players")) or [])
+                   if isinstance(card, dict)]
+        me = str(board.get("me") or "")
+        thread = __import__("threading").Thread(
+            target=self._f8_maps_worker, args=(token, players, me, cancel),
+            name="f8-maps", daemon=True)
+        with self._f8_lock:
+            alive = [t for t in self._f8_map_threads if getattr(t, "is_alive", lambda: False)()]
+            self._f8_map_threads = alive + [thread]
+            self._f8_map_thread = thread
+        thread.start()
+        return thread
+
+    _start_f8_maps._serializable = False  # type: ignore[attr-defined]
+
+    def _f8_maps_worker(self, token: int, players: list[dict[str, Any]], me: str,
+                        cancel: Any) -> None:
+        """데몬 스레드 본체 — 맵을 계산해 지금 보드에만 반영한다."""
+        if cancel.is_set():
+            return
+        try:
+            maps = self._mb_maps_from_players(players, me, cancel=cancel)
+        except Exception:  # noqa: BLE001 - 맵 패널 때문에 보드를 망치지 않는다
+            log.debug("f8 background maps failed", exc_info=True)
+            maps = None
+        if cancel.is_set():
+            return
+        payload = maps or {"picks": [], "bans": [], "sample": 0, "basis": "none", "owners": 0}
+        if not self._apply_f8_maps(token, payload, cancel=cancel):
+            log.info("f8 maps · 토큰 %s 결과는 버림(보드가 이미 바뀜)", token)
+
+    _f8_maps_worker._serializable = False  # type: ignore[attr-defined]
+
+    def _apply_f8_maps(self, token: int, maps: dict[str, Any], *, cancel: Any = None) -> bool:
+        """백그라운드 맵 결과를 지금 보드에 반영하고 화면 패널만 다시 그린다.
+
+        ``token`` 이 `지금 보드`(``_f8_board``)와 다르거나 취소됐으면 버리고 False.
+        """
+        if cancel is not None and bool(getattr(cancel, "is_set", lambda: False)()):
+            return False
+        with self._f8_lock:
+            board = self._f8_board
+            if not board or int(board.get("token") or 0) != int(token or 0):
+                return False
+            board = dict(board)
+            board["maps"] = maps
+            self._f8_board = board
+        window = self._win
+        if window is None:
+            return True
+        try:
+            window.evaluate_js(
+                "window.AL && AL.updateMaps ? AL.updateMaps(%s, %s) : null"
+                % (json.dumps(maps, ensure_ascii=False), json.dumps(int(token or 0))))
+        except Exception:  # noqa: BLE001 - 화면이 없으면 조용히 (보드 상태는 이미 갱신)
+            log.debug("f8 map update push failed", exc_info=True)
+        return True
+
+    _apply_f8_maps._serializable = False  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------ misc
     def app_info(self) -> dict[str, Any]:

@@ -4077,6 +4077,12 @@
     /* ==================================================================
        v2.1.0 — F8 스크린샷 분석 (오버레이 대체)
        ================================================================== */
+    /* v2.2.9 — 대기실 5인 보드는 먼저 뜨고 맵 패널은 백엔드가 AL.updateMaps 로 뒤에서 채운다.
+       basis 가 'pending' 이면 화면은 '맵 불러오는 중'을 그린다. */
+    AL.f8MapsPending = function (board) {
+      const maps = (board && board.maps) || {};
+      return maps.basis === 'pending';
+    };
     function f8FeedbackUrl() {
       const f8 = (AL.state && AL.state.f8) || {};
       return f8.feedback_form || 'https://forms.gle/jdzt23cSbTkPZ8Tp7';
