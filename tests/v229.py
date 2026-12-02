@@ -709,6 +709,16 @@ def test_v229_n13_signup_validation_order() -> None:
           and "닉네임 존재 여부" in readme)
 
 
+# ---------------------------------------------------------------- N14 (v2.2.9 점검 · 수정 2 화면)
+def test_v229_n14_map_checked_badge() -> None:
+    """맵 패널이 'n판 중 m판 확인'을 보여 준다 — 상세를 못 읽은 판을 숨기지 않는다."""
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    check("N14 확인 판수 배지", "판 중" in html and "checked_games" in html
+          and "total_games" in html and "확인" in html)
+    check("N14 확인 판수가 적을 때만", "checkedN < totalN" in html, "")
+    check("N14 배지를 패널 머리에", "${own}${recent}${seen}" in html, "")
+
+
 # ---------------------------------------------------------------- UI
 def test_v229_n8_ui_scale_and_support() -> None:
     from playwright.sync_api import sync_playwright
@@ -805,7 +815,7 @@ def main() -> int:
                test_v229_n5_window_resize, test_v229_n6_support_button,
                test_v229_n7_api_usage, test_v229_n10_window_resize_ceiling,
                test_v229_n11_map_detail_fair, test_v229_n12_pending_barracks_ttl,
-               test_v229_n13_signup_validation_order,
+               test_v229_n13_signup_validation_order, test_v229_n14_map_checked_badge,
                test_v229_n8_ui_scale_and_support, test_v229_n9_signup_ui):
         try:
             fn()
