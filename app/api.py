@@ -1593,6 +1593,9 @@ class Api:
 
     # ------------------------------------------------------------ v2.2.9 · 병영주소 보관
     PENDING_SN_KEY = "barracks_pending"
+    # v2.2.9 점검 — 보관값은 30분만 유효하다.  하루 전 주소가 다음 가입에 붙는 일을 막고,
+    #   실패·취소한 가입 시도도 바로 지운다.  남의 주소를 주울 수 있는 창을 좁힌다.
+    PENDING_SN_TTL = 30 * 60
 
     def _remember_pending_sn(self, sn: str, url: str = "") -> dict[str, Any]:
         """닉네임을 읽지 못한 병영수첩 주소(…SA)를 잃지 않게 저장해 둔다 (v2.2.9).
@@ -1614,11 +1617,30 @@ class Api:
         return row
 
     def _pending_sn(self) -> dict[str, Any]:
+        """보관한 병영주소 — 30분이 지났으면 지우고 빈 값 (v2.2.9 점검)."""
         try:
             row = self.store.data.get(self.PENDING_SN_KEY) or {}
         except Exception:  # noqa: BLE001
             return {}
-        return dict(row) if isinstance(row, dict) and row.get("sn") else {}
+        if not isinstance(row, dict) or not row.get("sn"):
+            return {}
+        if self._pending_expired(row):
+            self._clear_pending_sn()
+            return {}
+        return dict(row)
+
+    def _pending_expired(self, row: dict[str, Any]) -> bool:
+        raw = str(row.get("at") or "").strip()
+        if not raw:
+            return True
+        try:
+            when = _dt.datetime.fromisoformat(raw)
+        except ValueError:
+            return True
+        if when.tzinfo is None:
+            when = when.astimezone()
+        age = (_dt.datetime.now().astimezone() - when).total_seconds()
+        return age > self.PENDING_SN_TTL or age < -60
 
     def _clear_pending_sn(self) -> None:
         try:
@@ -1626,6 +1648,41 @@ class Api:
                 self.store.save()
         except Exception:  # noqa: BLE001
             log.debug("pending barracks clear failed", exc_info=True)
+
+    def clear_pending_barracks(self) -> dict[str, Any]:
+        """가입 탭을 떠나거나 취소할 때 보관한 병영주소를 지운다 (v2.2.9 점검 · UI)."""
+        self._clear_pending_sn()
+        return self._ok()
+
+    def _link_pending_sn(self, real: str) -> tuple[str, dict[str, Any]]:
+        """보관한 병영주소를 ``real`` 닉네임에 연결한다 (v2.2.9 점검).
+
+        보관 주소의 닉네임을 읽을 수 있으면(403 차단이 아님) **입력한 닉네임과 같을 때만**
+        연결한다 — 남의 병영주소를 내 계정에 붙이지 않기 위해서다.  돌려주는 두 번째
+        값은 화면에 남길 표시(`pending_linked`/`pending_skipped`).
+        """
+        pending = self._pending_sn()
+        sn = str(pending.get("sn") or "")
+        if not sn or not str(real or "").strip():
+            return "", {}
+        owner = ""
+        try:
+            row = self._barracks_resolver().lookup_sn(sn)
+            owner = str((row or {}).get("nickname") or "").strip()
+        except Exception:  # noqa: BLE001 - 못 읽으면(403 등) 입력한 닉네임을 믿는다
+            owner = ""
+        if owner and party_lobby.nick_key(owner) != party_lobby.nick_key(real):
+            self._clear_pending_sn()
+            log.info("pending barracks skipped · owner=%s input=%s", owner, real)
+            return "", {"pending_skipped": True, "pending_owner": owner, "pending_sn": sn}
+        try:
+            self._barracks_resolver().link(real, sn)
+        except Exception:  # noqa: BLE001 - 연결 실패가 닉네임 등록을 막지 않는다
+            log.debug("pending barracks link failed", exc_info=True)
+            self._clear_pending_sn()
+            return "", {"pending_skipped": True, "pending_sn": sn}
+        self._clear_pending_sn()
+        return f"병영수첩 주소로 연결 · {sn}", {"pending_linked": sn}
 
     def _nick_from_input(self, text: Any, *, field: str = "닉네임",
                          allow_empty: bool = False) -> tuple[str, str]:
@@ -2095,19 +2152,20 @@ class Api:
                         "message": f"'{nick}' 닉네임을 찾지 못했습니다 · 철자를 확인해 주세요"}
             real = str(((check.get("user") or {}).get("name")) or nick)
             # v2.2.9 — 앞서 병영수첩 주소만 받아 두었으면 이번 닉네임에 연결한다.
-            pending = self._pending_sn() if not sn else {}
-            if pending.get("sn"):
-                try:
-                    self._barracks_resolver().link(real, str(pending["sn"]))
-                    note = f"병영수첩 주소로 연결 · {pending['sn']}"
-                    self._clear_pending_sn()
-                except Exception:  # noqa: BLE001 - 연결 실패가 닉네임 등록을 막지 않는다
-                    log.debug("pending barracks link failed", exc_info=True)
+            #   v2.2.9 점검 — 보관값은 30분만 유효하고, 주인을 읽을 수 있으면 같은 닉네임일
+            #   때만 붙인다(_link_pending_sn).
+            extra: dict[str, Any] = {}
+            if not sn:
+                pending_note, extra = self._link_pending_sn(real)
+                note = note or pending_note
             result = self.fetch_barracks(real)
             if not result.get("ok"):
-                return {**result, "need_nick": True}
+                return {**result, "need_nick": True, **extra}
             message = f"{real} 연결 완료" + (f" · {note}" if note else "")
-            return {**result, "nickname": real, "message": message, "source": (note or "닉네임")}
+            if extra.get("pending_skipped"):
+                message += " · 다른 닉네임의 병영주소는 연결하지 않았습니다"
+            return {**result, "nickname": real, "message": message, "source": (note or "닉네임"),
+                    **extra}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
@@ -2918,12 +2976,22 @@ class Api:
                 return {"ok": False, "need_nick": True, "not_found": True,
                         "message": f"'{nick}' 닉네임을 찾지 못했습니다 · 철자를 확인해 주세요"}
             real = str(((check.get("user") or {}).get("name")) or nick).strip()[:12]
-            result = self.account.sign_up(email, password, keep)
+            try:
+                result = self.account.sign_up(email, password, keep)
+            except Exception:
+                # 가입이 실패하면 보관한 병영주소도 남기지 않는다 (v2.2.9 점검).
+                self._clear_pending_sn()
+                raise
+            if not result.get("ok", True):
+                # 계정 서비스가 실패를 돌려준 경우에도 보관값을 지운다 (v2.2.9 점검).
+                self._clear_pending_sn()
+                return {**result, "state": self._build_state()}
             # 가입이 끝났으면 닉네임을 내 칸에 저장한다 (확인 메일 대기 중이어도 남겨 둔다).
             try:
                 self._apply_signup_nickname(real)
             except Exception:  # noqa: BLE001 - 닉네임 저장 실패가 가입을 막지 않는다
                 log.debug("signup nickname save failed", exc_info=True)
+            pending_info: dict[str, Any] = {}
             if sn_hint:
                 try:
                     self._barracks_resolver().link(real, sn_hint)
@@ -2932,14 +3000,12 @@ class Api:
                     log.debug("signup barracks link failed", exc_info=True)
             else:
                 # v2.2.9 — 앞서 병영수첩 주소만 받아 둔 경우(차단), 이번 닉네임에 연결한다.
-                pending = self._pending_sn()
-                if pending.get("sn"):
-                    try:
-                        self._barracks_resolver().link(real, str(pending["sn"]))
-                        note = note or f"병영수첩 주소로 연결 · {pending['sn']}"
-                        self._clear_pending_sn()
-                    except Exception:  # noqa: BLE001
-                        log.debug("signup pending barracks link failed", exc_info=True)
+                #   v2.2.9 점검 — 30분 TTL · 주인이 같은 닉네임일 때만(_link_pending_sn).
+                pending_note, pending_info = self._link_pending_sn(real)
+                note = note or pending_note
+            if pending_info.get("pending_skipped"):
+                result["pending_skipped"] = True
+                result["pending_owner"] = pending_info.get("pending_owner")
             if not result.get("needs_confirmation"):
                 self._cloud_reset_session()
                 result["sync"] = self.cloud_first_sync("signup")

@@ -973,6 +973,10 @@
   AL.openAuth = openAuth;
 
   function setAuthMode(mode) {
+    /* v2.2.9 점검 — 가입 탭을 떠나면 보관해 둔 병영주소를 지운다 (30분 TTL + 즉시 정리). */
+    if (AL.authMode === 'signup' && mode !== 'signup' && AL.real) {
+      try { call('clear_pending_barracks'); } catch (e) { /* 가입 탭 정리 실패는 무시 */ }
+    }
     AL.authMode = mode;
     $$('#auth-tabs [data-auth-tab]').forEach((b) => b.classList.toggle('on', b.dataset.authTab === mode));
     const labels = AUTH_LABEL[mode] || AUTH_LABEL.login;

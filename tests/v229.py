@@ -533,6 +533,101 @@ def test_v229_n11_map_detail_fair() -> None:
     check("N11 예산이 고정 2.5초보다 큼", api_mod.MB_MAP_BUDGET > 2.5, str(api_mod.MB_MAP_BUDGET))
 
 
+# ---------------------------------------------------------------- N12 (v2.2.9 점검 · 수정 3)
+def test_v229_n12_pending_barracks_ttl() -> None:
+    """보관한 병영주소는 30분만 유효 · 포기/실패하면 지우고, 남의 주소는 붙이지 않는다."""
+    import datetime as dt
+
+    api, store = _new_api()
+    sn = "0123456789ABCDEFSA"
+    api._remember_pending_sn(sn, f"https://barracks.sa.nexon.com/{sn}/detail")
+    old = (dt.datetime.now().astimezone() - dt.timedelta(minutes=31)).isoformat(timespec="seconds")
+    store.data["barracks_pending"]["at"] = old
+    check("N12 31분 지난 보관값은 무시", api._pending_sn() == {}, str(api._pending_sn()))
+    check("N12 31분 지난 값은 삭제", "barracks_pending" not in store.data, str(store.data.get("barracks_pending")))
+
+    api._remember_pending_sn(sn, f"https://barracks.sa.nexon.com/{sn}/detail")
+    fresh = store.data["barracks_pending"]["at"]
+    check("N12 방금 보관한 값은 유효", api._pending_sn().get("sn") == sn, str(fresh))
+    check("N12 보관 유효기간 30분 상수", getattr(api, "PENDING_SN_TTL", 0) == 30 * 60,
+          str(getattr(api, "PENDING_SN_TTL", None)))
+
+    # 가입 시도가 실패하면 보관값을 지운다
+    class FailingAccount:
+        _serializable = False
+
+        def sign_up(self, email, password, keep=None):
+            raise ValueError("이미 가입된 이메일입니다")
+
+    api.account = FailingAccount()  # type: ignore[assignment]
+    api.search_user = lambda nick, api_key=None: {"ok": True, "found": True,
+                                                  "user": {"name": nick}}  # type: ignore[assignment]
+    api.fetch_barracks = lambda nickname=None, api_key=None: {  # type: ignore[assignment]
+        "ok": True, "barracks": {"nickname": nickname}, "state": {}}
+    failed = api.auth_signup("taken@example.com", "secret123", False, "스나이퍼01")
+    check("N12 가입 실패는 실패로 돌려줌", failed.get("ok") is False, str(failed.get("message")))
+    check("N12 가입 실패 후 보관값 삭제", not (store.data.get("barracks_pending") or {}).get("sn"),
+          str(store.data.get("barracks_pending")))
+
+    # 포기한 주소가 다음 가입에 붙지 않는다
+    api._remember_pending_sn(sn, f"https://barracks.sa.nexon.com/{sn}/detail")
+    api._clear_pending_sn()
+    api.account = type("Ok", (), {"_serializable": False,
+                                  "sign_up": lambda self, e, p, keep=None: {"ok": True,
+                                                                            "needs_confirmation": False,
+                                                                            "message": "ok"},
+                                  "token": lambda self: (None, None),
+                                  "client": lambda self: None})()
+    api._cloud_reset_session = lambda: None  # type: ignore[assignment]
+    api.cloud_first_sync = lambda kind: {"ok": True}  # type: ignore[assignment]
+    ok = api.auth_signup("other@example.com", "secret123", False, "휴가중.")
+    linked = (store.barracks_ids().get("휴가중.") or {}).get("sn")
+    check("N12 포기한 주소는 다음 가입에 연결 안 됨", ok.get("ok") is True and linked != sn, str(linked))
+
+    # 보관 주소의 닉네임을 읽을 수 있으면(403 아님) 같은 닉네임일 때만 연결
+    class OwnerResolver:
+        def __init__(self, owner: str) -> None:
+            self.owner = owner
+            self.links: list[tuple[str, str]] = []
+            self.blocked = False
+
+        def lookup_sn(self, sn_):
+            return {"ok": True, "sn": sn_, "nickname": self.owner}
+
+        def link(self, nick, sn_):
+            self.links.append((nick, sn_))
+            return {"ok": True}
+
+        def remember_url(self, url, nick=""):
+            return {}
+
+        def get(self, nick):
+            return {}
+
+    owner = OwnerResolver("다른사람")
+    api._barracks_resolver = lambda: owner  # type: ignore[assignment]
+    api.search_user = lambda nick, api_key=None: {"ok": True, "found": True,
+                                                  "user": {"name": nick}}  # type: ignore[assignment]
+    api._remember_pending_sn(sn, f"https://barracks.sa.nexon.com/{sn}/detail")
+    res = api.connect_nickname("휴가중.")
+    check("N12 주인이 다른 주소는 연결하지 않음", res.get("ok") is True and owner.links == [],
+          str(owner.links))
+    check("N12 주인이 다른 주소는 보관값도 정리", not (store.data.get("barracks_pending") or {}).get("sn"),
+          str(store.data.get("barracks_pending")))
+    check("N12 연결 거절을 응답에 남김", bool(res.get("pending_skipped")),
+          str({k: res.get(k) for k in ("ok", "pending_skipped", "message")}))
+
+    same = OwnerResolver("휴가중.")
+    api._barracks_resolver = lambda: same  # type: ignore[assignment]
+    api._remember_pending_sn(sn, f"https://barracks.sa.nexon.com/{sn}/detail")
+    res2 = api.connect_nickname("휴가중.")
+    check("N12 주인이 같으면 연결", res2.get("ok") is True and same.links == [("휴가중.", sn)],
+          str(same.links))
+
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    check("N12 가입 탭을 떠나면 보관값 정리 호출", "call('clear_pending_barracks')" in bridge)
+
+
 # ---------------------------------------------------------------- UI
 def test_v229_n8_ui_scale_and_support() -> None:
     from playwright.sync_api import sync_playwright
@@ -628,7 +723,7 @@ def main() -> int:
                test_v229_n3_barracks_403, test_v229_n4_map_panel,
                test_v229_n5_window_resize, test_v229_n6_support_button,
                test_v229_n7_api_usage, test_v229_n10_window_resize_ceiling,
-               test_v229_n11_map_detail_fair,
+               test_v229_n11_map_detail_fair, test_v229_n12_pending_barracks_ttl,
                test_v229_n8_ui_scale_and_support, test_v229_n9_signup_ui):
         try:
             fn()
