@@ -228,7 +228,7 @@ def mock_js(state: dict) -> str:
       async open_external() { return {ok:true}; },
       async export_backup() { return {ok:true, message:'백업', path:'C:/backup.json'}; },
       async import_backup() { return {ok:true, state:S()}; },
-      async auth_login() { window.__CALLS.push(['auth_login']); const st=S(); st.account={...st.account, signed_in:true, email:'tester@example.com'}; return {ok:true, state:st, message:'로그인되었습니다'}; },
+      async auth_login() { window.__CALLS.push(['auth_login']); const st=S(); st.account={...st.account, signed_in:true, email:'tester@example.com'}; SET(st); return {ok:true, state:st, message:'로그인되었습니다'}; },
       async auth_signup() { return {ok:true, needs_confirmation:true, message:'가입 확인 메일을 보냈습니다'}; },
       async auth_recover() { return {ok:true, message:'비밀번호 재설정 메일을 보냈습니다'}; },
       async auth_signout() { return {ok:true, state:S(), message:'로그아웃되었습니다'}; },

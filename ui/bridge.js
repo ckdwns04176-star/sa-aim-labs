@@ -277,6 +277,22 @@
   /* 서버 rec → 화면 rec (오늘 내 점수 포함) */
 
 
+  /* v2.2.8 — 로그인 필수 게이트 ---------------------------------------
+     로그인 전에는 auth-mask 를 사용자가 닫을 수 없다(✕·닫기·바깥 클릭·ESC 무시).
+     그만 쓰려는 사람은 모달 아래 '프로그램 종료' 로 앱을 끝낸다. */
+  function authSignedIn() {
+    const acc = (AL.state || {}).account || {};
+    return !!acc.signed_in;
+  }
+  AL.authSignedIn = authSignedIn;
+
+  function setAuthGate(on) {
+    AL.authGate = !!on;
+    const mask = $('#auth-mask');
+    if (mask) mask.classList.toggle('gate', !!on);
+  }
+  AL.setAuthGate = setAuthGate;
+
   /* v1.3.0 — 기록 한 건의 종합 점수 (0~3,600) · 저장된 원점수를 게임 기준값으로 환산 */
   const GAME_REF = { kovak: 200, aimlab: 100000 };
   const AREA_KEYS = ['precision', 'wide', 'micro', 'track', 'switch'];
@@ -305,7 +321,8 @@
     if (!AL.real || !st || AL.authAutoShown) return;
     const acc = st.account || {};
     if (acc.signed_in) return;
-    if ((st.onboarding || {}).needed) return;
+    /* v2.2.8 — 로그인 필수 게이트.  첫 실행 온보딩보다 로그인이 먼저다.
+       (온보딩은 로그인 뒤 applyState 가 이어서 띄운다) */
     /* v2.0.7 — 요약 팝업을 한 번 봤다는 이유로 로그인 안내를 영영 건너뛰지 않는다.
        팝업이 떠 있으면 아래 blocking 검사가 막고, 닫히면 afterMaskClosed 가 다시 부른다. */
     const blocking = $$('.mask.show').some((m) => m.id !== 'auth-mask');
@@ -316,8 +333,6 @@
       const stillOpen = $$('.mask.show').some((m) => m.id !== 'auth-mask');
       if (stillOpen) return;
       openAuth('login');
-      const note = $('#auth-auto-note');
-      if (note) note.hidden = false;
     }, 650);
   }
 
@@ -763,7 +778,14 @@
     safeRender('home', () => { if (typeof drawHome === 'function') drawHome(); });
     safeRender('onboarding', () => maybeShowOnboarding(st));
     safeRender('update gate', () => maybeShowUpdateGate(st));
-    safeRender('login', () => maybeShowLogin(st));
+    safeRender('login', () => {
+      /* v2.2.8 — 로그아웃하면 게이트를 다시 세운다(이번 실행에서 이미 봤어도) */
+      const signedNow = authSignedIn();
+      if (!signedNow && AL.authWasSignedIn) { AL.authLater = false; AL.authAutoShown = false; }
+      AL.authWasSignedIn = signedNow;
+      if (signedNow && AL.authGate) setAuthGate(false);
+      maybeShowLogin(st);
+    });
     safeRender('nick link', () => maybeShowNickLink(st));
   }
   AL.applyState = applyState;
@@ -916,6 +938,8 @@
     const mask = $('#auth-mask');
     if (!mask) return;
     setAuthMode(mode || 'login');
+    /* v2.2.8 — 로그인 전이면 게이트 모드: 닫기·✕ 숨김 + 종료 버튼 노출 */
+    setAuthGate(!authSignedIn());
     mask.classList.add('show');
     const email = $('#auth-email');
     const st = AL.state || {};
@@ -984,9 +1008,19 @@
     }
     toast(res.message || '완료했습니다', true, 4200);
     if (mode !== 'recover') {
-      const mask = $('#auth-mask');
-      if (mask) mask.classList.remove('show');
-      if (pwEl) pwEl.value = '';
+      const signedNow = authSignedIn();
+      setAuthGate(!signedNow);
+      if (signedNow) {
+        const mask = $('#auth-mask');
+        if (mask) mask.classList.remove('show');
+        if (pwEl) pwEl.value = '';
+      } else {
+        /* v2.2.8 — 이메일 확인이 필요한 가입은 아직 로그인 전이다.  게이트를 유지하고 안내한다. */
+        const note = $('#auth-note');
+        if (note) {
+          note.innerHTML = '<b style="color:#FBD48F">확인 메일</b>을 열어 인증한 뒤 다시 로그인해 주세요 · 인증 전에는 앱을 쓸 수 없습니다.';
+        }
+      }
     }
   }
   AL.submitAuth = submitAuth;
@@ -2685,6 +2719,8 @@
     if (!AL.real || onbShown) return;
     const ob = (st && st.onboarding) || {};
     if (!ob.needed) return;
+    /* v2.2.8 — 로그인 필수 게이트가 먼저다.  로그인하면 applyState 가 이어서 온보딩을 띄운다. */
+    if (!authSignedIn()) return;
     onbShown = true;
     /* v2.2.4 — 예전 전역 `weapon`·`game` 은 에임 연습 제거(v2.0.0) 때 함께 사라져
        여기서 ReferenceError 가 나고, safeRender 가 이를 삼켜 온보딩이 안 떴다.
@@ -3503,12 +3539,21 @@
     /* ---------- 모달 닫기 ---------- */
     $$('[data-close]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const mask = $('#' + btn.dataset.close);
+        const id = btn.dataset.close;
+        /* v2.2.8 — 로그인 필수 게이트: 로그인 전에는 auth-mask 를 닫지 않는다 */
+        if (id === 'auth-mask' && AL.authGate) return;
+        const mask = $('#' + id);
         if (mask) mask.classList.remove('show');
-        if (btn.dataset.close === 'nick-mask') AL.nickLater = true;
-        if (btn.dataset.close === 'auth-mask') AL.authLater = true;
-        afterMaskClosed(btn.dataset.close);
+        if (id === 'nick-mask') AL.nickLater = true;
+        if (id === 'auth-mask') AL.authLater = true;
+        afterMaskClosed(id);
       });
+    });
+    /* v2.2.8 — 게이트 모달에서 앱을 그대로 끝낼 수 있는 유일한 버튼 */
+    const authQuit = $('#auth-quit');
+    if (authQuit) authQuit.addEventListener('click', () => {
+      if (!AL.real) { toast('앱(.exe)에서 종료합니다', false); return; }
+      call('close_window');
     });
     /* ---------- v1.0.1 · 닉네임 연결 팝업 ---------- */
     const nickConnect = $('#nick-connect');
@@ -3520,10 +3565,18 @@
     $$('.mask').forEach((mask) => {
       mask.addEventListener('mousedown', (e) => {
         if (e.target !== mask) return;
+        /* v2.2.8 — 바깥을 눌러도 게이트는 닫히지 않는다 */
+        if (mask.id === 'auth-mask' && AL.authGate) return;
         mask.classList.remove('show');
         if (mask.id === 'auth-mask') AL.authLater = true;
         afterMaskClosed(mask.id);
       });
+    });
+    /* v2.2.8 — ESC 로도 게이트를 닫을 수 없게 한다 */
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !AL.authGate) return;
+      const mask = $('#auth-mask');
+      if (mask && mask.classList.contains('show')) e.preventDefault();
     });
     $$('#cloud-tabs button').forEach((b) => b.addEventListener('click', () => setCloudMode(b.dataset.tab)));
     const cloudSubmit = $('#cloud-submit');

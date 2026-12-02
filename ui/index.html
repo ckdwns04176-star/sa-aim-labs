@@ -963,6 +963,17 @@ html,body{width:100%;height:100%}
 .mtabs button{flex:1;height:27px;border-radius:6px;font-size:10px;font-weight:800;color:var(--txt2);
   border:1px solid rgba(255,255,255,0.16);background:rgba(7,11,19,.5)}
 .mtabs button.on{color:#13161F;background:linear-gradient(180deg,#F6F8FC,var(--ac));border-color:transparent}
+/* (v2.2.8) 로그인 필수 게이트 — 로그인 전에는 이 모달을 닫을 수 없다 */
+#auth-mask.gate{right:0;bottom:0;z-index:70}
+#auth-mask.gate .modal-hd .x{display:none}
+#auth-mask.gate #auth-later{display:none}
+#auth-mask .gate-note{display:none;flex-direction:column;gap:3px;padding:9px 10px;border-radius:8px;
+  background:rgba(255,70,85,.10);border:1px solid rgba(255,70,85,.4);line-height:1.55}
+#auth-mask.gate .gate-note{display:flex}
+#auth-mask .gate-note b{font-size:11px;font-weight:800;color:#fff;letter-spacing:-.01em}
+#auth-mask .gate-note span{font-size:9px;font-weight:600;color:#D6C2C4}
+#auth-quit{display:none;margin-right:auto}
+#auth-mask.gate #auth-quit{display:inline-flex}
 /* (v2.1.5) PC방 공용 PC — '이 PC에서 로그인 유지' */
 .keep-row{display:flex;align-items:flex-start;gap:7px;padding:7px 9px;border-radius:7px;
   background:rgba(7,11,19,.5);border:1px solid rgba(255,255,255,0.14);cursor:pointer}
@@ -3990,10 +4001,15 @@ body.ad-off .mask{right:0;bottom:0}
   <div class="mask" id="auth-mask">
     <div class="modal" style="width:420px;max-width:94%">
       <div class="modal-hd">
-        <div><h3 id="auth-title">로그인</h3><span id="auth-sub">이메일 하나로 기록·설정을 다른 PC 에서도 이어 씁니다</span></div>
+        <div><h3 id="auth-title">로그인</h3><span id="auth-sub">이메일 하나로 시작하면 기록·설정이 다른 PC 에서도 이어집니다</span></div>
         <button class="x" data-close="auth-mask">✕</button>
       </div>
       <div class="modal-bd" style="gap:8px">
+        <!-- (v2.2.8) 로그인 필수 게이트 안내 — 로그인 전에만 보인다 -->
+        <div class="gate-note" id="auth-gate-note">
+          <b>서든 랩스를 이용하려면 로그인이 필요합니다</b>
+          <span>간단한 이메일 가입이면 끝납니다 · 가입·로그인하면 바로 무료로 모든 기능을 씁니다</span>
+        </div>
         <div class="tabs" id="auth-tabs">
           <button data-auth-tab="login" class="on">로그인</button>
           <button data-auth-tab="signup">회원가입</button>
@@ -4001,12 +4017,13 @@ body.ad-off .mask{right:0;bottom:0}
         </div>
         <div class="field"><label>이메일</label><input id="auth-email" class="inp" type="email" autocomplete="username" placeholder="you@example.com"></div>
         <div class="field" id="auth-pw-field"><label>비밀번호</label><input id="auth-password" class="inp" type="password" autocomplete="current-password" placeholder="6자 이상"></div>
-        <div class="mnote" id="auth-auto-note" hidden style="color:#FBD48F">처음 실행이라 로그인 안내를 띄웠습니다 · 로그인 없이도 <b>닫기</b>를 누르면 그대로 쓸 수 있습니다</div>
         <label class="keep-row" id="auth-keep-row"><input type="checkbox" id="auth-keep"><span>이 PC에서 로그인 유지<small>PC방·공용 PC에서는 끄세요 · 켜면 이 Windows 계정으로만 풀리는 암호문으로 저장합니다</small></span></label>
         <div class="mnote" id="auth-note">로그인하면 랭크전 전적·설정이 클라우드에 백업됩니다 · 지금은 무료 운영 기간이라 모든 기능을 제한 없이 씁니다</div>
       </div>
       <div class="modal-ft">
-        <button class="btn btn-ghost" data-close="auth-mask">닫기</button>
+        <!-- (v2.2.8) 로그인 전에는 닫을 수 없으니, 그만 쓰려는 사람을 위해 종료 버튼을 둔다 -->
+        <button class="btn btn-ghost" id="auth-quit">프로그램 종료</button>
+        <button class="btn btn-ghost" data-close="auth-mask" id="auth-later">닫기</button>
         <button class="btn btn-primary" id="auth-submit">로그인</button>
       </div>
     </div>

@@ -832,7 +832,12 @@ def test_v224_ui_audit() -> None:
         page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
         page.wait_for_timeout(800)
 
-        # H1 — 첫 실행 온보딩이 실제로 열린다
+        # H1 — 첫 실행: v2.2.8 로그인 필수 게이트가 먼저 뜨고, 로그인하면 온보딩이 이어진다
+        check("H1(v2.2.8) 첫 실행 로그인 게이트",
+              page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')") is True)
+        page.evaluate("()=>{const s=window.__PY_STATE; s.account={...(s.account||{}), signed_in:true};"
+                      " window.__PY_STATE=s; AL.applyState(s);}")
+        page.wait_for_timeout(700)
         check("H1 온보딩 모달 표시",
               page.evaluate("()=>document.getElementById('onb-mask').classList.contains('show')") is True)
         check("H1 온보딩 단계 0 표시",

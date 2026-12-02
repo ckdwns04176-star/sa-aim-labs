@@ -525,6 +525,15 @@ def test_ui() -> list[str]:
         page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
         page.wait_for_timeout(700)
         check("UI: 부팅 오류 없음", not errors, str(errors[:3]))
+        # v2.2.8 — 로그인 필수 게이트: 먼저 로그인해야 메인 화면을 쓴다
+        page.evaluate("()=>AL.openAuth('login')")
+        page.wait_for_timeout(250)
+        page.fill("#auth-email", "tester@example.com")
+        page.fill("#auth-password", "secret1")
+        page.click("#auth-submit")
+        page.wait_for_timeout(600)
+        check("UI(v2.2.8): 로그인 뒤 게이트 해제",
+              page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')") is False)
         check("UI: 홈 닉네임", page.eval_on_selector("#home-name", "e=>e.textContent").strip() == "스나이퍼01")
         check("UI: 잔디 84칸", page.eval_on_selector_all("#home-grass i", "els=>els.length") == 84)
         check("UI: 최근 5판 렌더", page.eval_on_selector_all("#home-games .hm-game", "els=>els.length") == 5)
@@ -828,12 +837,48 @@ def test_ui_v201() -> None:
         page.wait_for_timeout(1400)
 
         check("UI: 부팅 오류 없음(v2.0.1)", not errors, str(errors[:3]))
+        # v2.2.8 — 로그인 필수 게이트: 로그인 전에는 모달을 닫을 수 없다
         login_open = page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')")
         check("UI: 미로그인 → 로그인 모달 자동", login_open is True)
+        gate = page.evaluate("""()=>{const m=document.getElementById('auth-mask');
+            const x=m.querySelector('.modal-hd .x'), later=document.getElementById('auth-later'),
+                  quit=document.getElementById('auth-quit'), note=document.getElementById('auth-gate-note');
+            return {cls:m.classList.contains('gate'), x:getComputedStyle(x).display, later:getComputedStyle(later).display,
+                    quit:getComputedStyle(quit).display, note:getComputedStyle(note).display,
+                    noteTxt:(note.innerText||'').replace(/\\s+/g,' ').trim()};}""")
+        check("UI(v2.2.8): 로그인 게이트 클래스", gate["cls"] is True, str(gate))
+        check("UI(v2.2.8): 게이트에서 ✕·닫기 숨김", gate["x"] == "none" and gate["later"] == "none", str(gate))
+        check("UI(v2.2.8): 게이트에서 프로그램 종료 버튼", gate["quit"] != "none", str(gate))
+        check("UI(v2.2.8): 게이트 안내 문구", "로그인이 필요합니다" in gate["noteTxt"], gate["noteTxt"])
+        check("UI(v2.2.8): 로그인 유지 체크박스 유지",
+              page.evaluate("()=>!!document.getElementById('auth-keep')") is True)
+        # 닫기 버튼(데이터 속성) · 바깥 클릭 · ESC 모두 막힌다
         page.evaluate("()=>document.querySelector('#auth-mask [data-close]').click()")
+        page.wait_for_timeout(120)
+        check("UI(v2.2.8): 닫기 클릭해도 게이트 유지",
+              page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')") is True)
+        page.mouse.click(600, 700)
+        page.wait_for_timeout(120)
+        check("UI(v2.2.8): 바깥 클릭해도 게이트 유지",
+              page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')") is True)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(120)
+        check("UI(v2.2.8): ESC 로도 게이트 유지",
+              page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')") is True)
+        # 종료 버튼 → 앱에 close_window
+        page.evaluate("()=>document.getElementById('auth-quit').click()")
         page.wait_for_timeout(200)
-        check("UI: 로그인 모달 닫힘",
+        check("UI(v2.2.8): 종료 버튼 → close_window",
+              page.evaluate("()=>window.__CALLS.some(c=>c[0]==='close_window')") is True)
+        # 로그인하면 게이트가 풀리고 메인 화면으로 들어간다
+        page.fill("#auth-email", "tester@example.com")
+        page.fill("#auth-password", "secret123")
+        page.click("#auth-submit")
+        page.wait_for_timeout(600)
+        check("UI(v2.2.8): 로그인 후 게이트 해제",
               page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')") is False)
+        check("UI(v2.2.8): 로그인 후 게이트 클래스 해제",
+              page.evaluate("()=>document.getElementById('auth-mask').classList.contains('gate')") is False)
 
         nav_count = page.eval_on_selector_all(".nav-item", "els=>els.length")
         check("UI: 레일 메뉴 7개", nav_count == 7, str(nav_count))
