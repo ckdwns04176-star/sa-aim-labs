@@ -3962,6 +3962,7 @@ class Api:
         except Exception:  # noqa: BLE001 - 클라이언트를 만들 수 없으면 맵 패널만 빈다
             log.debug("mb live maps · client unavailable", exc_info=True)
             return []
+        before_calls = int(getattr(client, "calls", 0) or 0)
         for name in wanted:
             if time.monotonic() - started > budget:
                 break
@@ -4010,6 +4011,12 @@ class Api:
                        and str(m.get("map") or "").strip() and int(m.get("games") or 0) > 0]
             if cleaned:
                 out.append({"nickname": name, "maps": cleaned, "source": "recent"})
+        # 경기 목록·상세로 실제 호출이 나갔으면 사용량에도 더한다 (v2.2.9).
+        try:
+            if int(getattr(client, "calls", 0) or 0) > before_calls:
+                self._usage_bump(client, before_calls)
+        except Exception:  # noqa: BLE001
+            log.debug("mb live maps usage bump failed", exc_info=True)
         return out
 
     def _mb_maps_from_players(self, players: Sequence[dict[str, Any]], me: str) -> dict[str, Any] | None:
