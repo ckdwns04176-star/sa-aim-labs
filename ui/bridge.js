@@ -1007,6 +1007,19 @@
     const barr = barrEl ? String(barrEl.value || '').trim() : '';
     if (!email) { toast('이메일을 입력해 주세요', false); return; }
     if (mode !== 'recover' && !pw) { toast('비밀번호를 입력해 주세요', false); return; }
+    /* v2.2.9 점검 — 이메일·비밀번호를 닉네임 조회 전에 먼저 검사한다 */
+    if (mode === 'signup') {
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        toast('이메일 주소를 확인해 주세요', false);
+        if (emailEl) emailEl.focus();
+        return;
+      }
+      if (pw.length < 6) {
+        toast('비밀번호는 6자 이상으로 정해 주세요', false);
+        if (pwEl) pwEl.focus();
+        return;
+      }
+    }
     if (mode === 'signup' && !nick && !barr) {
       toast('서든어택 닉네임을 입력해 주세요 · 가입에 꼭 필요합니다', false);
       if (nickEl) nickEl.focus();
@@ -1032,6 +1045,15 @@
             : `<b style="color:#F7AFAE">${esc(msg)}</b>`
             + '<br>같은 주소로 다시 보내려면 잠시 기다린 뒤 눌러 주세요.';
         }
+      } else if (mode === 'signup' && res.nick_check_failed) {
+        /* v2.2.9 점검 — 넥슨 조회 실패(네트워크·한도)를 '닉네임이 틀렸다'로 안내하지 않는다 */
+        const note = $('#auth-note');
+        if (note) {
+          note.innerHTML = `<b style="color:#F7AFAE">${esc(msg)}</b>`
+            + '<br>잠시 뒤 다시 눌러 주세요 · 계속 안 되면 넥슨 점검 여부를 확인해 주세요.';
+        }
+        toast(msg, false, 6400);
+        return;
       } else if (mode === 'signup' && (res.need_nick || res.not_found || res.blocked)) {
         /* v2.2.9 — 닉네임을 확인하지 못해 가입을 멈춘 경우: 이유를 남기고 닉네임 칸으로 */
         const note = $('#auth-note');

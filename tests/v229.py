@@ -628,6 +628,87 @@ def test_v229_n12_pending_barracks_ttl() -> None:
     check("N12 가입 탭을 떠나면 보관값 정리 호출", "call('clear_pending_barracks')" in bridge)
 
 
+# ---------------------------------------------------------------- N13 (v2.2.9 점검 · 수정 4)
+def test_v229_n13_signup_validation_order() -> None:
+    """이메일·비밀번호를 먼저 검증하고, 넥슨 오류를 '닉네임 틀림'으로 돌려주지 않는다."""
+    api, store = _new_api()
+    searched: list[str] = []
+    signed: list[str] = []
+
+    class FakeAccount:
+        _serializable = False
+
+        def sign_up(self, email, password, keep=None):
+            signed.append(email)
+            return {"ok": True, "needs_confirmation": False, "message": "완료"}
+
+        def token(self):
+            return None, None
+
+        def client(self):
+            return None
+
+    api.account = FakeAccount()  # type: ignore[assignment]
+    api._cloud_reset_session = lambda: None  # type: ignore[assignment]
+    api.cloud_first_sync = lambda kind: {"ok": True}  # type: ignore[assignment]
+    api.fetch_barracks = lambda nickname=None, api_key=None: {  # type: ignore[assignment]
+        "ok": True, "barracks": {"nickname": nickname}, "state": {}}
+
+    def search(nick, api_key=None):
+        searched.append(nick)
+        return {"ok": True, "found": True, "user": {"name": nick}}
+
+    api.search_user = search  # type: ignore[assignment]
+
+    bad_email = api.auth_signup("not-an-email", "secret123", False, "스나이퍼01")
+    check("N13 잘못된 이메일은 먼저 거절", bad_email.get("ok") is False, str(bad_email.get("message")))
+    check("N13 잘못된 이메일이면 넥슨 호출 0회", searched == [], str(searched))
+    check("N13 이메일 오류는 need_nick=False", bad_email.get("need_nick") is False,
+          str({k: bad_email.get(k) for k in ("ok", "need_nick", "field", "message")}))
+    check("N13 이메일 칸을 알려 줌", bad_email.get("field") == "email",
+          str(bad_email.get("field")))
+
+    bad_pw = api.auth_signup("new@example.com", "123", False, "스나이퍼01")
+    check("N13 짧은 비밀번호는 먼저 거절", bad_pw.get("ok") is False and searched == [],
+          f"{bad_pw.get('message')} {searched}")
+    check("N13 비밀번호 오류는 need_nick=False", bad_pw.get("need_nick") is False
+          and bad_pw.get("field") == "password",
+          str({k: bad_pw.get(k) for k in ("ok", "need_nick", "field", "message")}))
+
+    api.search_user = lambda nick, api_key=None: {"ok": False, "message": "넥슨 API 한도 초과",
+                                                  "quota": True}  # type: ignore[assignment]
+    net = api.auth_signup("new@example.com", "secret123", False, "스나이퍼01")
+    check("N13 넥슨 오류는 가입 실패로", net.get("ok") is False, str(net.get("message")))
+    check("N13 넥슨 오류에 need_nick=False", net.get("need_nick") is False,
+          str({k: net.get(k) for k in ("ok", "need_nick", "not_found", "nick_check_failed")}))
+    check("N13 넥슨 오류를 닉네임 오류로 표시하지 않음", net.get("not_found") is not True
+          and net.get("nick_check_failed") is True,
+          str({k: net.get(k) for k in ("ok", "need_nick", "not_found", "nick_check_failed")}))
+    check("N13 넥슨 오류면 가입 안 됨", signed == [], str(signed))
+
+    api.search_user = lambda nick, api_key=None: {"ok": True, "found": False,  # type: ignore[assignment]
+                                                  "message": "없음"}
+    missing = api.auth_signup("new@example.com", "secret123", False, "없는닉")
+    check("N13 없는 닉네임은 need_nick=True", missing.get("need_nick") is True
+          and missing.get("not_found") is True,
+          str({k: missing.get(k) for k in ("ok", "need_nick", "not_found", "message")}))
+
+    api.search_user = search  # type: ignore[assignment]
+    good = api.auth_signup("new@example.com", "secret123", False, "스나이퍼01")
+    check("N13 정상 가입", good.get("ok") is True and signed == ["new@example.com"],
+          str(good.get("message")))
+
+    bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
+    check("N13 화면도 이메일 형식 검사", "이메일 주소를 확인해 주세요" in bridge)
+    check("N13 화면도 비밀번호 길이 검사", "비밀번호는 6자 이상으로 정해 주세요" in bridge
+          and "length < 6" in bridge)
+    check("N13 넥슨 오류는 다른 안내", "nick_check_failed" in bridge)
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    check("N13 README 본인 확인 한계 메모", "계정 소유자 본인 확인" in readme
+          and "닉네임 존재 여부" in readme)
+
+
 # ---------------------------------------------------------------- UI
 def test_v229_n8_ui_scale_and_support() -> None:
     from playwright.sync_api import sync_playwright
@@ -724,6 +805,7 @@ def main() -> int:
                test_v229_n5_window_resize, test_v229_n6_support_button,
                test_v229_n7_api_usage, test_v229_n10_window_resize_ceiling,
                test_v229_n11_map_detail_fair, test_v229_n12_pending_barracks_ttl,
+               test_v229_n13_signup_validation_order,
                test_v229_n8_ui_scale_and_support, test_v229_n9_signup_ui):
         try:
             fn()

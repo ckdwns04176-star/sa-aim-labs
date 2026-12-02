@@ -450,6 +450,21 @@ def attach_guard(guard: Any) -> None:
     _GUARD_REF = guard
 
 
+# v2.2.9 점검 — 가입 검증은 넥슨 닉네임 조회보다 **먼저** 한다 (auth._EMAIL 과 같은 규칙).
+_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _signup_input_error(email: str, password: str) -> dict[str, Any] | None:
+    """가입 입력 → 먼저 돌려줄 오류(없으면 None).  비싼 넥슨 조회 전에 부른다."""
+    if not _EMAIL_PATTERN.match(str(email or "").strip()):
+        return {"ok": False, "need_nick": False, "field": "email",
+                "message": "이메일 주소를 확인해 주세요"}
+    if len(str(password or "")) < 6:
+        return {"ok": False, "need_nick": False, "field": "password",
+                "message": "비밀번호는 6자 이상으로 정해 주세요"}
+    return None
+
+
 class Api:
     def __init__(self, store: Store | None = None):
         self.store = Store() if store is None else store
@@ -2952,6 +2967,11 @@ class Api:
           `need_nick` 으로 인게임 닉네임을 함께 받게 돌려준다.
         """
         try:
+            # v2.2.9 점검 — 이메일·비밀번호를 **먼저** 검증한다.  예전에는 빈약한 비밀번호로도
+            #   넥슨 닉네임 조회(최대 2콜)를 먼저 돌리고 나서 가입이 실패했다.
+            input_error = _signup_input_error(email, password)
+            if input_error:
+                return input_error
             raw_nick = str(nickname or "").strip()
             raw_url = str(barracks_url or "").strip()
             if not raw_nick and not raw_url:
@@ -2971,7 +2991,9 @@ class Api:
                         "sn": sn_hint, "nickname": "", "message": str(exc)}
             check = self.search_user(nick)
             if not check.get("ok"):
-                return {**check, "need_nick": True}
+                # v2.2.9 점검 — 넥슨 오류(네트워크·한도 초과)를 '닉네임이 틀렸다'로 돌려주면
+                #   화면이 닉네임 칸만 붙잡는다.  구분된 오류로 돌려준다.
+                return {**check, "need_nick": False, "nick_check_failed": True}
             if not check.get("found"):
                 return {"ok": False, "need_nick": True, "not_found": True,
                         "message": f"'{nick}' 닉네임을 찾지 못했습니다 · 철자를 확인해 주세요"}
