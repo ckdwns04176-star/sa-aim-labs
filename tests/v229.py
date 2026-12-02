@@ -8,6 +8,9 @@
   N6 Buy Me a Coffee 자율 후원 버튼 (조용한 스타일)
   N7 유저별 API 조회 수 — Supabase RPC 백그라운드 기록 (실패 무시)
   N8 버전 2.2.9
+  N20 맵 집계 선수당 최근 50판 · 한 번에 인당 15판(5인 75콜)
+  N21 이어서 채우기 15→30→45→50판 · 2번째 조회에 TOP3
+  N22 새 F8 취소 · N23 병영수첩 maps 우선 · N24 사용량 · N25 '자료 모으는 중' 표시
 """
 from __future__ import annotations
 
@@ -177,7 +180,9 @@ _MAPS = ["이탈리아-폭파", "프로방스(심플)", "시티캣-심플"]
 
 
 class _MapFake:
-    """최근 경기 6판 + 경기 상세(맵 이름) 를 돌려주는 테스트 클라이언트."""
+    """최근 경기 15판 + 경기 상세(맵 이름) 를 돌려주는 테스트 클라이언트."""
+
+    rows = 15
 
     def __init__(self) -> None:
         self.calls = 0
@@ -189,9 +194,10 @@ class _MapFake:
 
     def recent_matches(self, ouid, limit=10, fresh=False):
         name = str(ouid).replace("ouid-", "")
+        # 15판 — 3개 맵에 5판씩(맵 표시 기준 MAP_MIN=5) 돌아간다.
         return [{"match_id": f"{name}-{i}", "match_result": "1" if i % 2 else "0",
                  "kill": 10 + i, "death": 8 + i,
-                 "date_match": f"2026-11-30T20:1{i}:00Z"} for i in range(6)]
+                 "date_match": f"2026-11-30T20:{i:02d}:00Z"} for i in range(15)]
 
     def match_detail_cached(self, match_id):
         return None
@@ -221,7 +227,7 @@ def test_v229_n4_map_panel() -> None:
     check("N4 빈 칸·오류 칸은 제외", (maps or {}).get("owners") == 2, str((maps or {}).get("owners")))
     check("N4 맵 이름이 실제 경기 맵", {m["map"] for m in (maps or {}).get("picks", [])} <= set(_MAPS),
           str((maps or {}).get("picks")))
-    check("N4 경기 상세 조회 상한", fake.detail_calls <= 12, str(fake.detail_calls))
+    check("N4 경기 상세 조회 상한", fake.detail_calls == 2 * _MapFake.rows, str(fake.detail_calls))
 
     # F8 대기실 5인 — 스카우팅 성공 + 병영 캐시 없음 → 맵 패널이 채워진다
     original = scouting.quick_scout
@@ -494,7 +500,7 @@ def test_v229_n11_map_detail_fair() -> None:
     out = api._mb_map_rows_live(names, budget=60.0, client=fake)
     check("N11 5명 모두 행이 생김", len(out) == 5,
           str([(r.get("nickname"), len(r.get("maps") or [])) for r in out]))
-    check("N11 상세 호출은 상한 12건", fake.detail_calls == api_mod.MB_MAP_DETAIL_MAX,
+    check("N11 상세 호출은 선수별 상한까지", fake.detail_calls == 10 * len(names),
           str(fake.detail_calls))
     counts = [int(r.get("detail_calls") or 0) for r in out]
     check("N11 상세가 선수별로 고르게 배분", bool(counts) and max(counts) - min(counts) <= 1, str(counts))
@@ -515,13 +521,14 @@ def test_v229_n11_map_detail_fair() -> None:
           and int(maps.get("total_games") or 0) == 50,
           str({k: maps.get(k) for k in ("checked_games", "total_games")}))
 
-    # 상세를 못 읽은 선수는 행을 만들지 않는다
+    # 상세를 못 읽은 선수는 '빈 맵' 행만 남기고 집계·소유자에서 뺀다 (진행률에는 남는다)
     fake2 = _FairMapFake(rows=4, none_for=("다온",))
     out2 = api._mb_map_rows_live(["가람", "다온", "나래"], budget=60.0, client=fake2)
-    check("N11 상세 0건인 선수는 행 없음", all(r.get("nickname") != "다온" for r in out2),
-          str([r.get("nickname") for r in out2]))
-    check("N11 나머지 선수는 행 유지", {r.get("nickname") for r in out2} == {"가람", "나래"},
-          str([r.get("nickname") for r in out2]))
+    by2 = {r.get("nickname"): r for r in out2}
+    check("N11 상세 0건인 선수는 빈 맵 행", "다온" in by2 and not (by2["다온"] or {}).get("maps")
+          and int((by2["다온"] or {}).get("checked_games") or 0) == 0, str(by2.get("다온")))
+    check("N11 나머지 선수는 맵 행 유지", all((by2.get(n) or {}).get("maps") for n in ("가람", "나래")),
+          str({k: len((v or {}).get("maps") or []) for k, v in by2.items()}))
 
     # 상세 캐시가 차 있으면 호출 0건
     fake3 = _FairMapFake(rows=6, cached=True)
@@ -536,7 +543,8 @@ def test_v229_n11_map_detail_fair() -> None:
     check("N11 예산 기본 상한", budget <= api_mod.MB_MAP_BUDGET + 1e-6, str(budget))
     check("N11 예산 상한이 예전 2.5초보다 큼", api_mod.MB_MAP_BUDGET > 2.5, str(api_mod.MB_MAP_BUDGET))
     proxy_budget = api._mb_map_budget(5, interval=0.03)
-    check("N11 프록시 예산은 예전 2.5초 아래로 줄지 않음", proxy_budget == 2.5, str(proxy_budget))
+    check("N11 프록시 예산은 하한(2.5초) 아래로 줄지 않음",
+          proxy_budget >= api_mod.MB_MAP_BUDGET_FLOOR, str(proxy_budget))
 
 
 # ---------------------------------------------------------------- N12 (v2.2.9 점검 · 수정 3)
@@ -725,58 +733,63 @@ def test_v229_n13_signup_validation_order() -> None:
 
 # ---------------------------------------------------------------- N14 (v2.2.9 점검 · 수정 2 화면)
 def test_v229_n14_map_checked_badge() -> None:
-    """맵 패널이 'n판 중 m판 확인'을 보여 준다 — 상세를 못 읽은 판을 숨기지 않는다."""
+    """맵 패널이 '확인 m판 / 50판'을 보여 준다 — 상세를 못 읽은 판을 숨기지 않는다."""
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-    check("N14 확인 판수 배지", "판 중" in html and "checked_games" in html
-          and "total_games" in html and "확인" in html)
-    check("N14 확인 판수가 적을 때만", "checkedN < totalN" in html, "")
+    check("N14 확인 판수 배지", "checked_games" in html and "total_games" in html and "확인" in html)
+    check("N14 확인 m판 / 50판 규칙", "확인 ${ppChecked}판 / ${ppTotal}판" in html, "")
+    check("N14 팀이면 선수당 기준 표기", "'선수당 '" in html, "")
+    check("N14 자료 모으는 중 문구", "자료 모으는 중" in html, "")
     check("N14 배지를 패널 머리에", "${own}${recent}${seen}" in html, "")
 
 
 # ---------------------------------------------------------------- N15 (대기실 맵 인당 10판)
 def test_v229_n15_map_detail_per_player() -> None:
-    """5인 콜드 캐시 — 인당 10판씩 최대 50콜을 라운드 로빈으로 나눈다."""
+    """5인 콜드 캐시 — 인당 15판씩 최대 75콜을 라운드 로빈으로 나눈다."""
     from app import api as api_mod
 
     api, _store = _new_api()
-    check("N15 인당 상한 10판 상수", getattr(api_mod, "MB_MAP_PER_PLAYER", None) == 10,
+    check("N15 인당 상한 15판 상수", getattr(api_mod, "MB_MAP_PER_PLAYER", None) == 15,
           str(getattr(api_mod, "MB_MAP_PER_PLAYER", None)))
-    check("N15 상세 상한 50 (5인 × 10판)", api_mod.MB_MAP_DETAIL_MAX == 50,
+    check("N15 상세 상한 75 (5인 × 15판)", api_mod.MB_MAP_DETAIL_MAX == 75,
           str(api_mod.MB_MAP_DETAIL_MAX))
-    check("N15 상한이 인당 상한 × 자리수 이상",
-          api_mod.MB_MAP_DETAIL_MAX >= api_mod.MB_MAP_PER_PLAYER * api_mod.MB_SLOTS,
+    check("N15 상한이 인당 상한 × 자리수",
+          api_mod.MB_MAP_DETAIL_MAX == api_mod.MB_MAP_PER_PLAYER * api_mod.MB_SLOTS,
           str(api_mod.MB_MAP_DETAIL_MAX))
-    check("N15 최근 경기 조회 깊이가 인당 상한 이상",
-          api_mod.MB_MAP_LOOKBACK >= api_mod.MB_MAP_PER_PLAYER, str(api_mod.MB_MAP_LOOKBACK))
+    check("N15 최근 경기 조회 깊이가 대상 판수",
+          api_mod.MB_MAP_LOOKBACK == 50, str(api_mod.MB_MAP_LOOKBACK))
 
     names = ["가람", "나래", "다온", "라온", "마루"]
-    fake = _FairMapFake(rows=12)
-    out = api._mb_map_rows_live(names, budget=60.0, client=fake)
-    check("N15 5인 콜드 캐시에서 상세 50콜", fake.detail_calls == 50, str(fake.detail_calls))
-    check("N15 인당 10판씩 배분", sorted(fake.per_player.values()) == [10] * 5, str(fake.per_player))
-    check("N15 카드마다 상세 10콜", [int(r.get("detail_calls") or 0) for r in out] == [10] * 5,
+    fake = _FairMapFake(rows=20)
+    out = api._mb_map_rows_live(names, budget=120.0, client=fake)
+    check("N15 5인 콜드 캐시에서 상세 75콜", fake.detail_calls == 75, str(fake.detail_calls))
+    check("N15 인당 15판씩 배분", sorted(fake.per_player.values()) == [15] * 5, str(fake.per_player))
+    check("N15 카드마다 상세 15콜", [int(r.get("detail_calls") or 0) for r in out] == [15] * 5,
           str([r.get("detail_calls") for r in out]))
-    check("N15 확인 판수 10/10", all(int(r.get("checked_games") or 0) == 10
-                                 and int(r.get("total_games") or 0) == 10 for r in out),
+    check("N15 확인 15/20", all(int(r.get("checked_games") or 0) == 15
+                               and int(r.get("total_games") or 0) == 20 for r in out),
           str([(r.get("checked_games"), r.get("total_games")) for r in out]))
-    check("N15 라운드 로빈 순서", fake.order == names * 10, str(fake.order[:12]))
+    check("N15 라운드 로빈 순서", fake.order == names * 15, str(fake.order[:12]))
 
 
 # ---------------------------------------------------------------- N16 (맵 예산)
 def test_v229_n16_map_budget_for_fifty() -> None:
-    """예산은 50콜 + 목록 15콜을 직접 API(0.13초)·프록시(0.03초) 모두에서 담는다."""
+    """예산은 75콜 + 목록 15콜을 직접 API(0.13초)·프록시(0.03초) 모두에서 담는다."""
     from app import api as api_mod
 
     api, _store = _new_api()
     direct = api._mb_map_budget(5, interval=0.13)
-    check("N16 직접 API 예산이 65콜을 담음", direct >= 0.13 * 65, str(direct))
+    check("N16 직접 API 예산이 90콜을 담음", direct >= 0.13 * 90, str(direct))
+    check("N16 응답 지연 여유까지 더함", direct > 0.13 * 90, str(direct))
     check("N16 예산 상한 안", direct <= api_mod.MB_MAP_BUDGET + 1e-6, str(direct))
-    check("N16 상한이 9초 이상", api_mod.MB_MAP_BUDGET >= 9.0, str(api_mod.MB_MAP_BUDGET))
+    check("N16 상한이 15초 이상", api_mod.MB_MAP_BUDGET >= 15.0, str(api_mod.MB_MAP_BUDGET))
+    check("N16 상한에도 한계가 있음", api_mod.MB_MAP_BUDGET <= 30.0, str(api_mod.MB_MAP_BUDGET))
     proxy = api._mb_map_budget(5, interval=0.03)
-    check("N16 프록시 예산이 65콜을 담음", proxy >= 0.03 * 65, str(proxy))
+    check("N16 프록시 예산이 90콜을 담음", proxy >= 0.03 * 90, str(proxy))
     check("N16 프록시 예산은 여전히 하한 위", proxy >= api_mod.MB_MAP_BUDGET_FLOOR, str(proxy))
     single = api._mb_map_budget(1, interval=0.13)
     check("N16 한 명일 때 예산이 더 짧음", single < direct, f"{single} {direct}")
+    check("N16 한 명 예산은 인당 상한까지만", single >= 0.13 * (3 + api_mod.MB_MAP_PER_PLAYER),
+          str(single))
 
 
 # ---------------------------------------------------------------- N17 (F8 보드 먼저 · 맵은 뒤에서)
@@ -874,8 +887,8 @@ def test_v229_n17_f8_board_first() -> None:
         real_board = api._f8_board or {}
         check("N17 실제 맵이 보드에", bool((real_board.get("maps") or {}).get("picks")),
               str((real_board.get("maps") or {}).get("picks")))
-        check("N17 실제 확인 판수", int((real_board.get("maps") or {}).get("checked_games") or 0) == 12
-              and int((real_board.get("maps") or {}).get("total_games") or 0) == 12,
+        check("N17 실제 확인 판수", int((real_board.get("maps") or {}).get("checked_games") or 0) == 30
+              and int((real_board.get("maps") or {}).get("total_games") or 0) == 30,
               str({k: (real_board.get("maps") or {}).get(k)
                    for k in ("checked_games", "total_games", "owners")}))
 
@@ -985,10 +998,11 @@ def test_v229_n19_pending_maps_ui() -> None:
         check("N19 대기 중 문구 표시", "맵 불러오는 중" in pending, pending[:160])
         page.evaluate("""()=>AL.updateMaps({picks:[{map:'지하철',games:6,win:61.0,kd:57.1}],
             bans:[{map:'프로방스',games:5,win:22.0,kd:44.1}], basis:'team', recent:true,
-            checked_games:42, total_games:50}, 7)""")
+            checked_games:42, total_games:50, owners:1,
+            per_player:{checked:42,total:50,players:1}}, 7)""")
         filled = page.inner_text("#mb-lobby")
         check("N19 맵이 패널에 채워짐", "지하철" in filled and "프로방스" in filled, filled[:160])
-        check("N19 '50판 중 42판 확인' 배지", "50판 중 42판 확인" in filled, filled[:240])
+        check("N19 '확인 42판 / 50판' 배지", "확인 42판 / 50판" in filled, filled[:240])
         check("N19 카드 체크 상태 유지", page.evaluate(
             "()=>!!document.querySelector('#mb-lobby .mb-pc')") is True)
         page.evaluate("""()=>AL.updateMaps({picks:[{map:'올드타운',games:3,win:30.0}],
@@ -996,6 +1010,252 @@ def test_v229_n19_pending_maps_ui() -> None:
         stale = page.inner_text("#mb-lobby")
         check("N19 오래된 토큰은 무시", "올드타운" not in stale and "지하철" in stale, stale[:160])
         check("N19 UI 오류 없음", not errors, str(errors[:3]))
+        browser.close()
+
+
+# ---------------------------------------------------------------- N20 (선수당 50판)
+_MAPS25 = [f"맵{i:02d}" for i in range(25)]
+
+
+class _FiftyFake:
+    """선수당 최근 50판 · 30일 상세 캐시 · 25개 맵 풀(선수마다 다른 순서) 가짜 클라이언트."""
+
+    def __init__(self, rows: int = 50, maps: int = 25) -> None:
+        self.rows = int(rows)
+        self.maps = int(maps)
+        self.calls = 0
+        self.detail_calls = 0
+        self.per_player: dict[str, int] = {}
+        self.order: list[str] = []
+        self.limits: list[int] = []
+        self.cache: dict[str, dict] = {}
+        self.players: list[str] = []
+        self.on_call = None
+
+    def _idx(self, name: str) -> int:
+        return self.players.index(name) if name in self.players else 0
+
+    def resolve_ouid(self, name):
+        self.calls += 1
+        if name not in self.players:
+            self.players.append(name)
+        return f"ouid-{name}"
+
+    def recent_matches(self, ouid, limit=10, fresh=False):
+        import datetime as dt
+
+        self.calls += 1
+        self.limits.append(int(limit))
+        name = str(ouid).replace("ouid-", "")
+        base = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        return [{"match_id": f"{name}-{i}", "match_result": "1" if i % 2 else "0",
+                 "kill": 10 + (i % 7), "death": 8 + (i % 5),
+                 "date_match": (base - dt.timedelta(hours=i)).isoformat().replace("+00:00", "Z")}
+                for i in range(min(self.rows, int(limit)))]
+
+    def match_detail_cached(self, match_id):
+        return self.cache.get(str(match_id))
+
+    def match_detail(self, match_id):
+        mid = str(match_id)
+        if mid in self.cache:
+            return self.cache[mid]
+        self.calls += 1
+        self.detail_calls += 1
+        name, _, idx = mid.rpartition("-")
+        self.per_player[name] = self.per_player.get(name, 0) + 1
+        self.order.append(name)
+        det = {"match_map": _MAPS25[(int(idx) + 5 * self._idx(name)) % self.maps],
+               "match_detail": [{"user_name": name, "damage": 900}]}
+        self.cache[mid] = det
+        if self.on_call is not None:
+            self.on_call(self)
+        return det
+
+
+def test_v229_n20_fifty_games_lookback() -> None:
+    """5인 × 50판 콜드 — 한 번에 인당 15판, 총 75콜까지만 새로 읽는다."""
+    from app import api as api_mod
+
+    check("N20 대상 판수 50", api_mod.MB_MAP_LOOKBACK == 50, str(api_mod.MB_MAP_LOOKBACK))
+    check("N20 인당 상한 15판", api_mod.MB_MAP_PER_PLAYER == 15, str(api_mod.MB_MAP_PER_PLAYER))
+    check("N20 상세 상한 75", api_mod.MB_MAP_DETAIL_MAX == 75, str(api_mod.MB_MAP_DETAIL_MAX))
+
+    api, _store = _new_api()
+    names = ["가람", "나래", "다온", "라온", "마루"]
+    fake = _FiftyFake(rows=50)
+    out = api._mb_map_rows_live(names, budget=120.0, client=fake)
+    check("N20 한 번에 새 상세 75콜", fake.detail_calls == 75, str(fake.detail_calls))
+    check("N20 선수별 15콜 균등", sorted(fake.per_player.values()) == [15] * 5, str(fake.per_player))
+    check("N20 경기 목록은 50판까지", set(fake.limits) == {50}, str(sorted(set(fake.limits))))
+    check("N20 라운드 로빈 · 최근 경기부터", fake.order == names * 15, str(fake.order[:10]))
+    check("N20 확인 15 / 50", [(int(r.get("checked_games") or 0), int(r.get("total_games") or 0))
+                            for r in out] == [(15, 50)] * 5,
+          str([(r.get("checked_games"), r.get("total_games")) for r in out]))
+    check("N20 상세 없는 판은 '기타' 로 안 묶음", all(str(m.get("map")) != "기타"
+                                          for r in out for m in (r.get("maps") or [])), "")
+
+
+def test_v229_n21_resume_fill() -> None:
+    """같은 5인을 이어서 조회 — 15 → 30 → 45 → 50판, 2번째 조회에 TOP3."""
+    api, _store = _new_api()
+    names = ["가람", "나래", "다온", "라온", "마루"]
+    fake = _FiftyFake(rows=50)
+    api._client = lambda *a, **k: fake  # type: ignore[assignment]
+    players = [{"name": n} for n in names]
+    runs: list[dict] = []
+    calls: list[int] = []
+    for _ in range(5):
+        before = fake.detail_calls
+        runs.append(api._mb_maps_from_players(players, "나야") or {})
+        calls.append(fake.detail_calls - before)
+
+    progress = [(int((m.get("per_player") or {}).get("checked") or 0),
+                 int((m.get("per_player") or {}).get("total") or 0)) for m in runs]
+    check("N21 이어서 15→30→45→50", progress == [(15, 50), (30, 50), (45, 50), (50, 50), (50, 50)],
+          str(progress))
+    check("N21 1회차는 자료 모으는 중", bool(runs[0].get("collecting"))
+          and not runs[0].get("picks") and not runs[0].get("bans"), str(runs[0])[:200])
+    check("N21 1회차 확인 75 / 250판", int(runs[0].get("checked_games") or 0) == 75
+          and int(runs[0].get("total_games") or 0) == 250,
+          str({k: runs[0].get(k) for k in ("checked_games", "total_games")}))
+    check("N21 2번째 조회에 TOP3", bool(runs[1].get("picks")) and bool(runs[1].get("bans"))
+          and not runs[1].get("collecting"), str(runs[1].get("picks"))[:200])
+    check("N21 TOP3 는 5판 이상 맵만", all(int(m.get("games") or 0) >= 5
+                                     for m in (runs[1].get("picks") or []) + (runs[1].get("bans") or [])),
+          str(runs[1].get("picks")))
+    check("N21 새 호출 75/75/75/25/0", calls == [75, 75, 75, 25, 0], str(calls))
+    check("N21 모두 채우면 250콜", fake.detail_calls == 250, str(fake.detail_calls))
+    check("N21 다 채운 뒤에도 TOP3", bool(runs[4].get("picks")) and not runs[4].get("collecting"),
+          str(runs[4].get("picks"))[:160])
+
+
+def test_v229_n22_cancel_stops_fill() -> None:
+    """새 F8 이 들어와 취소되면 남은 상세 콜을 쓰지 않는다."""
+    api, _store = _new_api()
+    names = ["가람", "나래", "다온", "라온", "마루"]
+    fake = _FiftyFake(rows=50)
+    cancel = threading.Event()
+    fake.on_call = lambda f: cancel.set() if f.detail_calls >= 7 else None
+    out = api._mb_map_rows_live(names, budget=120.0, client=fake, cancel=cancel)
+    check("N22 취소 뒤 남은 콜 중단", fake.detail_calls <= 12, str(fake.detail_calls))
+    check("N22 취소 전에 읽은 결과는 반환", bool(out) and sum(int(r.get("checked_games") or 0)
+                                                  for r in out) >= 1,
+          str([(r.get("nickname"), r.get("checked_games")) for r in out]))
+    fake2 = _FiftyFake(rows=50)
+    cancel2 = threading.Event()
+    cancel2.set()
+    check("N22 이미 취소면 목록도 안 읽음", not api._mb_map_rows_live(names, budget=120.0,
+                                                             client=fake2, cancel=cancel2)
+          and fake2.calls == 0, str(fake2.calls))
+
+
+def test_v229_n23_barracks_maps_first() -> None:
+    """병영수첩 maps 가 있는 선수는 경기 상세를 읽지 않고 그 값을 우선 쓴다."""
+    from app import scouting
+
+    api, store = _new_api()
+    store.barracks_cache()["가람"] = {
+        "nickname": "가람", "saved_at": "2026-12-02T10:00:00",
+        "maps": [{"map": "프로방스(심플)", "games": 12, "win": 66.7, "kd": 58.2},
+                 {"map": "지하철", "games": 7, "win": 28.6, "kd": 44.0}]}
+    fake = _FiftyFake(rows=50)
+    out = api._mb_map_rows_live(["가람", "나래"], budget=120.0, client=fake)
+    by = {r.get("nickname"): r for r in out}
+    check("N23 병영수첩 선수는 상세 0건", "가람" not in fake.per_player, str(fake.per_player))
+    check("N23 병영수첩 maps 그대로 사용", (by.get("가람") or {}).get("source") == "barracks"
+          and len((by.get("가람") or {}).get("maps") or []) == 2,
+          str(by.get("가람"))[:200])
+    check("N23 나머지 선수는 15판까지", int((fake.per_player or {}).get("나래") or 0) == 15,
+          str(fake.per_player))
+
+    # 병영수첩 맵이 이미 있으면 F8 보드는 백그라운드를 띄우지 않는다 (상세 호출 0건)
+    win = _FakeWindow()
+    api.attach(win)  # type: ignore[arg-type]
+    store.barracks_cache().clear()
+    for n in ("가람", "나래", "다온"):
+        store.barracks_cache()[n] = {
+            "nickname": n, "maps": [{"map": "지하철", "games": 9, "win": 60.0, "kd": 55.0},
+                                       {"map": "프로방스", "games": 6, "win": 30.0, "kd": 45.0}]}
+    fake2 = _FiftyFake(rows=50)
+    api._client = lambda *a, **k: fake2  # type: ignore[assignment]
+    original = scouting.quick_scout
+    try:
+        scouting.quick_scout = _scout_ok  # type: ignore[assignment]
+        api._f8_publish({"ok": True, "screen": "lobby", "label": "파티랭크 대기실",
+                         "names": ["가람", "나래", "다온"], "path": ""})
+    finally:
+        scouting.quick_scout = original  # type: ignore[assignment]
+        api.attach(None)  # type: ignore[arg-type]
+    board = api._f8_board or {}
+    check("N23 병영수첩 맵으로 바로 표시", bool((board.get("maps") or {}).get("picks")), str(board.get("maps"))[:200])
+    check("N23 상세 호출 0건", fake2.detail_calls == 0, str(fake2.detail_calls))
+    check("N23 백그라운드를 안 띄움", not [t for t in api._f8_map_threads
+                                     if getattr(t, "is_alive", lambda: False)()],
+          str(len(api._f8_map_threads)))
+    check("N23 업데이트 푸시 없음", not win.calls("updateMaps"), str(len(win.calls("updateMaps"))))
+
+
+def test_v229_n24_usage_counts_map_calls() -> None:
+    """맵 집계가 실제로 낸 호출 수가 사용량 기록에 그대로 들어간다."""
+    from app import api_usage
+
+    api, _store = _new_api()
+    names = ["가람", "나래", "다온", "라온", "마루"]
+    fake = _FiftyFake(rows=50)
+    seen: list[int] = []
+    original = api_usage.bump
+    api_usage.bump = lambda store_, count=1, **kw: (seen.append(int(count)), {"ok": True})[1]
+    try:
+        api._mb_map_rows_live(names, budget=120.0, client=fake)
+    finally:
+        api_usage.bump = original  # type: ignore[assignment]
+    check("N24 실제 호출 수(5 id + 5 목록 + 75 상세)", bool(seen) and seen[-1] == 85,
+          f"{seen} / client.calls={fake.calls}")
+    check("N24 기록이 한 번", len(seen) == 1, str(len(seen)))
+
+
+def test_v229_n25_map_progress_ui() -> None:
+    """'자료 모으는 중 (m/50판)' · '선수당 확인 m판 / 50판' 이 화면에 그대로 나온다."""
+    from playwright.sync_api import sync_playwright
+
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    check("N25 자료 모으는 중 문구", "자료 모으는 중" in html)
+    check("N25 확인 판수 표기", "확인 ${ppChecked}판 / ${ppTotal}판" in html)
+    check("N25 선수당 표기", "'선수당 '" in html)
+
+    state = build_state()
+    state["digest"]["show"] = False
+    state["onboarding"] = {"needed": False}
+    state["account"] = {**(state.get("account") or {}), "signed_in": True, "email": "t@example.com"}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        page = browser.new_page(viewport={"width": 1440, "height": 880})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.add_init_script(mock_js(state))
+        page.goto((ROOT / "ui" / "index.html").as_uri())
+        page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
+        page.wait_for_timeout(700)
+        page.evaluate("""()=>{AL.showMatchBoard('lobby', {mode:'lobby', token:11,
+            at:'2026-12-03T06:30:00', source:'f8',
+            players:[{name:'가람', team:'ours', slot:0,
+                      solo:{games:5, win:50, kd:55, rp:3100, tier:'그랜드마스터 II'}}],
+            teams:{ours:{label:'대기실 5인', players:[]}, theirs:{players:[]}},
+            maps:{picks:[], bans:[], basis:'team', recent:true, collecting:true, owners:5,
+                  checked_games:75, total_games:250,
+                  per_player:{checked:15, total:50, players:5}}}, 'f8');}""")
+        collecting = page.inner_text("#mb-lobby")
+        check("N25 자료 모으는 중 (15/50판)", "자료 모으는 중 (15/50판)" in collecting, collecting[:200])
+        check("N25 선수당 확인 15판 / 50판", "선수당 확인 15판 / 50판" in collecting, collecting[:240])
+        page.evaluate("""()=>AL.updateMaps({picks:[{map:'지하철',games:6,win:61.0,kd:57.1}],
+            bans:[{map:'프로방스',games:5,win:22.0,kd:44.1}], basis:'team', recent:true, owners:5,
+            checked_games:150, total_games:250,
+            per_player:{checked:30, total:50, players:5}}, 11)""")
+        filled = page.inner_text("#mb-lobby")
+        check("N25 TOP3 표시", "지하철" in filled and "프로방스" in filled, filled[:200])
+        check("N25 선수당 확인 30판 / 50판", "선수당 확인 30판 / 50판" in filled, filled[:240])
+        check("N25 UI 오류 없음", not errors, str(errors[:3]))
         browser.close()
 
 
@@ -1098,7 +1358,10 @@ def main() -> int:
                test_v229_n13_signup_validation_order, test_v229_n14_map_checked_badge,
                test_v229_n15_map_detail_per_player, test_v229_n16_map_budget_for_fifty,
                test_v229_n17_f8_board_first, test_v229_n18_stale_maps_dropped,
-               test_v229_n19_pending_maps_ui,
+               test_v229_n19_pending_maps_ui, test_v229_n20_fifty_games_lookback,
+               test_v229_n21_resume_fill, test_v229_n22_cancel_stops_fill,
+               test_v229_n23_barracks_maps_first, test_v229_n24_usage_counts_map_calls,
+               test_v229_n25_map_progress_ui,
                test_v229_n8_ui_scale_and_support, test_v229_n9_signup_ui):
         try:
             fn()
