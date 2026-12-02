@@ -386,6 +386,58 @@ def test_v229_n7_api_usage() -> None:
     check("N7 조회 동작이 사용량 기록을 부른다", calls == [1], str(calls))
 
 
+# ---------------------------------------------------------------- N10 (v2.2.9 점검 · 수정 1)
+def test_v229_n10_window_resize_ceiling() -> None:
+    """창을 줄인 뒤 다시 키울 수 있어야 한다 — 상한은 '앱 시작 크기' 고정."""
+    from app import winutil
+
+    winutil.reset_start_size()
+    winutil.set_start_size(1440, 880)
+    mn, mx = winutil.resize_limits(dpi=96)
+    check("N10 기본 상한 = 시작 크기 1440×880", mn == (640, 480) and mx == (1440, 880),
+          f"{mn} {mx}")
+    box = winutil.resize_rect((100, 100, 1440, 880), "se", -740, -360,
+                              min_size=mn, max_size=mx)
+    check("N10 시작 1440×880 → 700×520", box == (100, 100, 700, 520), str(box))
+    grown = winutil.resize_rect(box, "e", 300, 0, min_size=mn, max_size=mx)
+    check("N10 줄인 뒤 오른쪽 +300 → 1000×520", grown == (100, 100, 1000, 520), str(grown))
+    capped = winutil.resize_rect(grown, "e", 5000, 0, min_size=mn, max_size=mx)
+    check("N10 상한 초과 요청은 상한에서 멈춤", capped == (100, 100, 1440, 520), str(capped))
+    capped2 = winutil.resize_rect((100, 100, 700, 520), "se", 5000, 5000,
+                                  min_size=mn, max_size=mx)
+    check("N10 상한까지 다시 키움", capped2 == (100, 100, 1440, 880), str(capped2))
+
+    # 드래그 시작 사각형이 작아도 상한은 낮아지지 않는다 (이번 수정의 핵심)
+    mn3, mx3 = winutil.resize_limits(dpi=96, start=(100, 100, 700, 520))
+    check("N10 작은 창에서 시작해도 상한 유지", mx3 == (1440, 880), str(mx3))
+
+    for dpi, expect in ((120, (1800, 1100)), (144, (2160, 1320))):
+        mn2, mx2 = winutil.resize_limits(dpi=dpi)
+        check(f"N10 {int(dpi / 96 * 100)}% 배율 상한", mx2 == expect, f"{mx2}")
+        start = (0, 0, expect[0], expect[1])
+        first = winutil.resize_rect(start, "se", 0, 0, min_size=mn2, max_size=mx2)
+        check(f"N10 {int(dpi / 96 * 100)}% 첫 드래그에 창이 줄지 않음", first == start, str(first))
+        shrunk = winutil.resize_rect(start, "e", -600, 0, min_size=mn2, max_size=mx2)
+        check(f"N10 {int(dpi / 96 * 100)}% 줄인 뒤 다시 키움",
+              winutil.resize_rect(shrunk, "e", 600, 0, min_size=mn2, max_size=mx2) == start,
+              str((shrunk, winutil.resize_rect(shrunk, "e", 600, 0, min_size=mn2, max_size=mx2))))
+
+    _mn, work_capped = winutil.resize_limits(dpi=96, work=(0, 0, 1280, 720))
+    check("N10 작업 영역보다 큰 상한은 작업 영역으로 제한", work_capped == (1280, 720), str(work_capped))
+    _mn, keep = winutil.resize_limits(dpi=96, start=(0, 0, 1440, 880), work=(0, 0, 1280, 720))
+    check("N10 시작 창이 작업 영역보다 크면 줄이지 않음", keep == (1440, 880), str(keep))
+
+    main_src = (ROOT / "main.py").read_text(encoding="utf-8")
+    api_src = (ROOT / "app" / "api.py").read_text(encoding="utf-8")
+    win_src = (ROOT / "app" / "winutil.py").read_text(encoding="utf-8")
+    check("N10 main 이 시작 크기를 넘김", "winutil.set_start_size(win_w, win_h)" in main_src)
+    check("N10 드래그 시작 크기를 상한으로 쓰지 않음",
+          "max_px = (int(rect[2]), int(rect[3]))" not in win_src
+          and "max_size = (int(rect[2]), int(rect[3]))" not in win_src)
+    check("N10 api 가 시작 크기 기준 상한을 씀", "def resize_limits(" in win_src
+          and "앱 시작 크기" in api_src and "start_window_resize" in api_src)
+
+
 # ---------------------------------------------------------------- UI
 def test_v229_n8_ui_scale_and_support() -> None:
     from playwright.sync_api import sync_playwright
@@ -480,8 +532,8 @@ def main() -> int:
     for fn in (test_v229_n1_signup_nickname, test_v229_n2_single_char_names,
                test_v229_n3_barracks_403, test_v229_n4_map_panel,
                test_v229_n5_window_resize, test_v229_n6_support_button,
-               test_v229_n7_api_usage, test_v229_n8_ui_scale_and_support,
-               test_v229_n9_signup_ui):
+               test_v229_n7_api_usage, test_v229_n10_window_resize_ceiling,
+               test_v229_n8_ui_scale_and_support, test_v229_n9_signup_ui):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

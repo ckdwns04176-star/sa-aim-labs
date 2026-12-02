@@ -324,6 +324,9 @@ def main(argv: list[str] | None = None) -> int:
     zoom = max(0.75, min(1.5, ui_scale / 100.0))
     win_w = int(round(winutil.WINDOW_WIDTH * zoom))
     win_h = int(round(winutil.WINDOW_HEIGHT * zoom))
+    # v2.2.9 점검 — 창 크기조절 상한은 이 '시작 크기'로 고정한다.  예전에는 드래그를
+    #   시작한 순간의 크기를 상한으로 써서, 한 번 줄이면 다시 키울 수 없었다.
+    winutil.set_start_size(win_w, win_h)
     x, y = _center_position(win_w, win_h)
     log.info("display %sx%s @%s · ui scale %s%% · window %sx%s at %s,%s",
              display.get("width"), display.get("height"), display.get("scale"),

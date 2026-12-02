@@ -596,6 +596,71 @@ def _set_rect(hwnd: int, x: int, y: int, w: int, h: int) -> bool:
         return False
 
 
+# ---------------------------------------------------------------- resize ceiling
+# v2.2.9 점검 — 창 크기 상한은 **앱 시작 크기**로 고정한다.  예전에는 드래그를 시작한
+#   순간의 창 크기를 상한으로 썼는데, 한 번 줄이면 그 작은 크기가 다음 드래그의
+#   상한이 되어 다시 키울 수 없었다.  main.py 가 창을 만들 때 시작 크기(논리 px)를
+#   넘기고, 첫 크기조절 때 실제 px 크기를 한 번만 기억해 DPI 배율 차이도 흡수한다.
+_APP_START: dict[str, int] = {"w": 0, "h": 0}       # 논리 px (main.py)
+_APP_START_PX: dict[str, int] = {"w": 0, "h": 0}    # 실제 px (첫 크기조절 때 관찰)
+
+
+def set_start_size(width: int, height: int) -> None:
+    """앱을 띄울 때 정한 창 크기(논리 px)를 기억한다 (main.py)."""
+    try:
+        if int(width) > 0 and int(height) > 0:
+            _APP_START.update({"w": int(width), "h": int(height)})
+    except (TypeError, ValueError):
+        pass
+
+
+def reset_start_size() -> None:
+    """테스트용 — 기억한 시작 크기를 지운다."""
+    _APP_START.update({"w": 0, "h": 0})
+    _APP_START_PX.update({"w": 0, "h": 0})
+
+
+def _remember_app_start(rect: tuple[int, int, int, int] | None) -> tuple[int, int] | None:
+    """첫 크기조절 시점의 실제 창 크기를 '앱 시작 크기'로 한 번만 기억한다."""
+    if rect is not None and not _APP_START_PX.get("w"):
+        _APP_START_PX.update({"w": int(rect[2]), "h": int(rect[3])})
+    if _APP_START_PX.get("w"):
+        return int(_APP_START_PX["w"]), int(_APP_START_PX["h"])
+    return None
+
+
+def resize_limits(*, dpi: int = 96, start: tuple[int, int, int, int] | tuple[int, int] | None = None,
+                  logical: tuple[int, int] | None = None,
+                  min_size: tuple[int, int] = (640, 480),
+                  work: tuple[int, int, int, int] | None = None) -> tuple[tuple[int, int], tuple[int, int]]:
+    """크기조절 한계 ``(min_px, max_px)`` — 순수 함수 (v2.2.9 점검).
+
+    * ``min_size`` 는 논리(96dpi) 값 — ``dpi`` 배율로 환산한다.
+    * 상한은 **앱 시작 크기**(``logical`` 기본 × 배율)이고, 시작 창이 이미 더 크면
+      (QHD 자동 보정·OS 배율) 그 크기를 지킨다 — 첫 드래그에 창이 줄지 않게.
+    * ``work`` (모니터 작업 영역) 가 있으면 그 안으로 제한하되, 시작 창보다 작게는
+      줄이지 않는다(화면이 작다고 창이 갑자기 줄어들면 안 된다).
+    """
+    scale = (float(dpi) / 96.0) if dpi else 1.0
+    if not logical:
+        logical = (_APP_START["w"] or WINDOW_WIDTH, _APP_START["h"] or WINDOW_HEIGHT)
+    min_w = max(200, int(round(int(min_size[0]) * scale)))
+    min_h = max(150, int(round(int(min_size[1]) * scale)))
+    max_w = int(round(int(logical[0]) * scale))
+    max_h = int(round(int(logical[1]) * scale))
+    start_w, start_h = 0, 0
+    if start:
+        start_w, start_h = (int(start[2]), int(start[3])) if len(tuple(start)) >= 4 else \
+            (int(start[0]), int(start[1]))
+        max_w = max(max_w, start_w)
+        max_h = max(max_h, start_h)
+    if work and int(work[2]) > 200 and int(work[3]) > 200:
+        max_w = max(start_w, min(max_w, int(work[2])))
+        max_h = max(start_h, min(max_h, int(work[3])))
+    return (min_w, min_h), (max(max_w, min_w), max(max_h, min_h))
+
+
+
 def start_resize_loop(hwnd: int, edge: str, *, min_size: tuple[int, int] = (640, 480),
                       max_size: tuple[int, int] = (0, 0),
                       max_seconds: float = 120.0) -> dict[str, Any]:
@@ -606,7 +671,8 @@ def start_resize_loop(hwnd: int, edge: str, *, min_size: tuple[int, int] = (640,
     커서 위치를 읽어 ``SetWindowPos`` 로만 처리한다(이동 루프와 같은 방식).
 
     ``min_size`` 는 논리(96dpi) 값 — 창 DPI 로 환산해 쓴다.  ``max_size`` 가 비어 있으면
-    **지금 창 크기**가 상한이다(OS 배율이 달라도 처음보다 커지지 않게).
+    **앱 시작 크기**(논리 기본 × DPI 배율 · 작업 영역 제한)가 상한이다.  드래그를
+    시작한 순간의 크기는 쓰지 않는다 — 한 번 줄인 창을 다시 키울 수 없기 때문(v2.2.9 점검).
     """
     if os.name != "nt" or not hwnd:
         return {"ok": False, "supported": False}
@@ -623,7 +689,12 @@ def start_resize_loop(hwnd: int, edge: str, *, min_size: tuple[int, int] = (640,
     scale = (dpi / 96.0) if dpi else 1.0
     min_px = (max(200, int(round(min_size[0] * scale))), max(150, int(round(min_size[1] * scale))))
     if not max_size or (int(max_size[0]) <= 0 and int(max_size[1]) <= 0):
-        max_px = (int(rect[2]), int(rect[3]))
+        start = _remember_app_start(rect)
+        try:
+            work = work_area_of_point(cursor[0], cursor[1])
+        except Exception:  # noqa: BLE001 - 작업 영역을 못 읽으면 배율 기준만 쓴다
+            work = None
+        min_px, max_px = resize_limits(dpi=dpi, start=start, min_size=min_size, work=work)
     else:
         max_px = (int(max_size[0]), int(max_size[1]))
     thread = _RESIZE_STATE.get("thread")
@@ -686,7 +757,16 @@ def resize_window_by(hwnd: int, edge: str, dx: float, dy: float, *,
         dpi = 96
     scale = (dpi / 96.0) if dpi else 1.0
     if not max_size or (int(max_size[0]) <= 0 and int(max_size[1]) <= 0):
-        max_size = (int(rect[2]), int(rect[3]))
+        start = _remember_app_start(rect)
+        try:
+            work = work_area_of_point(rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+        except Exception:  # noqa: BLE001
+            work = None
+        min_size, max_size = resize_limits(dpi=dpi, start=start, min_size=min_size, work=work)
+    else:
+        scale_min = (max(200, int(round(min_size[0] * scale))),
+                     max(150, int(round(min_size[1] * scale))))
+        min_size = scale_min
     box = resize_rect(rect, edge, float(dx) * scale, float(dy) * scale,
                       min_size=min_size, max_size=max_size)
     ok = _set_rect(hwnd, *box)
