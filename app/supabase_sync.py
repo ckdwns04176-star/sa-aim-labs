@@ -171,14 +171,18 @@ class SupabaseClient:
                                 network=True) from exc
 
     # ------------------------------------------------------------ auth
-    def rpc(self, name: str, payload: dict[str, Any] | None = None) -> Any:
+    def rpc(self, name: str, payload: dict[str, Any] | None = None,
+            token: str | None = None) -> Any:
         """PostgREST RPC 호출 — `security definer` 함수만 부르는 통로 (v2.2.7).
 
         테이블 직접 쓰기 권한 없이 서버 함수로만 데이터를 넣을 때 쓴다
         (배너 통계 `banner_stat_add`, OCR 피드백 `ocr_feedback_add`).
+        v2.2.9 — ``token`` 을 주면 그 사용자의 access token 으로 부른다
+        (`auth.uid()` 로 본인 행만 바꾸는 함수 — 예: `user_api_usage_bump`).
         """
         target = urllib.parse.quote(str(name or "").strip(), safe="")
-        return self._request("POST", f"/rest/v1/rpc/{target}", body=payload or {})
+        return self._request("POST", f"/rest/v1/rpc/{target}", body=payload or {},
+                             token=(str(token).strip() or None) if token else None)
 
     @staticmethod
     def _session(payload: dict[str, Any], email: str) -> dict[str, Any]:

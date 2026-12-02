@@ -324,6 +324,9 @@ def main(argv: list[str] | None = None) -> int:
     zoom = max(0.75, min(1.5, ui_scale / 100.0))
     win_w = int(round(winutil.WINDOW_WIDTH * zoom))
     win_h = int(round(winutil.WINDOW_HEIGHT * zoom))
+    # v2.2.9 점검 — 창 크기조절 상한은 이 '시작 크기'로 고정한다.  예전에는 드래그를
+    #   시작한 순간의 크기를 상한으로 써서, 한 번 줄이면 다시 키울 수 없었다.
+    winutil.set_start_size(win_w, win_h)
     x, y = _center_position(win_w, win_h)
     log.info("display %sx%s @%s · ui scale %s%% · window %sx%s at %s,%s",
              display.get("width"), display.get("height"), display.get("scale"),
@@ -336,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
         height=win_h,
         x=x,
         y=y,
-        min_size=(int(1280 * zoom), int(780 * zoom)),
+        min_size=(int(640 * zoom), int(480 * zoom)),
         frameless=True,
         easy_drag=False,
         shadow=True,
@@ -352,27 +355,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     api.attach(window)
 
-    # ── 창 크기 고정 ──
+    # ── 창 크기 범위 유지 (v2.2.9 — 최소 640×480 · 최대 기본 크기) ──
     # 서든어택을 4:3 저해상도로 실행했다가 바탕화면(고해상도)으로 돌아오면
-    # DPI·해상도가 바뀌며 창이 커지던 문제.  짧은 간격으로 사각형을 읽어
-    # 논리 1200×750(DPI 환산)에서 벗어나면 즉시 되돌리고, 모니터 작업 영역
-    # 밖으로 나가지 않게 좌표를 보정한다(최소화·최대화는 건드리지 않음).
-    guard = winutil.WindowGuard(paths.APP_TITLE, win_w, win_h)
+    # DPI·해상도가 바뀌며 창이 커지던 문제는 그대로 막되, v2.2.9 부터는
+    # 사용자가 그 범위 안에서 자유롭게 줄일 수 있다(듀얼모니터 세로 배치 대응).
+    guard = winutil.WindowGuard(paths.APP_TITLE, win_w, win_h,
+                                min_size=(int(640 * zoom), int(480 * zoom)))
     if guard.start():
         api.attach_guard(guard)
-        log.info("window guard on · %sx%s 고정 (해상도·DPI 변경 감시 · 이동은 자유)", win_w, win_h)
+        log.info("window guard on · 최소 %sx%s · 최대 %sx%s (해상도·DPI 변경 감시 · 이동·축소 자유)",
+                 int(640 * zoom), int(480 * zoom), win_w, win_h)
     else:
         log.info("window guard off (Windows 전용)")
 
-    # ── 최대화 완전 차단 (v1.3.1) ──
-    # 1440×880 고정.  타이틀바의 최대화 버튼을 없애고, Win32 스타일에서도
-    # WS_MAXIMIZEBOX·WS_THICKFRAME·WS_MAXIMIZE 를 지워 더블클릭·단축키로도
-    # 최대화되지 않게 한다 (최대화 후 복귀가 어긋나던 문제 자체를 막는다).
+    # ── 최대화 차단 · 크기 조절 허용 (v2.2.9) ──
+    # 1440×880 기본 · 640×480 까지 줄일 수 있다.  최대화 후 복귀가 어긋나던
+    # 문제는 예전처럼 WS_MAXIMIZEBOX·WS_MAXIMIZE 를 지워 막고, 가장자리 크기조절
+    # 테두리(WS_THICKFRAME)는 남긴다.
     try:
-        locked = winutil.fixed_window_style(api._hwnd() or 0)
-        log.info("window style fixed · %s", locked)
-    except Exception:  # noqa: BLE001 - 스타일 고정은 최선 노력
-        log.debug("window style could not be fixed", exc_info=True)
+        locked = winutil.resizable_window_style(api._hwnd() or 0)
+        log.info("window style · resizable=%s · %s", locked.get("resizable"), locked)
+    except Exception:  # noqa: BLE001 - 스타일 변경은 최선 노력
+        log.debug("window style could not be relaxed", exc_info=True)
 
     # ── v2.0.0 · 클라우드 30분 자동 백업 ──
     try:

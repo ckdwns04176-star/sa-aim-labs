@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from . import (audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, cloudmerge,
+from . import (api_usage, audioeq, auth as auth_mod, banners as banners_mod, barracks as barracks_mod, cloudmerge,
                f8watch, insights, netopt, nexon, nvidia, ocr_feedback, paddle_ocr, party_lobby, paths,
                scouting, supabase_sync, tray, updates, v140, v150, winutil)
 from .store import Store, now_iso, scrub_secrets as store_scrub, today_str
@@ -175,6 +175,32 @@ _CLOSE_ALLOWED = False
 # 캐시와 직전 판·대기실 OCR 에서 그 모양을 만든다.
 MB_SLOTS = 5
 MB_MIN_MAP_GAMES = 3
+# v2.2.9 — 대기실 5인/선택 재조회에서 팀원 최근 경기로 맵 패널을 채울 때의 상한.
+#   선수당 최근 50판까지 보고, 한 번의 집계에서 새로 읽는 상세는 인당 15판(5인 = 75판)
+#   까지다.  화면은 보드를 먼저 띄우고 맵만 뒤에서 채우므로(=_f8_publish → _start_f8_maps)
+#   기다리는 시간이 체감되지 않는다.  상세는 30일 디스크 캐시(`match_detail_cached`)에
+#   남으므로, 다음 대기실 조회는 **저장된 판을 건너뛰고 그 다음 미조회 판부터** 이어서
+#   채운다 (15 → 30 → 45 → 50판).
+MB_MAP_LOOKBACK = 50        # 플레이어당 볼 최근 경기 수 (선수당 50판)
+MB_MAP_PER_PLAYER = 15      # 한 번의 집계에서 플레이어당 새로 읽는 경기 상세 상한
+MB_MAP_DETAIL_MAX = 75      # 5인 × 인당 15판 — 맵 이름을 새로 받는 경기 상세 수 (30일 캐시)
+# 맵 패널 표시 기준 — `nexon.aggregate` 의 MAP_MIN(5판) 과 같은 값.  5판 이상인 맵이
+#   하나도 없으면 빈 칸 대신 '자료 모으는 중 (m/50판)' 을 보여 준다 (v2.2.9).
+MB_MAP_MIN = nexon.MAP_MIN
+# v2.2.9 — 2.5초는 직접 API(호출 간격 0.13초)에서 목록 15콜 + 상세 12콜(약 3.5초)을
+#   기다리지 못해 상세가 앞 선수에게 몰렸다.  예산은 호출 간격으로 계산하고(=_mb_map_budget)
+#   이 값은 그 상한이다.  프록시(0.03초)에서는 예산 안에서 더 빨리 끝난다.
+#   선수당 50판으로 늘리면 5인 한 번에 목록 15콜 + 상세 75콜 = 90콜이다.  직접 API 는
+#   0.13초 간격만으로 11.7초이고 응답 지연까지 붙으므로(콜당 0.06초 가정) 17.5초가
+#   필요하다.  그래서 상한을 18초로 올린다 — 90콜이 예산 때문에 뒤에서 잘려 '확인 0판'
+#   선수가 생기는 일을 막고, 그래도 백그라운드 스레드라 화면을 막지 않는다.
+MB_MAP_BUDGET = 18.0        # 맵 집계에 쓰는 최대 시간(초) — 백그라운드 데몬 스레드
+MB_MAP_BUDGET_FLOOR = 2.5   # 하한 — 프록시(0.03초)에서 예산이 예전(2.5초)보다 줄지 않게
+MB_MAP_CALL_INTERVAL = 0.13  # 직접 API 호출 간격 (프록시는 client.min_interval 를 따른다)
+MB_MAP_CALL_LATENCY = 0.06   # 콜당 응답 지연 여유(초) — 예산 계산에만 쓴다
+# 선택 재조회·탭 조회는 화면이 기다리는 요청이라 맵 집계 예산을 짧게 둔다.
+#   모자란 판은 다음 조회가 30일 상세 캐시에서 이어서 채운다 (F8 대기실은 백그라운드).
+MB_FOREGROUND_MAP_BUDGET = 8.0
 # v2.2.1 — F8 10인 전적 조회 예산(초).  예전 5.0초는 닉네임 해석(최대 1.8초)을 빼면
 # 50콜(10명 × basic·tier·솔로·파티·최근정보)에 2.5초도 못 줘서 절반이 '조회 시간 초과'로
 # 비었다.  사용자 요청("1번은 전적 다 채우는게 좋을꺼같아")대로 10명이면 12초,
@@ -189,6 +215,13 @@ MB_REQUERY_BUDGET = 10.0
 _MB_MAP_SUFFIX = re.compile(
     r"\s*(\((심플|폭파|폭파미션|클래식|개인전|인질|할로윈|클리어)\)|-(심플|폭파|폭파미션|클래식|개인전|인질|할로윈|클리어))\s*$"
 )
+
+
+def _mb_detail_map(detail: dict[str, Any] | None) -> str:
+    """경기 상세 → 맵 이름.  상세가 없거나 맵 이름이 없으면 빈 문자열(집계 제외)."""
+    if not isinstance(detail, dict):
+        return ""
+    return str(detail.get("match_map") or "").strip()
 
 
 def _mb_map_key(name: str) -> str:
@@ -341,8 +374,15 @@ def _mb_player_from_scout(row: dict[str, Any], me: str = "") -> dict[str, Any]:
     }
 
 
-def _mb_maps(barracks_list: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """우리 팀 병영수첩의 맵 전적을 모아 강한/약한 맵 TOP 3."""
+def _mb_maps(barracks_list: Sequence[dict[str, Any]], *,
+             min_games: int = MB_MAP_MIN) -> dict[str, Any]:
+    """우리 팀 병영수첩의 맵 전적을 모아 강한/약한 맵 TOP 3.
+
+    ``min_games`` — 맵을 보여 주기 위한 최소 판수.  기본값은 ``nexon.MAP_MIN``(5판)이며,
+    5판 이상인 맵이 하나도 없으면 ``picks``/``bans`` 가 빈 목록으로 돌아온다 — 화면은
+    그때 빈 칸 대신 '자료 모으는 중 (m/50판)' 을 그린다 (v2.2.9).  예전처럼 2·1판짜리
+    맵을 TOP3 로 올리지 않는다.
+    """
     agg: dict[str, dict[str, Any]] = {}
     for b in barracks_list:
         for m in ((b or {}).get("maps") or []):
@@ -361,7 +401,7 @@ def _mb_maps(barracks_list: Sequence[dict[str, Any]]) -> dict[str, Any]:
                 slot["kd_games"] += games
     rows = []
     for slot in agg.values():
-        if slot["games"] < MB_MIN_MAP_GAMES:
+        if slot["games"] < max(1, int(min_games or 1)):
             continue
         rows.append({"map": slot["map"], "games": slot["games"],
                      "win": round(slot["wins"] / slot["games"] * 100, 1),
@@ -371,6 +411,31 @@ def _mb_maps(barracks_list: Sequence[dict[str, Any]]) -> dict[str, Any]:
     bans = sorted(rows, key=lambda r: (r["win"], -r["games"]))[:3]
     return {"picks": picks, "bans": bans,
             "sample": sum(r["games"] for r in rows)}
+
+
+def _mb_barracks_map_rows(entry: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """병영수첩 캐시 한 건의 `maps` → 집계용 행 (없으면 빈 목록).
+
+    병영수첩 페이지는 맵별 누적 전적(최대 100판)을 준다.  이 값이 있으면 최근 경기
+    상세를 읽지 않고 그대로 맵 패널에 쓴다 (v2.2.9).
+    """
+    rows: list[dict[str, Any]] = []
+    for m in (entry or {}).get("maps") or []:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("map") or "").strip()
+        try:
+            games = int(m.get("games") or 0)
+        except (TypeError, ValueError):
+            games = 0
+        if not name or games <= 0:
+            continue
+        try:
+            win = float(m.get("win") or 0)
+        except (TypeError, ValueError):
+            win = 0.0
+        rows.append({"map": name, "games": games, "win": round(win, 1), "kd": m.get("kd")})
+    return rows
 
 
 def _mb_loose_nick(text: Any) -> str:
@@ -429,6 +494,21 @@ def attach_guard(guard: Any) -> None:
     _GUARD_REF = guard
 
 
+# v2.2.9 점검 — 가입 검증은 넥슨 닉네임 조회보다 **먼저** 한다 (auth._EMAIL 과 같은 규칙).
+_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _signup_input_error(email: str, password: str) -> dict[str, Any] | None:
+    """가입 입력 → 먼저 돌려줄 오류(없으면 None).  비싼 넥슨 조회 전에 부른다."""
+    if not _EMAIL_PATTERN.match(str(email or "").strip()):
+        return {"ok": False, "need_nick": False, "field": "email",
+                "message": "이메일 주소를 확인해 주세요"}
+    if len(str(password or "")) < 6:
+        return {"ok": False, "need_nick": False, "field": "password",
+                "message": "비밀번호는 6자 이상으로 정해 주세요"}
+    return None
+
+
 class Api:
     def __init__(self, store: Store | None = None):
         self.store = Store() if store is None else store
@@ -450,6 +530,11 @@ class Api:
         self._f8: f8watch.ScreenshotWatcher | None = None
         self._f8_board: dict[str, Any] | None = None
         self._f8_lock = __import__("threading").Lock()
+        # v2.2.9 — 보드 토큰과 맵 패널 백그라운드 채우기(취소·스레드)
+        self._f8_token = 0
+        self._f8_map_cancel: Any = None
+        self._f8_map_thread: Any = None
+        self._f8_map_threads: list[Any] = []
         # v2.2.7 — 선택 재조회에서 '사용자가 고친 칸'의 크롭(익명 피드백용).  보드마다 새로 만든다.
         self._f8_crops: dict[str, dict[str, Any]] = {}
         # v2.2.4 — 없는 닉네임(오인식 후보) 30분 기억 — 매 스크린샷 재조회 방지
@@ -674,6 +759,50 @@ class Api:
 
     def end_window_drag(self) -> dict[str, Any]:
         winutil.end_drag_loop()
+        return self._ok()
+
+    # ------------------------------------------------------------ v2.2.9 · 창 크기 조절
+    def start_window_resize(self, edge: str = "se", min_w: int = 640, min_h: int = 480,
+                            max_w: int = 0, max_h: int = 0) -> dict[str, Any]:
+        """가장자리·모서리를 끌어 창 크기를 바꾸는 루프를 시작한다 (v2.2.9).
+
+        frameless 창은 OS 크기조절 테두리가 없어 직접 처리한다.  최소 640×480,
+        최대는 넘기지 않으면 **앱 시작 크기**(1440×880 × OS DPI 배율, 작업 영역 제한)다.
+        드래그 시작 순간의 크기는 상한으로 쓰지 않는다 — 한 번 줄인 창을 다시
+        키울 수 없기 때문(v2.2.9 점검).
+        """
+        if os.name != "nt" or not self._win:
+            return self._ok(supported=False)
+        handle = self._hwnd()
+        if not handle:
+            return self._ok(supported=False)
+        guard = _GUARD_REF
+        if guard is not None and hasattr(guard, "pause"):
+            guard.pause(3.0)
+        edge_key = str(edge or "se").lower()
+        if edge_key not in ("n", "s", "e", "w", "nw", "ne", "sw", "se"):
+            edge_key = "se"
+        return self._ok(**winutil.start_resize_loop(
+            handle, edge_key,
+            min_size=(int(min_w or 640), int(min_h or 480)),
+            max_size=(int(max_w or 0), int(max_h or 0))))
+
+    def resize_window(self, edge: str = "se", dx: int = 0, dy: int = 0,
+                      min_w: int = 640, min_h: int = 480,
+                      max_w: int = 0, max_h: int = 0) -> dict[str, Any]:
+        """JS mousemove 폴백 — 시작 사각형 기준 (dx, dy) CSS px 만큼 크기를 바꿘다."""
+        if os.name != "nt" or not self._win:
+            return self._ok(supported=False)
+        handle = self._hwnd()
+        if not handle:
+            return self._ok(supported=False)
+        return self._ok(**winutil.resize_window_by(
+            handle, str(edge or "se").lower(), int(dx or 0), int(dy or 0),
+            min_size=(int(min_w or 640), int(min_h or 480)),
+            max_size=(int(max_w or 0), int(max_h or 0))))
+
+    def end_window_resize(self) -> dict[str, Any]:
+        winutil.end_resize_loop()
         return self._ok()
 
     def drag_window(self) -> dict[str, Any]:
@@ -1497,6 +1626,24 @@ class Api:
             self.store.update_settings({"api_key": key})
         return nexon.NexonClient(key, progress=self._progress, force=force)
 
+    def _usage_bump(self, client: Any = None, before: int = 0) -> None:
+        """넥슨 API 조회 1동작을 로그인 사용자의 사용량으로 기록한다 (v2.2.9).
+
+        ``before`` 부터 지금까지의 넥슨 호출 수를 보낸다.  로그인 전이면 보내지 않고,
+        네트워크·서버 실패는 조용히 무시한다(백그라운드).  조회 속도에 영향이 없다.
+        """
+        try:
+            calls = int(getattr(client, "calls", 0) or 0) - int(before or 0)
+        except Exception:  # noqa: BLE001
+            calls = 0
+        count = max(1, min(calls if calls > 0 else 1, api_usage.MAX_PER_BUMP))
+        try:
+            api_usage.bump(self.store, count,
+                           token_factory=lambda: self.account.token()[0],
+                           client_factory=self.account.client)
+        except Exception:  # noqa: BLE001 - 집계 실패가 조회를 막지 않는다
+            log.debug("api usage bump failed", exc_info=True)
+
     # v2.2.2 — 닉네임 입력창 공통 규칙.  본인 등록(온보딩·설정·홈 연결) · 타인 조회 ·
     # 순위표 추가 · 듀오/스카우팅/비교 — 어디에 붙여넣어도 병영수첩 주소
     # (`barracks.sa.nexon.com/{...SA}/detail` · `https://barracks.sa.nexon.com/...`)를
@@ -1507,6 +1654,99 @@ class Api:
     def _looks_like_url(text: str) -> bool:
         raw = str(text or "").strip().lower()
         return "://" in raw or raw.startswith("barracks.") or raw.startswith("www.") or "sa.nexon.com" in raw
+
+    # ------------------------------------------------------------ v2.2.9 · 병영주소 보관
+    PENDING_SN_KEY = "barracks_pending"
+    # v2.2.9 점검 — 보관값은 30분만 유효하다.  하루 전 주소가 다음 가입에 붙는 일을 막고,
+    #   실패·취소한 가입 시도도 바로 지운다.  남의 주소를 주울 수 있는 창을 좁힌다.
+    PENDING_SN_TTL = 30 * 60
+
+    def _remember_pending_sn(self, sn: str, url: str = "") -> dict[str, Any]:
+        """닉네임을 읽지 못한 병영수첩 주소(…SA)를 잃지 않게 저장해 둔다 (v2.2.9).
+
+        병영수첩이 403 으로 막히면 URL 에서 닉네임을 얻을 수 없다.  그래도 주소는
+        버리지 않고, 사용자가 이어서 인게임 닉네임을 입력하면 그 주소에 연결한다.
+        """
+        clean = barracks_mod.parse_sn(sn) or str(sn or "").strip().upper()
+        if not clean:
+            return {}
+        row = {"sn": clean, "url": str(url or "").strip() or barracks_mod.profile_url(clean),
+               "at": now_iso()}
+        try:
+            self.store.data[self.PENDING_SN_KEY] = row
+            self._barracks_resolver().remember_url(row["url"], clean)
+            self.store.save()
+        except Exception:  # noqa: BLE001 - 보관 실패가 입력을 막지 않는다
+            log.debug("pending barracks save failed", exc_info=True)
+        return row
+
+    def _pending_sn(self) -> dict[str, Any]:
+        """보관한 병영주소 — 30분이 지났으면 지우고 빈 값 (v2.2.9 점검)."""
+        try:
+            row = self.store.data.get(self.PENDING_SN_KEY) or {}
+        except Exception:  # noqa: BLE001
+            return {}
+        if not isinstance(row, dict) or not row.get("sn"):
+            return {}
+        if self._pending_expired(row):
+            self._clear_pending_sn()
+            return {}
+        return dict(row)
+
+    def _pending_expired(self, row: dict[str, Any]) -> bool:
+        raw = str(row.get("at") or "").strip()
+        if not raw:
+            return True
+        try:
+            when = _dt.datetime.fromisoformat(raw)
+        except ValueError:
+            return True
+        if when.tzinfo is None:
+            when = when.astimezone()
+        age = (_dt.datetime.now().astimezone() - when).total_seconds()
+        return age > self.PENDING_SN_TTL or age < -60
+
+    def _clear_pending_sn(self) -> None:
+        try:
+            if self.store.data.pop(self.PENDING_SN_KEY, None) is not None:
+                self.store.save()
+        except Exception:  # noqa: BLE001
+            log.debug("pending barracks clear failed", exc_info=True)
+
+    def clear_pending_barracks(self) -> dict[str, Any]:
+        """가입 탭을 떠나거나 취소할 때 보관한 병영주소를 지운다 (v2.2.9 점검 · UI)."""
+        self._clear_pending_sn()
+        return self._ok()
+
+    def _link_pending_sn(self, real: str) -> tuple[str, dict[str, Any]]:
+        """보관한 병영주소를 ``real`` 닉네임에 연결한다 (v2.2.9 점검).
+
+        보관 주소의 닉네임을 읽을 수 있으면(403 차단이 아님) **입력한 닉네임과 같을 때만**
+        연결한다 — 남의 병영주소를 내 계정에 붙이지 않기 위해서다.  돌려주는 두 번째
+        값은 화면에 남길 표시(`pending_linked`/`pending_skipped`).
+        """
+        pending = self._pending_sn()
+        sn = str(pending.get("sn") or "")
+        if not sn or not str(real or "").strip():
+            return "", {}
+        owner = ""
+        try:
+            row = self._barracks_resolver().lookup_sn(sn)
+            owner = str((row or {}).get("nickname") or "").strip()
+        except Exception:  # noqa: BLE001 - 못 읽으면(403 등) 입력한 닉네임을 믿는다
+            owner = ""
+        if owner and party_lobby.nick_key(owner) != party_lobby.nick_key(real):
+            self._clear_pending_sn()
+            log.info("pending barracks skipped · owner=%s input=%s", owner, real)
+            return "", {"pending_skipped": True, "pending_owner": owner, "pending_sn": sn}
+        try:
+            self._barracks_resolver().link(real, sn)
+        except Exception:  # noqa: BLE001 - 연결 실패가 닉네임 등록을 막지 않는다
+            log.debug("pending barracks link failed", exc_info=True)
+            self._clear_pending_sn()
+            return "", {"pending_skipped": True, "pending_sn": sn}
+        self._clear_pending_sn()
+        return f"병영수첩 주소로 연결 · {sn}", {"pending_linked": sn}
 
     def _nick_from_input(self, text: Any, *, field: str = "닉네임",
                          allow_empty: bool = False) -> tuple[str, str]:
@@ -1521,8 +1761,10 @@ class Api:
             row = self._barracks_resolver().lookup_sn(target)
             nick = str((row or {}).get("nickname") or "").strip()
             if not nick:
-                self._barracks_resolver().remember_url(raw)
-                raise ValueError("병영수첩 주소에서 닉네임을 읽지 못했습니다 · 닉네임을 직접 입력해 주세요")
+                # v2.2.9 — 차단(403)이면 이유를 그대로 알린다.  주소 보관은 '내 닉네임'
+                #   경로(connect_nickname · auth_signup)에서만 한다 — 타인 조회 주소를
+                #   내 병영주소로 잘못 엮지 않기 위해서다.
+                raise ValueError(str((row or {}).get("reason") or barracks_mod.BLOCKED_HINT))
             return nick[:12], f"병영수첩 주소로 연결 · {target}"
         if v140.is_ouid(target):
             try:
@@ -1579,6 +1821,7 @@ class Api:
         try:
             nick, key = self._resolve_inputs(nickname, api_key)
             client = self._client(key, force=True)
+            before_calls = int(getattr(client, "calls", 0) or 0)
             barracks = nexon.build_barracks(client, nick, progress=self._progress)
             self.store.update_settings({"nickname": barracks["nickname"]})
             self.store.barracks_cache()[barracks["nickname"]] = barracks
@@ -1608,6 +1851,8 @@ class Api:
                 self.start_match_auto_refresh()
             except Exception:  # noqa: BLE001
                 log.debug("match auto refresh not started", exc_info=True)
+            # v2.2.9 — 로그인 사용자의 넥슨 호출 수를 기록한다 (백그라운드 · 실패 무시)
+            self._usage_bump(client, before_calls)
             return {"ok": True, "barracks": barracks, "state": self._build_state(),
                     "calls": client.calls, "cache": client.cache_stats(),
                     "message": f"{barracks['nickname']} 최신화 완료"}
@@ -1946,10 +2191,12 @@ class Api:
                 row = self._barracks_resolver().lookup_sn(sn)
                 nick = str((row or {}).get("nickname") or "").strip()
                 if not nick:
-                    # 역조회가 막혔어도 ID 는 저장 — 다음 버튼이 실제 주소를 연다
-                    self._barracks_resolver().remember_url(raw)
-                    return {"ok": False, "need_nick": True, "sn": sn,
-                            "message": (row or {}).get("reason") or "주소는 저장했어요 · 닉네임을 직접 입력해 주세요"}
+                    # v2.2.9 — 역조회가 막혀도(403 차단) 주소는 저장해 두고, 인게임 닉네임을
+                    #   함께 받아 **그 주소에 연결**한다.  주소가 날아가지 않는다.
+                    self._remember_pending_sn(sn, raw)
+                    reason = str((row or {}).get("reason") or barracks_mod.BLOCKED_HINT)
+                    return {"ok": False, "need_nick": True, "blocked": bool((row or {}).get("blocked")),
+                            "sn": sn, "message": reason}
                 note = f"병영수첩 주소로 연결 · {sn}"
             else:
                 target = v140.normalize_target(raw)
@@ -1968,11 +2215,24 @@ class Api:
                 return {"ok": False, "need_nick": True, "not_found": True,
                         "message": f"'{nick}' 닉네임을 찾지 못했습니다 · 철자를 확인해 주세요"}
             real = str(((check.get("user") or {}).get("name")) or nick)
+            # v2.2.9 — 앞서 병영수첩 주소만 받아 두었으면 이번 닉네임에 연결한다.
+            #   v2.2.9 점검 — 보관값은 30분만 유효하고, 주인을 읽을 수 있으면 같은 닉네임일
+            #   때만 붙인다(_link_pending_sn).
+            extra: dict[str, Any] = {}
+            if not sn:
+                pending_note, extra = self._link_pending_sn(real)
+                note = note or pending_note
+            else:
+                # 직접 받은 주소를 연결했으면 예전에 보관한 주소는 더 쓸 일이 없다.
+                self._clear_pending_sn()
             result = self.fetch_barracks(real)
             if not result.get("ok"):
-                return {**result, "need_nick": True}
+                return {**result, "need_nick": True, **extra}
             message = f"{real} 연결 완료" + (f" · {note}" if note else "")
-            return {**result, "nickname": real, "message": message, "source": (note or "닉네임")}
+            if extra.get("pending_skipped"):
+                message += " · 다른 닉네임의 병영주소는 연결하지 않았습니다"
+            return {**result, "nickname": real, "message": message, "source": (note or "닉네임"),
+                    **extra}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
@@ -2747,16 +3007,127 @@ class Api:
             return self._err(exc, locked=False)
 
     def auth_signup(self, email: str = "", password: str = "",
-                    keep: bool | None = None) -> dict[str, Any]:
-        """회원가입 — 이메일 확인이 켜져 있으면 확인 메일 안내를 돌려준다."""
+                    keep: bool | None = None, nickname: str = "",
+                    barracks_url: str = "") -> dict[str, Any]:
+        """회원가입 — 서든 닉네임(또는 병영수첩 주소)을 **먼저 검증**하고 저장한다 (v2.2.9).
+
+        * 가입 탭에서 받은 닉네임/주소를 NEXON 에 먼저 확인한다 — 없는 닉네임으로
+          가입을 끝내지 않는다.
+        * 가입이 끝나면 그 닉네임을 **내 닉네임(1번 칸)** 으로 저장하고, 가능하면
+          병영수첩 전적까지 받아 둔다(실패해도 가입은 성공).
+        * 병영수첩이 403 으로 막혀 주소에서 닉네임을 못 읽으면 주소를 보관해 두고
+          `need_nick` 으로 인게임 닉네임을 함께 받게 돌려준다.
+        """
         try:
-            result = self.account.sign_up(email, password, keep)
+            # v2.2.9 점검 — 이메일·비밀번호를 **먼저** 검증한다.  예전에는 빈약한 비밀번호로도
+            #   넥슨 닉네임 조회(최대 2콜)를 먼저 돌리고 나서 가입이 실패했다.
+            input_error = _signup_input_error(email, password)
+            if input_error:
+                return input_error
+            raw_nick = str(nickname or "").strip()
+            raw_url = str(barracks_url or "").strip()
+            if not raw_nick and not raw_url:
+                raise ValueError("서든어택 닉네임을 입력해 주세요")
+            target = raw_nick or raw_url
+            sn_hint = barracks_mod.parse_sn(target) or barracks_mod.parse_sn(raw_url)
+            if sn_hint and not raw_nick:
+                # 주소만 준 경우 → 닉네임을 먼저 역조회한다
+                target = sn_hint
+            try:
+                nick, note = self._nick_from_input(target, field="서든어택 닉네임")
+            except ValueError as exc:
+                if sn_hint:
+                    # 가입 화면에서 준 주소는 잃지 않게 보관 — 이어서 닉네임을 입력하면 연결한다.
+                    self._remember_pending_sn(sn_hint, raw_url or target)
+                return {"ok": False, "need_nick": True, "blocked": bool(sn_hint),
+                        "sn": sn_hint, "nickname": "", "message": str(exc)}
+            check = self.search_user(nick)
+            if not check.get("ok"):
+                # v2.2.9 점검 — 넥슨 오류(네트워크·한도 초과)를 '닉네임이 틀렸다'로 돌려주면
+                #   화면이 닉네임 칸만 붙잡는다.  구분된 오류로 돌려준다.
+                return {**check, "need_nick": False, "nick_check_failed": True}
+            if not check.get("found"):
+                return {"ok": False, "need_nick": True, "not_found": True,
+                        "message": f"'{nick}' 닉네임을 찾지 못했습니다 · 철자를 확인해 주세요"}
+            real = str(((check.get("user") or {}).get("name")) or nick).strip()[:12]
+            try:
+                result = self.account.sign_up(email, password, keep)
+            except Exception:
+                # 가입이 실패하면 보관한 병영주소도 남기지 않는다 (v2.2.9 점검).
+                self._clear_pending_sn()
+                raise
+            if not result.get("ok", True):
+                # 계정 서비스가 실패를 돌려준 경우에도 보관값을 지운다 (v2.2.9 점검).
+                self._clear_pending_sn()
+                return {**result, "state": self._build_state()}
+            # 가입이 끝났으면 닉네임을 내 칸에 저장한다 (확인 메일 대기 중이어도 남겨 둔다).
+            try:
+                self._apply_signup_nickname(real)
+            except Exception:  # noqa: BLE001 - 닉네임 저장 실패가 가입을 막지 않는다
+                log.debug("signup nickname save failed", exc_info=True)
+            pending_info: dict[str, Any] = {}
+            if sn_hint:
+                try:
+                    self._barracks_resolver().link(real, sn_hint)
+                    note = note or f"병영수첩 주소로 연결 · {sn_hint}"
+                except Exception:  # noqa: BLE001
+                    log.debug("signup barracks link failed", exc_info=True)
+                # 가입이 끝났으면(주소를 직접 줬어도) 예전 보관값은 정리한다.
+                self._clear_pending_sn()
+            else:
+                # v2.2.9 — 앞서 병영수첩 주소만 받아 둔 경우(차단), 이번 닉네임에 연결한다.
+                #   v2.2.9 점검 — 30분 TTL · 주인이 같은 닉네임일 때만(_link_pending_sn).
+                pending_note, pending_info = self._link_pending_sn(real)
+                note = note or pending_note
+            if pending_info.get("pending_skipped"):
+                result["pending_skipped"] = True
+                result["pending_owner"] = pending_info.get("pending_owner")
             if not result.get("needs_confirmation"):
                 self._cloud_reset_session()
                 result["sync"] = self.cloud_first_sync("signup")
+                # 가입 직후 전적까지 채워 두면 홈이 비어 있지 않다 (느린 조회가 가입을 막지 않게 따로).
+                try:
+                    filled = self.fetch_barracks(real)
+                    result["barracks_ready"] = bool(filled.get("ok"))
+                except Exception:  # noqa: BLE001 - 전적 조회 실패는 가입 결과를 바꾸지 않는다
+                    log.debug("signup barracks fetch failed", exc_info=True)
+                    result["barracks_ready"] = False
+            result["nickname"] = real
+            result["nickname_saved"] = True
+            result["note"] = note
+            base = str(result.get("message") or "회원가입 완료")
+            result["message"] = f"{base} · {real} 연결"
             return {**result, "state": self._build_state()}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
+
+    def _apply_signup_nickname(self, nick: str) -> dict[str, Any]:
+        """가입 닉네임을 내 닉네임(1번 칸)으로 저장한다 (v2.2.9).
+
+        1번 칸에 다른 닉네임이 있으면 그 닉네임은 빈 칸으로 옮겨 보존하고,
+        1번 칸을 가입 닉네임으로 바꾼다(지금 조회 기준도 그 닉네임).
+        """
+        clean = str(nick or "").strip()[:12]
+        if not clean:
+            return self.store.accounts_state()
+        try:
+            slots = self.store.account_slots()
+            first = str((slots[0] if slots else {}).get("nickname") or "").strip()
+            if first and first.lower() != clean.lower():
+                for index in range(1, len(slots)):
+                    if not str(slots[index].get("nickname") or "").strip():
+                        self.store.save_account(index, first)
+                        break
+            self.store.save_account(0, clean)
+            self.store.switch_account(0)
+            self.store.update_settings({"nickname": clean})
+        except Exception:  # noqa: BLE001 - 칸 저장이 실패해도 설정 닉네임은 남긴다
+            log.debug("signup nickname slot save failed", exc_info=True)
+            try:
+                self.store.update_settings({"nickname": clean})
+            except Exception:  # noqa: BLE001
+                pass
+        return self.store.accounts_state()
 
     def auth_recover(self, email: str = "") -> dict[str, Any]:
         """비밀번호 찾기 — Supabase 가 재설정 링크 메일을 보낸다.
@@ -2835,6 +3206,7 @@ class Api:
             if not names:
                 raise ValueError("상대 닉네임을 1명 이상 입력해 주세요 (최대 6명) · 병영수첩 주소도 됩니다")
             client = self._client()
+            before_calls = int(getattr(client, "calls", 0) or 0)
             me_rp = 0
             try:
                 cached = self.store.barracks_cache().get(self.store.settings.get("nickname") or "", {})
@@ -2856,6 +3228,8 @@ class Api:
                     row["tips"] = v140.counter_tips(row)
             team = v140.team_summary(rows)
             self._account_use("scout")
+            # v2.2.9 — 로그인 사용자의 넥슨 호출 수를 기록한다
+            self._usage_bump(client, before_calls)
             found = len([r for r in rows if not r.get("error")])
             return {"ok": found > 0, "rows": rows, "team": team, "calls": int(getattr(client, "calls", 0)),
                     "message": f"스카우팅 {found}/{len(rows)}명 완료 · {team.get('label')} (위협도 {team.get('threat')})"}
@@ -2965,6 +3339,7 @@ class Api:
             if not nick:
                 raise ValueError("설정에서 서든 닉네임과 API 키를 먼저 저장해 주세요")
             client = self._client()
+            before_calls = int(getattr(client, "calls", 0) or 0)
             ouid = client.resolve_ouid(nick)
             # v1.0.1 (#12·#17) — 10분 목록 캐시를 건너뛰고 지금 바로 최신 판을 본다.
             rows = client.recent_matches(ouid, 1, fresh=True)
@@ -3003,6 +3378,8 @@ class Api:
                     row["tips"] = v140.counter_tips(row)
             team = v140.team_summary(out)
             found = len([r for r in out if not r.get("error")])
+            # v2.2.9 — 방금 판 상대 스카우트도 사용량으로 기록
+            self._usage_bump(client, before_calls)
             return {"ok": found > 0, "rows": out, "team": team, "opponents": opponents,
                     "map": (detail or {}).get("match_map") or "-",
                     "date": latest.get("date_match") or "",
@@ -3463,6 +3840,7 @@ class Api:
             return {"ok": False, "skipped": "닉네임이 없습니다"}
         try:
             client = self._client()
+            before_calls = int(getattr(client, "calls", 0) or 0)
             ouid = client.resolve_ouid(nick)
             rows = client.recent_matches(ouid, 8, fresh=True)
         except Exception as exc:  # noqa: BLE001
@@ -3474,12 +3852,17 @@ class Api:
         self._match_refresh.update({"at": now_iso(), "newest": newest or seen, "checked": True,
                                     "error": None, "stale": stale})
         if not newest or (newest == seen and not force):
+            # v2.2.9 — 65초 자동 최신화의 목록 조회도 사용량으로 기록(20초 안의 요청은 모아서)
+            self._usage_bump(client, before_calls)
             out = {"ok": True, "changed": False, "newest": newest, "stale": stale}
             if stale:
                 out["message"] = ("목록을 새로 받지 못했습니다 · 저장된 기록으로 확인했습니다")
             return out
         try:
-            barracks = nexon.build_barracks(self._client(force=True), nick, progress=None)
+            heavy = self._client(force=True)
+            heavy_before = int(getattr(heavy, "calls", 0) or 0)
+            barracks = nexon.build_barracks(heavy, nick, progress=None)
+            self._usage_bump(heavy, heavy_before)
             self.store.barracks_cache()[barracks["nickname"]] = barracks
             self.store.add_barracks_snapshot(barracks)
             try:
@@ -3679,6 +4062,7 @@ class Api:
             wanted, source = self._mb_names(mode, names)
             cache = self.store.barracks_cache()
             client = None
+            before_calls = 0
             players: list[dict[str, Any]] = []
             used: list[dict[str, Any]] = []
             for name in wanted[:(MB_SLOTS if mode == "lobby" else MB_SLOTS * 2)]:
@@ -3691,7 +4075,9 @@ class Api:
                     continue
                 if live:
                     try:
-                        client = client or self._client()
+                        if client is None:
+                            client = self._client()
+                            before_calls = int(getattr(client, "calls", 0) or 0)
                         players.append(_mb_player_from_scout(v140.scout_player(client, name, me_rp=0), me))
                         source = "live"
                         continue
@@ -3700,19 +4086,276 @@ class Api:
                         players[-1]["error"] = nexon.friendly_error(str(exc))
                         continue
                 players.append(_mb_player_from_barracks(name, None, me))
+            if client is not None:
+                # v2.2.9 — 매치 보드 라이브 조회도 사용량으로 기록
+                self._usage_bump(client, before_calls)
             return self._mb_board_payload(mode, players, me, source, used, live=bool(live))
         except Exception as exc:  # noqa: BLE001
             return self._err(exc, players=[], teams={}, maps={"picks": [], "bans": []})
 
+    def _mb_map_budget(self, players: int, *, interval: float | None = None) -> float:
+        """맵 집계 시간 예산 — (호출 간격 + 응답 지연 여유) × 예상 호출 수.
+
+        선수당 목록 호출 3회(닉네임 해석 1 + 랭크전 솔로·파티 2)와 상세
+        ``min(MB_MAP_DETAIL_MAX, 인당 상한 × 인원)`` 를 더한다.  5인이면 15 + 75 = 90콜이라
+        직접 API(0.13초)에서 11.7초이고, 응답 지연(콜당 ``MB_MAP_CALL_LATENCY``)까지
+        넣어야 75판을 다 읽는다.  ``MB_MAP_BUDGET`` 이 상한이다 (v2.2.9 확장 · 백그라운드).
+        """
+        try:
+            gap = float(interval if interval is not None else MB_MAP_CALL_INTERVAL)
+        except (TypeError, ValueError):
+            gap = MB_MAP_CALL_INTERVAL
+        count = max(1, int(players or 0))
+        detail = min(MB_MAP_DETAIL_MAX, MB_MAP_PER_PLAYER * count)
+        planned = count * 3 + detail
+        return min(float(MB_MAP_BUDGET),
+                   max(float(MB_MAP_BUDGET_FLOOR),
+                       (gap + MB_MAP_CALL_LATENCY) * planned + 0.4))
+
+    def _mb_map_rows_live(self, names: Sequence[str], *, budget: float | None = None,
+                          client: Any = None,
+                          cancel: Any = None) -> list[dict[str, Any]]:
+        """플레이어들의 최근 경기 → 병영수첩 모양(`maps`) 행 (v2.2.9 · v2.2.9 점검).
+
+        대기실 5인 F8 · 선택 재조회는 `scouting.quick_scout` 만 돌려 랭크만 받아오고
+        맵 전적(`maps`)은 가져오지 않는다.  여기서는 경기 목록(2콜 · 10분 캐시)과
+        경기 상세(30일 캐시)로 맵 이름·승패·K/D 를 모아 `_mb_maps` 가 바로 쓰는 모양으로
+        돌려준다.
+
+        * 빈 칸·오인식 칸이 섞여 있어도 **조회에 성공한 이름만** 쓴다.
+        * 상세 상한(MB_MAP_DETAIL_MAX = 인당 15판 × 5인 = 75)은 **선수별 라운드 로빈**으로 나눈다 —
+          최근 경기 한 판씩 돌아가며 받아서, 앞 선수가 예산을 다 쓰고 뒷 선수가 `detail=None` 이
+          되는 일을 막는다.  한 선수가 가져가는 상세는 ``MB_MAP_PER_PLAYER`` 판까지다.
+        * 상세는 30일 디스크 캐시(`match_detail_cached`)에 남는다.  캐시에 있는 판은 **새 호출
+          상한(``detail_calls``)에서 차감하지 않고**, 그 다음 미조회 판부터 이어서 채운다
+          (15 → 30 → 45 → 50판).
+        * 병영수첩 `maps` 가 있는 선수는 상세를 읽지 않고 그 값을 그대로 쓴다 (`source="barracks"`).
+        * 상세를 못 읽은 판은 **집계에서 뺍니다.**  `nexon.aggregate` 가 그것을
+          `"기타"` 행으로 만들면 없는 맵 전적이 생기기 때문입니다.
+        * 확인 판수(`checked_games`/`total_games`)와 선수별 호출 수를 함께 돌려준다.
+        * ``cancel``(``threading.Event``)이 서면 **바로 멈춘다** — 새 F8 스크린샷이 들어와
+          이전 맵 계산이 쓸모없어졌을 때 남은 API 콜을 쓰지 않게 한다 (v2.2.9).
+        * 실패는 조용히 건너뛴다 — 맵 패널 때문에 F8 분석이 느려지면 안 된다.
+        """
+        wanted = [str(n or "").strip() for n in names if str(n or "").strip()][:MB_SLOTS]
+        if not wanted:
+            return []
+        started = time.monotonic()
+        per_player: list[dict[str, Any]] = []
+        rows_by_name: dict[str, dict[str, Any]] = {}
+        try:
+            client = client or self._client()
+        except Exception:  # noqa: BLE001 - 클라이언트를 만들 수 없으면 맵 패널만 빈다
+            log.debug("mb live maps · client unavailable", exc_info=True)
+            return []
+        before_calls = int(getattr(client, "calls", 0) or 0)
+        interval = float(getattr(client, "min_interval", MB_MAP_CALL_INTERVAL)
+                         or MB_MAP_CALL_INTERVAL)
+        if budget is None:
+            budget = self._mb_map_budget(len(wanted), interval=interval)
+        budget = float(budget)
+        detail_calls = 0
+
+        def stopped() -> bool:
+            if cancel is not None and bool(getattr(cancel, "is_set", lambda: False)()):
+                return True
+            return time.monotonic() - started > budget
+
+        # 0) 병영수첩에 맵 전적이 있는 선수는 상세를 읽지 않고 그 값을 그대로 쓴다 (v2.2.9)
+        try:
+            cache = self.store.barracks_cache() or {}
+        except Exception:  # noqa: BLE001 - 캐시를 못 읽으면 최근 경기로 간다
+            cache = {}
+        index = _mb_barracks_index(cache) if cache else {}
+        pending: list[str] = []
+        for name in wanted:
+            entry = _mb_cache_lookup(cache, name, index) if cache else None
+            bmaps = _mb_barracks_map_rows(entry)
+            if bmaps:
+                rows_by_name[name] = {"nickname": name, "maps": bmaps, "source": "barracks",
+                                      "checked_games": 0, "total_games": 0, "detail_calls": 0}
+            else:
+                pending.append(name)
+
+        # 1) 선수별 최근 경기 목록 (최근 경기부터)
+        for name in pending:
+            if stopped():
+                break
+            try:
+                ouid = name if v140.is_ouid(name) else client.resolve_ouid(name)
+            except Exception:  # noqa: BLE001 - 없는 이름·한도 초과는 건너뛴다
+                continue
+            rows: list[dict[str, Any]] = []
+            try:
+                fetcher = getattr(client, "recent_matches", None)
+                if callable(fetcher):
+                    rows = [m for m in (fetcher(ouid, MB_MAP_LOOKBACK) or [])
+                            if isinstance(m, dict)]
+                else:
+                    for mtype in getattr(nexon, "MATCH_TYPES", ()):  # 옛·테스트 클라이언트
+                        rows.extend(client.matches(ouid, mtype))
+                rows.sort(key=nexon.match_time, reverse=True)
+                rows = rows[:MB_MAP_LOOKBACK]
+            except Exception:  # noqa: BLE001
+                continue
+            if not rows:
+                continue
+            per_player.append({"name": name, "rows": rows,
+                               "details": [None] * len(rows), "detail_calls": 0})
+
+        # 2) 상세는 최근 경기부터 한 판씩 **선수별 라운드 로빈**
+        details_left = MB_MAP_DETAIL_MAX
+        depth = 0
+        while details_left > 0 and per_player and depth < MB_MAP_LOOKBACK:
+            if stopped():
+                break
+            for entry in per_player:
+                if depth >= len(entry["rows"]):
+                    continue
+                # 인당 상한 — 한 선수가 상세를 독식하지 않는다 (v2.2.9)
+                if int(entry["detail_calls"]) >= MB_MAP_PER_PLAYER:
+                    continue
+                mid = str(entry["rows"][depth].get("match_id") or "")
+                if not mid:
+                    continue
+                detail: dict[str, Any] | None = None
+                try:
+                    cached = getattr(client, "match_detail_cached", None)
+                    if callable(cached):
+                        detail = cached(mid)
+                except Exception:  # noqa: BLE001 - 캐시 조회 실패는 새 조회로 넘긴다
+                    detail = None
+                if detail is None:
+                    if details_left <= 0 or stopped():
+                        break
+                    try:
+                        detail_calls += 1
+                        entry["detail_calls"] += 1
+                        detail = client.match_detail(mid)
+                    except Exception:  # noqa: BLE001 - 상세 하나 실패는 그 판만 건너뛴다
+                        detail = None
+                    details_left -= 1
+                entry["details"][depth] = detail
+            depth += 1
+
+        # 3) 상세를 읽은 판만 집계한다 — 못 읽은 판은 "기타" 로 만들지 않고 뺀다.
+        #    상세를 하나도 못 읽은 선수도 **진행률을 위해 행은 남긴다** (maps 는 빈 목록).
+        for entry in per_player:
+            pairs = [(row, det) for row, det in zip(entry["rows"], entry["details"])
+                     if _mb_detail_map(det)]
+            total = len(entry["rows"])
+            checked = len(pairs)
+            row = {"nickname": entry["name"], "maps": [], "source": "recent",
+                   "checked_games": checked, "total_games": total,
+                   "detail_calls": entry["detail_calls"]}
+            if not checked:
+                log.info("mb live maps · %s detail=0/%d → 맵 없이 진행률만", entry["name"], total)
+                rows_by_name[entry["name"]] = row
+                continue
+            try:
+                maps = (nexon.aggregate([p[0] for p in pairs], [p[1] for p in pairs],
+                                        entry["name"]) or {}).get("maps") or []
+            except Exception:  # noqa: BLE001 - 집계 실패는 그 사람만 건너뛴다
+                rows_by_name[entry["name"]] = row
+                continue
+            cleaned = [{"map": str(m.get("map") or "").strip(),
+                        "games": int(m.get("games") or 0),
+                        "win": float(m.get("win") or 0),
+                        "kd": m.get("kd")}
+                       for m in maps if isinstance(m, dict)
+                       and str(m.get("map") or "").strip()
+                       and str(m.get("map") or "").strip() != "기타"
+                       and int(m.get("games") or 0) > 0]
+            log.info("mb live maps · %s list=1 detail=%d checked=%d/%d maps=%d",
+                     entry["name"], entry["detail_calls"], checked, total, len(cleaned))
+            row["maps"] = cleaned
+            rows_by_name[entry["name"]] = row
+        out = [rows_by_name[name] for name in wanted if name in rows_by_name]
+        log.info("mb live maps · players=%d details=%d/%d %.1fs (budget %.1fs, gap %.2fs)",
+                 len(per_player), detail_calls, MB_MAP_DETAIL_MAX,
+                 time.monotonic() - started, budget, interval)
+        # 경기 목록·상세로 실제 호출이 나갔으면 사용량에도 더한다 (v2.2.9).
+        try:
+            if int(getattr(client, "calls", 0) or 0) > before_calls:
+                self._usage_bump(client, before_calls)
+        except Exception:  # noqa: BLE001
+            log.debug("mb live maps usage bump failed", exc_info=True)
+        return out
+
+    def _mb_maps_from_players(self, players: Sequence[dict[str, Any]], me: str,
+                              *, cancel: Any = None,
+                              budget: float | None = None) -> dict[str, Any] | None:
+        """조회 성공한 카드들(또는 내 기록)의 최근 경기로 강한/약한 맵 TOP 3 (v2.2.9).
+
+        * 대상은 **선수당 최근 50판**이고, 한 번에 새로 읽는 상세는 인당 15판(5인 75판)까지다.
+          상세는 30일 캐시에 남아 다음 조회에서 저장된 판을 건너뛰고 이어서 채운다.
+        * 표시는 ``nexon.MAP_MIN``(5판) 이상인 맵만 — 5판 이상 맵이 하나도 없으면
+          ``collecting`` 을 켜고 ``per_player``(확인 m판 / 50판)를 넘겨 화면이
+          '자료 모으는 중 (m/50판)' 을 그리게 한다.  2·1판짜리 맵으로 TOP3 를 만들지 않는다.
+        * 병영수첩 `maps` 가 있는 선수는 상세를 읽지 않고 그 값이 행에 들어 온다.
+        * ``cancel``(``threading.Event``)은 백그라운드 채우기(_f8_maps_worker)가 새 F8
+          스크린샷으로 중단될 때 넘어온다 — 서면 상세 조회를 더 하지 않는다 (v2.2.9).
+        """
+        def stopped() -> bool:
+            return cancel is not None and bool(getattr(cancel, "is_set", lambda: False)())
+
+        names = [str((p or {}).get("name") or "").strip() for p in players
+                 if isinstance(p, dict) and not p.get("error")]
+        names = [n for n in dict.fromkeys(names) if n]
+        rows = self._mb_map_rows_live(names, cancel=cancel, budget=budget)
+        if stopped():
+            return None
+        if not rows and me:
+            rows = self._mb_map_rows_live([me], cancel=cancel, budget=budget)
+        if stopped():
+            return None
+        if not rows:
+            return None
+        maps = _mb_maps(rows, min_games=MB_MAP_MIN)
+        live_rows = [r for r in rows if str(r.get("source") or "") == "recent"]
+        owner_rows = [r for r in rows if r.get("maps")]
+        owners = len(owner_rows)
+        maps["recent"] = bool(live_rows)
+        maps["owners"] = owners
+        # v2.2.9 — 상세를 못 읽어 집계에서 뺸 판이 있다.  화면이 '확인 m판 / 50판'을
+        #   그릴 수 있게 확인 판수를 함께 넘긴다 (팀 합계 + 선수당 바닥값).
+        maps["checked_games"] = sum(int(r.get("checked_games") or 0) for r in live_rows)
+        maps["total_games"] = sum(int(r.get("total_games") or 0) for r in live_rows)
+        checks = [int(r.get("checked_games") or 0) for r in live_rows]
+        totals = [int(r.get("total_games") or 0) for r in live_rows]
+        maps["per_player"] = {
+            "checked": min(checks) if checks else 0,
+            "total": min(MB_MAP_LOOKBACK, min(totals)) if totals else 0,
+            "players": len(live_rows),
+        }
+        # 5판 이상인 맵이 하나도 없으면 TOP3 대신 '자료 모으는 중 (m/50판)'
+        maps["collecting"] = not maps.get("picks") and not maps.get("bans")
+        basis_names = [str(r.get("nickname") or "") for r in (owner_rows or rows)]
+        if me and len(basis_names) == 1 \
+                and party_lobby.nick_key(basis_names[0]) == party_lobby.nick_key(me):
+            maps["basis"] = "me"
+        elif basis_names:
+            maps["basis"] = "team"
+        else:
+            maps["basis"] = "none"
+        if maps["basis"] == "me":
+            maps["owner"] = me
+        return maps
+
     def _mb_board_payload(self, mode: str, players: list[dict[str, Any]], me: str,
                           source: str, used: Sequence[dict[str, Any]] | None = None,
                           *, live: bool = False, split: dict[str, Any] | None = None,
-                          extra: dict[str, Any] | None = None) -> dict[str, Any]:
+                          extra: dict[str, Any] | None = None,
+                          defer_maps: bool = False) -> dict[str, Any]:
         """선수 카드 목록 → 매치 보드 한 화면분 (탭·F8 이 같은 모양을 쓴다).
 
         ``split`` = ``{"ours": [...], "theirs": [...]}`` — F8 10인처럼 **팀이 이미
         나뉘어** 있으면 그 목록을 그대로 쓴다.  v2.1.x 는 이름을 한 줄로 펴 놓고
         5명씩 잘라서, 상단에서 1칸이라도 못 읽으면 하단 선수가 상단으로 올라왔다.
+
+        ``defer_maps`` — 대기실 5인에서 **맵만 나중에** 채운다(v2.2.9).  병영 캐시에 맵이
+        있으면 그걸 쓰고, 없으면 ``maps:"basis": "pending"`` 으로 표시해 화면이
+        '맵 불러오는 중'을 그리게 한다.  실제 채우기는 ``_start_f8_maps`` 가 한다.
         """
         if mode == "match10":
             ours = theirs = None
@@ -3761,6 +4404,18 @@ class Api:
                     own_maps["basis"], own_maps["owner"] = "me", me
                     own_maps["owners"] = 1
                     maps = own_maps
+        if (not maps["picks"] and not maps["bans"] and live and mode == "lobby"
+                and not defer_maps):
+            # v2.2.9 — 병영 캐시까지 비면 **조회 성공한 팀원의 최근 경기**로 맵을 모은다.
+            #   (빈 칸·오인식 칸이 섞여 있어도 채워진 이름만 쓴다. 상한은 헬퍼 안에)
+            try:
+                live_maps = self._mb_maps_from_players(players, me,
+                                                      budget=MB_FOREGROUND_MAP_BUDGET)
+            except Exception:  # noqa: BLE001 - 맵 패널 때문에 보드를 막지 않는다
+                log.debug("mb live maps failed", exc_info=True)
+                live_maps = None
+            if live_maps:
+                maps = live_maps
         if "basis" not in maps:
             names = [str((b or {}).get("nickname") or "").strip() for b in used_rows]
             names = [n for n in names if n]
@@ -3770,6 +4425,12 @@ class Api:
                              else "team" if owners else "none")
             if maps["basis"] == "me":
                 maps["owner"] = me
+        if (defer_maps and live and mode == "lobby"
+                and not maps["picks"] and not maps["bans"]):
+            # v2.2.9 — 병영 캐시에도 없으면 기다리지 않는다.  화면은 '맵 불러오는 중'을
+            #   먼저 그리고, 맵은 데몬 스레드가 채워 AL.updateMaps 로 패널만 다시 그린다.
+            maps = {"picks": [], "bans": [], "sample": 0, "basis": "pending",
+                    "owners": len([b for b in used_rows if (b or {}).get("nickname")])}
         found = len([p for p in players if not p.get("error")])
         label = "대기실 5인" if mode == "lobby" else "10인 매치"
         return self._ok(mode=mode, me=me, players=players, teams=teams, maps=maps,
@@ -4027,7 +4688,8 @@ class Api:
             pairs.append((name, row if isinstance(row, dict) else None))
         return pairs
 
-    def _f8_build(self, result: dict[str, Any], *, live: bool = True) -> dict[str, Any]:
+    def _f8_build(self, result: dict[str, Any], *, live: bool = True,
+                  defer_maps: bool = False) -> dict[str, Any]:
         """OCR 결과 → 매치 보드 payload (없는 사람만 NEXON API 로 병렬 조회).
 
         v2.2.1 — 팀 분리·예산·행 짝짓기를 고쳤다.
@@ -4038,6 +4700,8 @@ class Api:
           해석에 절반을 쓰고 50콜을 2.5초에 몰아넣어 절반이 '조회 시간 초과'였다.
         * **짝짓기**: ``quick_scout`` 의 전체 행(``raw``)을 쓴다 — 화면용 슬림 행에는
           최근 5판(`recent5`)이 없어 칩이 비고, 무기도 한글 라벨로 바뀐다.
+        * **맵(v2.2.9)**: ``defer_maps`` 면 대기실 5인의 맵 계산을 기다리지 않는다 —
+          ``maps.basis="pending"`` 으로 보드를 먼저 내보내고 ``_start_f8_maps`` 가 뒤에서 채운다.
         """
         names = [str(n) for n in (result.get("names") or []) if str(n or "").strip()]
         mode = "match10" if result.get("screen") == "match10" else "lobby"
@@ -4065,8 +4729,12 @@ class Api:
         source = "f8"
         if missing and live:
             budget = F8_SCOUT_BUDGET_MANY if len(missing) > MB_SLOTS else F8_SCOUT_BUDGET
+            before_calls = 0
+            live_client = None
             try:
                 client = self._client()
+                live_client = client
+                before_calls = int(getattr(client, "calls", 0) or 0)
                 got = scouting.quick_scout(client, missing, budget=budget)
                 rows = [row for row in (got.get("raw") or got.get("rows") or [])
                         if isinstance(row, dict)]
@@ -4078,6 +4746,8 @@ class Api:
                         fallback = _mb_player_from_barracks(name, None, me)
                         fallback["error"] = (row or {}).get("error") or "정보 없음"
                         cards[name] = fallback
+                # v2.2.9 — F8 분석 1회를 로그인 사용자의 API 사용량으로 기록
+                self._usage_bump(live_client, before_calls)
             except Exception as exc:  # noqa: BLE001 - API 실패는 빈 카드로
                 log.debug("f8 live scouting failed", exc_info=True)
                 for name in missing:
@@ -4095,6 +4765,7 @@ class Api:
         payload = self._mb_board_payload(
             mode, players, me, source, used, live=live,
             split={"ours": ours, "theirs": theirs} if mode == "match10" else None,
+            defer_maps=bool(defer_maps and mode == "lobby"),
             extra={
                 "f8": {"screen": result.get("screen"), "label": result.get("label"),
                        "file": os.path.basename(str(result.get("path") or "")),
@@ -4102,12 +4773,15 @@ class Api:
                        "classify_by": result.get("classify_by") or "",
                        "names": names, "size": list(result.get("size") or []),
                        "top": list(wanted["ours"]), "bottom": list(wanted["theirs"])}})
+        # v2.2.9 — 맵 백그라운드가 '지금 보드'의 결과인지 가리는 토큰
+        payload["token"] = self._next_f8_token()
         with self._f8_lock:
             self._f8_board = payload
         # v2.2.7 — 선택 재조회에서 '사용자가 고친 칸'을 보낼 수 있게 칸 그림을 기억한다.
         self._remember_feedback_crops(result, wanted, mode)
+        pending = str((payload.get("maps") or {}).get("basis") or "") == "pending"
         return {"ok": bool(payload.get("ok")), "board": payload,
-                "message": payload.get("message") or ""}
+                "message": payload.get("message") or "", "maps_pending": pending}
 
     _f8_build._serializable = False  # type: ignore[attr-defined]
 
@@ -4228,6 +4902,8 @@ class Api:
                 board = dict(self._f8_board or {})
             if not board:
                 return self._err("재조회할 매치 보드가 없습니다 · F8 스크린샷을 먼저 읽어 주세요")
+            # v2.2.9 — 재조회는 보드를 새로 만든다.  진행 중인 맵 채우기는 멈춘다.
+            self._cancel_f8_maps()
             mode = "match10" if board.get("mode") == "match10" else "lobby"
             teams = board.get("teams") or {}
             ours = [dict(card) for card in ((teams.get("ours") or {}).get("players") or [])
@@ -4242,6 +4918,7 @@ class Api:
                 return self._err("닉네임이 비어 있습니다 · 칸의 닉네임을 적어 주세요")
             me = self._store_nick()
             client = self._client()
+            before_calls = int(getattr(client, "calls", 0) or 0)
             force = bool(getattr(client, "force", False))
             try:
                 setattr(client, "force", True)
@@ -4253,6 +4930,8 @@ class Api:
                     log.debug("nexon force flag restore failed", exc_info=True)
             rows = [row for row in (got.get("raw") or got.get("rows") or [])
                     if isinstance(row, dict)]
+            # v2.2.9 — 선택 재조회 1회를 로그인 사용자의 API 사용량으로 기록
+            self._usage_bump(client, before_calls)
             if got.get("busy") or not rows:
                 # 같은 이름을 감시기가 지금 조회 중이면 결과가 비어 온다 — 그때 카드를
                 # 지우면 잘 보이던 전적이 '정보 없음'으로 바뀌므로 보드를 건드리지 않는다.
@@ -4282,9 +4961,26 @@ class Api:
                 "f8-live" if done else (board.get("source") or "f8"), [], live=True,
                 split={"ours": ours, "theirs": theirs} if mode == "match10" else None,
                 extra={"f8": dict(board.get("f8") or {})})
-            # 맵 패널은 이번 재조회와 무관하다 — 이전 값을 그대로 유지한다.
-            if board.get("maps"):
-                payload["maps"] = board["maps"]
+            # v2.2.9 — 대기실 보드는 이전 맵 패널을 그대로 쓰되, 비어 있거나 이번 재조회로
+            #   새로 채워진 선수가 있으면 그 선수(또는 내) 최근 경기로 강한/약한 맵을 채운다.
+            previous_maps = board.get("maps") or {}
+            need_maps = (mode == "lobby" and (not previous_maps.get("picks") or bool(done)))
+            live_maps = None
+            if need_maps:
+                try:
+                    live_maps = self._mb_maps_from_players(ours + theirs, me,
+                                                           budget=MB_FOREGROUND_MAP_BUDGET)
+                except Exception:  # noqa: BLE001 - 재조회 결과를 맵 때문에 버리지 않는다
+                    log.debug("mb requery maps failed", exc_info=True)
+                    live_maps = None
+            # 새로 모은 판이 아직 5판 기준을 못 넘으면(collecting) 이전 TOP3 를 그대로 둔다.
+            if live_maps and (not live_maps.get("collecting") or not previous_maps.get("picks")):
+                payload["maps"] = live_maps
+            elif previous_maps:
+                # 맵 패널은 이번 재조회와 무관하다 — 이전 값을 그대로 유지한다.
+                payload["maps"] = previous_maps
+            # v2.2.9 — 재조회 결과에도 새 토큰 (뒤쳐진 맵 결과가 덮지 않게)
+            payload["token"] = self._next_f8_token()
             with self._f8_lock:
                 self._f8_board = payload
             return {"ok": True, "board": payload, "requeried": fixed,
@@ -4293,12 +4989,19 @@ class Api:
             return self._err(exc)
 
     def _f8_publish(self, result: dict[str, Any]) -> None:
-        """감시 결과를 화면에 반영 — OS 창을 끌어올리지 않고 앱 탭만 바꾼다."""
+        """감시 결과를 화면에 반영 — OS 창을 끌어올리지 않고 앱 탭만 바꾼다.
+
+        v2.2.9 — 대기실 5인은 **보드를 먼저** 띄우고, 맵 패널(인당 10판 · 최대 50콜)은
+        데몬 스레드가 뒤에서 채워 ``AL.updateMaps`` 로 그 패널만 다시 그린다.  예전에는
+        맵 계산(최대 9초)이 끝나야 보드가 떠서 F8을 읽자마자 화면이 늦게 바뀌었다.
+        """
         board: dict[str, Any] | None = None
+        pending_maps = False
         if result.get("ok"):
             try:
-                built = self._f8_build(result, live=True)
+                built = self._f8_build(result, live=True, defer_maps=True)
                 board = built.get("board")
+                pending_maps = bool(built.get("maps_pending"))
             except Exception:  # noqa: BLE001 - 한 장 실패는 다음 스크린샷으로
                 log.exception("f8 board build failed")
         window = self._win
@@ -4309,6 +5012,8 @@ class Api:
                 window.evaluate_js(
                     "window.AL && AL.showF8Board ? AL.showF8Board(%s) : null"
                     % json.dumps(board, ensure_ascii=False))
+                if pending_maps:
+                    self._start_f8_maps(board)
             else:
                 window.evaluate_js(
                     "window.AL && AL.f8Notice ? AL.f8Notice(%s) : null"
@@ -4319,6 +5024,96 @@ class Api:
             log.debug("f8 push failed", exc_info=True)
 
     _f8_publish._serializable = False  # type: ignore[attr-defined]
+
+    # ------------------------------------------------- v2.2.9 · 맵 패널 백그라운드 채우기
+    def _next_f8_token(self) -> int:
+        """보드마다 새 토큰 — 뒤쳐진 맵 결과가 지금 보드를 덮어쓰지 않게 한다."""
+        with self._f8_lock:
+            self._f8_token = int(getattr(self, "_f8_token", 0) or 0) + 1
+            return self._f8_token
+
+    _next_f8_token._serializable = False  # type: ignore[attr-defined]
+
+    def _cancel_f8_maps(self) -> None:
+        """진행 중인 맵 채우기에 중단 신호 — 남은 API 콜을 쓰지 않게 한다."""
+        with self._f8_lock:
+            event = self._f8_map_cancel
+        if event is not None:
+            try:
+                event.set()
+            except Exception:  # noqa: BLE001 - 이미 끝난 이벤트는 무시
+                log.debug("f8 map cancel failed", exc_info=True)
+
+    _cancel_f8_maps._serializable = False  # type: ignore[attr-defined]
+
+    def _start_f8_maps(self, board: dict[str, Any]) -> Any:
+        """보드를 띄운 뒤 맵 패널만 데몬 스레드로 채운다 (v2.2.9)."""
+        self._cancel_f8_maps()
+        cancel = __import__("threading").Event()
+        with self._f8_lock:
+            self._f8_map_cancel = cancel
+        token = int(board.get("token") or 0)
+        players = [dict(card)
+                   for team in ("ours", "theirs")
+                   for card in ((((board.get("teams") or {}).get(team) or {}).get("players")) or [])
+                   if isinstance(card, dict)]
+        me = str(board.get("me") or "")
+        thread = __import__("threading").Thread(
+            target=self._f8_maps_worker, args=(token, players, me, cancel),
+            name="f8-maps", daemon=True)
+        with self._f8_lock:
+            alive = [t for t in self._f8_map_threads if getattr(t, "is_alive", lambda: False)()]
+            self._f8_map_threads = alive + [thread]
+            self._f8_map_thread = thread
+        thread.start()
+        return thread
+
+    _start_f8_maps._serializable = False  # type: ignore[attr-defined]
+
+    def _f8_maps_worker(self, token: int, players: list[dict[str, Any]], me: str,
+                        cancel: Any) -> None:
+        """데몬 스레드 본체 — 맵을 계산해 지금 보드에만 반영한다."""
+        if cancel.is_set():
+            return
+        try:
+            maps = self._mb_maps_from_players(players, me, cancel=cancel)
+        except Exception:  # noqa: BLE001 - 맵 패널 때문에 보드를 망치지 않는다
+            log.debug("f8 background maps failed", exc_info=True)
+            maps = None
+        if cancel.is_set():
+            return
+        payload = maps or {"picks": [], "bans": [], "sample": 0, "basis": "none", "owners": 0}
+        if not self._apply_f8_maps(token, payload, cancel=cancel):
+            log.info("f8 maps · 토큰 %s 결과는 버림(보드가 이미 바뀜)", token)
+
+    _f8_maps_worker._serializable = False  # type: ignore[attr-defined]
+
+    def _apply_f8_maps(self, token: int, maps: dict[str, Any], *, cancel: Any = None) -> bool:
+        """백그라운드 맵 결과를 지금 보드에 반영하고 화면 패널만 다시 그린다.
+
+        ``token`` 이 `지금 보드`(``_f8_board``)와 다르거나 취소됐으면 버리고 False.
+        """
+        if cancel is not None and bool(getattr(cancel, "is_set", lambda: False)()):
+            return False
+        with self._f8_lock:
+            board = self._f8_board
+            if not board or int(board.get("token") or 0) != int(token or 0):
+                return False
+            board = dict(board)
+            board["maps"] = maps
+            self._f8_board = board
+        window = self._win
+        if window is None:
+            return True
+        try:
+            window.evaluate_js(
+                "window.AL && AL.updateMaps ? AL.updateMaps(%s, %s) : null"
+                % (json.dumps(maps, ensure_ascii=False), json.dumps(int(token or 0))))
+        except Exception:  # noqa: BLE001 - 화면이 없으면 조용히 (보드 상태는 이미 갱신)
+            log.debug("f8 map update push failed", exc_info=True)
+        return True
+
+    _apply_f8_maps._serializable = False  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------ misc
     def app_info(self) -> dict[str, Any]:

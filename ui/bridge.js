@@ -656,9 +656,28 @@
     AL.theme = theme;
   }
 
+  /* v2.2.9 — 창이 기본 레이아웃(1280×780)보다 작아지면(듀얼모니터 세로 배치 등)
+     화면 전체를 **비율 그대로** 줄인다.  body{zoom:var(--ui)} 가 이미 있으므로
+     이 값만 내리면 좌측 레일·본문·하단/우측 광고 4개가 같은 비율로 남는다. */
+  const FIT_W = 1280, FIT_H = 780;
+  function fitWindowZoom() {
+    const iw = Number(window.innerWidth) || FIT_W;
+    const ih = Number(window.innerHeight) || FIT_H;
+    const raw = Math.min(iw / FIT_W, ih / FIT_H);
+    const zoom = Math.max(0.4, Math.min(1, raw));
+    document.documentElement.style.setProperty('--ui', String(Math.round(zoom * 1000) / 1000));
+    return zoom;
+  }
+  AL.fitWindowZoom = fitWindowZoom;
+
   function applyUiScale(px) {
-    /* v2.0.7 — 100% 고정 (사용자 요청 · 설정 UI 숨김).  예전 저장값이 남아 있어도 무시한다. */
-    document.documentElement.style.setProperty('--ui', '1');
+    /* v2.0.7 — 100% 고정 (사용자 요청 · 설정 UI 숨김).  예전 저장값이 남아 있어도 무시한다.
+       v2.2.9 — 창이 기본 레이아웃보다 작으면 비율 유지 축소로 넘긴다. */
+    if (window.innerWidth >= FIT_W && window.innerHeight >= FIT_H) {
+      document.documentElement.style.setProperty('--ui', '1');
+    } else {
+      fitWindowZoom();
+    }
     AL.uiScale = 100;
   }
 
@@ -786,7 +805,9 @@
       if (signedNow && AL.authGate) setAuthGate(false);
       maybeShowLogin(st);
     });
-    safeRender('nick link', () => maybeShowNickLink(st));
+    /* v2.2.9 — 서든 닉네임 연결 팝업(#nick-mask) 자동 오픈 제거.
+       회원가입에서 닉네임을 필수로 받으므로 가입·로그인 직후 따로 띄우지 않는다.
+       (수동 경로 — 설정 닉네임 칸 · 병영수첩 1·2·3 슬롯 · 온보딩 — 은 그대로 남는다) */
   }
   AL.applyState = applyState;
 
@@ -952,12 +973,19 @@
   AL.openAuth = openAuth;
 
   function setAuthMode(mode) {
+    /* v2.2.9 점검 — 가입 탭을 떠나면 보관해 둔 병영주소를 지운다 (30분 TTL + 즉시 정리). */
+    if (AL.authMode === 'signup' && mode !== 'signup' && AL.real) {
+      try { call('clear_pending_barracks'); } catch (e) { /* 가입 탭 정리 실패는 무시 */ }
+    }
     AL.authMode = mode;
     $$('#auth-tabs [data-auth-tab]').forEach((b) => b.classList.toggle('on', b.dataset.authTab === mode));
     const labels = AUTH_LABEL[mode] || AUTH_LABEL.login;
     const title = $('#auth-title'); if (title) title.textContent = labels[0];
     const submit = $('#auth-submit'); if (submit) submit.textContent = labels[1];
     const pw = $('#auth-pw-field'); if (pw) pw.hidden = mode === 'recover';
+    /* v2.2.9 — 서든 닉네임은 회원가입 탭에서만 필수로 받는다 */
+    const nickField = $('#auth-nick-field'); if (nickField) nickField.hidden = mode !== 'signup';
+    const barrField = $('#auth-barracks-field'); if (barrField) barrField.hidden = mode !== 'signup';
     const note = $('#auth-note');
     if (note) {
       note.innerHTML = mode === 'recover'
@@ -973,13 +1001,36 @@
     const emailEl = $('#auth-email'), pwEl = $('#auth-password');
     const email = emailEl ? String(emailEl.value || '').trim() : '';
     const pw = pwEl ? String(pwEl.value || '') : '';
+    /* v2.2.9 — 회원가입은 서든 닉네임(또는 병영수첩 주소)이 필수 */
+    const nickEl = $('#auth-nick'), barrEl = $('#auth-barracks');
+    const nick = nickEl ? String(nickEl.value || '').trim() : '';
+    const barr = barrEl ? String(barrEl.value || '').trim() : '';
     if (!email) { toast('이메일을 입력해 주세요', false); return; }
     if (mode !== 'recover' && !pw) { toast('비밀번호를 입력해 주세요', false); return; }
+    /* v2.2.9 점검 — 이메일·비밀번호를 닉네임 조회 전에 먼저 검사한다 */
+    if (mode === 'signup') {
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        toast('이메일 주소를 확인해 주세요', false);
+        if (emailEl) emailEl.focus();
+        return;
+      }
+      if (pw.length < 6) {
+        toast('비밀번호는 6자 이상으로 정해 주세요', false);
+        if (pwEl) pwEl.focus();
+        return;
+      }
+    }
+    if (mode === 'signup' && !nick && !barr) {
+      toast('서든어택 닉네임을 입력해 주세요 · 가입에 꼭 필요합니다', false);
+      if (nickEl) nickEl.focus();
+      return;
+    }
     if (!AL.real) { toast('앱(.exe)에서 로그인합니다', false); return; }
-    busy(true, mode === 'recover' ? '재설정 메일을 보내는 중…' : '로그인하는 중…');
+    busy(true, mode === 'recover' ? '재설정 메일을 보내는 중…'
+      : mode === 'signup' ? '닉네임을 확인하고 가입하는 중…' : '로그인하는 중…');
     const keep = !!($('#auth-keep') || {}).checked;      // v2.1.5 · 기본 꺼짐
     const res = mode === 'login' ? await call('auth_login', email, pw, keep)
-      : mode === 'signup' ? await call('auth_signup', email, pw, keep)
+      : mode === 'signup' ? await call('auth_signup', email, pw, keep, nick, barr)
       : await call('auth_recover', email);
     busy(false);
     if (!res || !res.ok) {
@@ -994,6 +1045,25 @@
             : `<b style="color:#F7AFAE">${esc(msg)}</b>`
             + '<br>같은 주소로 다시 보내려면 잠시 기다린 뒤 눌러 주세요.';
         }
+      } else if (mode === 'signup' && res.nick_check_failed) {
+        /* v2.2.9 점검 — 넥슨 조회 실패(네트워크·한도)를 '닉네임이 틀렸다'로 안내하지 않는다 */
+        const note = $('#auth-note');
+        if (note) {
+          note.innerHTML = `<b style="color:#F7AFAE">${esc(msg)}</b>`
+            + '<br>잠시 뒤 다시 눌러 주세요 · 계속 안 되면 넥슨 점검 여부를 확인해 주세요.';
+        }
+        toast(msg, false, 6400);
+        return;
+      } else if (mode === 'signup' && (res.need_nick || res.not_found || res.blocked)) {
+        /* v2.2.9 — 닉네임을 확인하지 못해 가입을 멈춘 경우: 이유를 남기고 닉네임 칸으로 */
+        const note = $('#auth-note');
+        if (note) {
+          note.innerHTML = `<b style="color:#F7AFAE">${esc(msg)}</b>`
+            + (res.blocked
+              ? '<br>병영수첩 주소는 저장해 두었습니다 · 인게임 닉네임(특수문자 포함)을 <b>닉네임 칸</b>에 적고 다시 눌러 주세요.'
+              : '<br>인게임에서 쓰는 닉네임을 그대로 적어 주세요.');
+        }
+        if (nickEl) nickEl.focus();
       }
       toast(msg, false, 6400);
       return;
@@ -3149,6 +3219,61 @@
       });
     }
 
+    /* ---------- v2.2.9 · 창 크기 조절 (테두리 없는 창) ----------
+       가장자리·모서리 8곳에 투명한 띠를 두고, 누르면 파이썬이 커서를 따라
+       SetWindowPos 로 크기를 바꾼다.  최소 640×480 · 최대 기본(1440×880)까지.
+       좁은 세로 모니터에서 줄이면 fitWindowZoom 이 화면 전체를 비율로 줄인다. */
+    const WRES_MIN = { w: 640, h: 480 };
+    /* 최대는 앱 시작 크기 — python 이 DPI 배율·작업 영역으로 정한다 (0,0 = 위임).
+       드래그 시작 크기를 쓰면 한 번 줄인 창을 다시 키울 수 없다 (v2.2.9 점검) */
+    const WRES_MAX = { w: 0, h: 0 };
+    $$('.wres').forEach((grip) => {
+      grip.addEventListener('mousedown', async (e) => {
+        if (!AL.real || e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const edge = String(grip.dataset.edge || '');
+        if (!edge) return;
+        const start = { x: e.screenX, y: e.screenY };
+        let usedJs = false;
+        const result = await call('start_window_resize', edge, WRES_MIN.w, WRES_MIN.h, WRES_MAX.w, WRES_MAX.h);
+        if (result && result.supported === false) usedJs = true;
+        if (!usedJs) return;
+        // 폴백 — Win32 를 못 쓰는 환경: 화면 좌표 차이를 그대로 넘긴다.
+        const move = (ev) => {
+          call('resize_window', edge, ev.screenX - start.x, ev.screenY - start.y,
+               WRES_MIN.w, WRES_MIN.h, WRES_MAX.w, WRES_MAX.h);
+        };
+        const up = () => {
+          window.removeEventListener('mousemove', move);
+          window.removeEventListener('mouseup', up);
+        };
+        window.addEventListener('mousemove', move);
+        window.addEventListener('mouseup', up);
+      });
+    });
+
+    /* ---------- v2.2.9 · 창 크기에 맞춰 비율 유지 축소 ---------- */
+    let fitRaf = 0;
+    const refit = () => {
+      if (fitRaf) return;
+      fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitWindowZoom(); });
+    };
+    window.addEventListener('resize', refit);
+    fitWindowZoom();
+
+    /* ---------- v2.2.9 · 조용한 자율 후원 버튼 (강제 아님) ---------- */
+    const supportBtn = $('#support-btn');
+    if (supportBtn) {
+      supportBtn.addEventListener('click', async () => {
+        const url = 'https://buymeacoffee.com/salabs';
+        if (!AL.real) { try { window.open(url, '_blank'); } catch (e) { /* ignore */ } return; }
+        const res = await call('open_external', url);
+        if (res && res.ok) toast('☕ 응원 감사합니다 · 후원 페이지를 브라우저로 열었습니다', true, 4200);
+        else toast('후원 페이지를 열지 못했습니다 · 잠시 후 다시 시도해 주세요', false);
+      });
+    }
+
     /* ---------- v2.0.0 · 회원 로그인 · 듀오 시너지 ---------- */
     const authTabs = $('#auth-tabs');
     if (authTabs) authTabs.addEventListener('click', (e) => {
@@ -3952,6 +4077,12 @@
     /* ==================================================================
        v2.1.0 — F8 스크린샷 분석 (오버레이 대체)
        ================================================================== */
+    /* v2.2.9 — 대기실 5인 보드는 먼저 뜨고 맵 패널은 백엔드가 AL.updateMaps 로 뒤에서 채운다.
+       basis 가 'pending' 이면 화면은 '맵 불러오는 중'을 그린다. */
+    AL.f8MapsPending = function (board) {
+      const maps = (board && board.maps) || {};
+      return maps.basis === 'pending';
+    };
     function f8FeedbackUrl() {
       const f8 = (AL.state && AL.state.f8) || {};
       return f8.feedback_form || 'https://forms.gle/jdzt23cSbTkPZ8Tp7';
@@ -4159,6 +4290,7 @@
     if (!bridgeUp()) { watchBridge(); return; }
     phase = 'booting';
     AL.real = true;
+    if (document.body) document.body.classList.add('desk-app');
     hideBridgeError();
     splashSet(18, '앱 데이터를 불러오는 중…');
     busy(true, '앱 데이터를 불러오는 중…');
