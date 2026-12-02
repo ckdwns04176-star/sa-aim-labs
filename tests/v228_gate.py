@@ -45,6 +45,7 @@ def test_v228_g2_html_gate() -> None:
     check("G2 안내 문구", "서든 랩스를 이용하려면 로그인이 필요합니다" in html)
     check("G2 이전 '닫으면 그대로 쓸 수 있다' 문구 제거", "auth-auto-note" not in html)
     check("G2 로그인 유지 옵션 유지", 'id="auth-keep"' in html and "이 PC에서 로그인 유지" in html)
+    check("G2 창 닫기·업데이트 경고가 게이트 위", "#close-mask, #update-mask{z-index:80}" in html)
 
 
 def test_v228_g3_version() -> None:

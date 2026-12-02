@@ -865,6 +865,15 @@ def test_ui_v201() -> None:
         page.wait_for_timeout(120)
         check("UI(v2.2.8): ESC 로도 게이트 유지",
               page.evaluate("()=>document.getElementById('auth-mask').classList.contains('show')") is True)
+        # 창 닫기 확인 팝업은 게이트보다 위에 떠야 한다(아니면 X·Alt+F4 가 먹통처럼 보인다)
+        page.evaluate("()=>document.getElementById('close-mask').classList.add('show')")
+        page.wait_for_timeout(150)
+        on_top = page.evaluate("""()=>{const m=document.getElementById('close-mask');
+            const r=m.querySelector('.modal').getBoundingClientRect();
+            const t=document.elementFromPoint(r.x+r.width/2, r.y+20);
+            return !!(t && m.contains(t));}""")
+        check("UI(v2.2.8): 창 닫기 팝업이 게이트 위", on_top is True)
+        page.evaluate("()=>document.getElementById('close-mask').classList.remove('show')")
         # 종료 버튼 → 앱에 close_window
         page.evaluate("()=>document.getElementById('auth-quit').click()")
         page.wait_for_timeout(200)
