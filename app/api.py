@@ -708,7 +708,7 @@ class Api:
         return self._ok(**winutil.start_resize_loop(
             handle, edge_key,
             min_size=(int(min_w or 640), int(min_h or 480)),
-            max_size=(int(max_w or winutil.WINDOW_WIDTH), int(max_h or winutil.WINDOW_HEIGHT))))
+            max_size=(int(max_w or 0), int(max_h or 0))))
 
     def resize_window(self, edge: str = "se", dx: int = 0, dy: int = 0,
                       min_w: int = 640, min_h: int = 480,
@@ -722,7 +722,7 @@ class Api:
         return self._ok(**winutil.resize_window_by(
             handle, str(edge or "se").lower(), int(dx or 0), int(dy or 0),
             min_size=(int(min_w or 640), int(min_h or 480)),
-            max_size=(int(max_w or winutil.WINDOW_WIDTH), int(max_h or winutil.WINDOW_HEIGHT))))
+            max_size=(int(max_w or 0), int(max_h or 0))))
 
     def end_window_resize(self) -> dict[str, Any]:
         winutil.end_resize_loop()

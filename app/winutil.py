@@ -597,13 +597,16 @@ def _set_rect(hwnd: int, x: int, y: int, w: int, h: int) -> bool:
 
 
 def start_resize_loop(hwnd: int, edge: str, *, min_size: tuple[int, int] = (640, 480),
-                      max_size: tuple[int, int] = (WINDOW_WIDTH, WINDOW_HEIGHT),
+                      max_size: tuple[int, int] = (0, 0),
                       max_seconds: float = 120.0) -> dict[str, Any]:
     """가장자리를 끄는 동안 창 크기를 커서에 맞춰 바꿘다 (v2.2.9).
 
     frameless 창은 OS 테두리가 없어 직접 늘리고 줄여야 한다.  JS 브리지는 백그라운드
     스레드에서 돌기 때문에 모달 크기조절 루프(WM_NCLBUTTONDOWN)를 쓰지 않고,
     커서 위치를 읽어 ``SetWindowPos`` 로만 처리한다(이동 루프와 같은 방식).
+
+    ``min_size`` 는 논리(96dpi) 값 — 창 DPI 로 환산해 쓴다.  ``max_size`` 가 비어 있으면
+    **지금 창 크기**가 상한이다(OS 배율이 달라도 처음보다 커지지 않게).
     """
     if os.name != "nt" or not hwnd:
         return {"ok": False, "supported": False}
@@ -611,6 +614,18 @@ def start_resize_loop(hwnd: int, edge: str, *, min_size: tuple[int, int] = (640,
     cursor = _cursor_pos()
     if rect is None or cursor is None:
         return {"ok": False, "supported": False, "message": "창/커서 위치를 읽지 못했습니다"}
+    try:
+        import ctypes as _ct
+
+        dpi = int(win_lib("user32").GetDpiForWindow(_ct.c_void_p(hwnd))) or 96  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        dpi = 96
+    scale = (dpi / 96.0) if dpi else 1.0
+    min_px = (max(200, int(round(min_size[0] * scale))), max(150, int(round(min_size[1] * scale))))
+    if not max_size or (int(max_size[0]) <= 0 and int(max_size[1]) <= 0):
+        max_px = (int(rect[2]), int(rect[3]))
+    else:
+        max_px = (int(max_size[0]), int(max_size[1]))
     thread = _RESIZE_STATE.get("thread")
     if thread is not None and thread.is_alive():
         _RESIZE_STATE["stop"].set()
@@ -636,7 +651,7 @@ def start_resize_loop(hwnd: int, edge: str, *, min_size: tuple[int, int] = (640,
             if point is None:
                 break
             box = resize_rect(rect, str(edge or "se"), point[0] - cursor[0], point[1] - cursor[1],
-                              min_size=min_size, max_size=max_size)
+                              min_size=min_px, max_size=max_px)
             _set_rect(hwnd, *box)
             _time.sleep(0.008)
         _RESIZE_STATE["rect"] = None
@@ -655,7 +670,7 @@ def end_resize_loop() -> None:
 
 def resize_window_by(hwnd: int, edge: str, dx: float, dy: float, *,
                      min_size: tuple[int, int] = (640, 480),
-                     max_size: tuple[int, int] = (WINDOW_WIDTH, WINDOW_HEIGHT)) -> dict[str, Any]:
+                     max_size: tuple[int, int] = (0, 0)) -> dict[str, Any]:
     """JS 폴백 — 시작 사각형 기준 (dx, dy) CSS px 만큼 크기를 바꿘다 (v2.2.9)."""
     if os.name != "nt" or not hwnd:
         return {"ok": False, "supported": False}
@@ -670,6 +685,8 @@ def resize_window_by(hwnd: int, edge: str, dx: float, dy: float, *,
     except Exception:  # noqa: BLE001
         dpi = 96
     scale = (dpi / 96.0) if dpi else 1.0
+    if not max_size or (int(max_size[0]) <= 0 and int(max_size[1]) <= 0):
+        max_size = (int(rect[2]), int(rect[3]))
     box = resize_rect(rect, edge, float(dx) * scale, float(dy) * scale,
                       min_size=min_size, max_size=max_size)
     ok = _set_rect(hwnd, *box)

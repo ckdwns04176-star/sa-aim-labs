@@ -3198,7 +3198,8 @@
        SetWindowPos 로 크기를 바꾼다.  최소 640×480 · 최대 기본(1440×880)까지.
        좁은 세로 모니터에서 줄이면 fitWindowZoom 이 화면 전체를 비율로 줄인다. */
     const WRES_MIN = { w: 640, h: 480 };
-    const WRES_MAX = { w: 1440, h: 880 };
+    /* 최대는 지금 창 크기 — python 이 시작 사각형으로 정한다 (OS 배율 대응) */
+    const WRES_MAX = { w: 0, h: 0 };
     $$('.wres').forEach((grip) => {
       grip.addEventListener('mousedown', async (e) => {
         if (!AL.real || e.button !== 0) return;
