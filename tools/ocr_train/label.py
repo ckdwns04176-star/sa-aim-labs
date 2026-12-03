@@ -71,7 +71,14 @@ def crop_items(path: Path, layout: str, *, model: str | None = None,
     with Image.open(path) as handle:
         image = handle.convert("RGB")
     size = image.size
-    boxes = ocr_rects.slot_boxes(screen, size)
+    if screen == ocr_rects.SCREEN_MATCH10:
+        # v2.2.9 후속 — 새 스샷은 팝업 위치가 달라졌다.  찾으면 그 칸으로 자르고,
+        # 못 찾으면(합성·다른 화면) 예전처럼 고정 좌표로 돌아간다.
+        from app import ocr_popup
+
+        _image, boxes, _info = ocr_popup.match10_inputs(image, size)
+    else:
+        boxes = ocr_rects.slot_boxes(screen, size)
     predictions: dict[str, dict[str, Any]] = {}
     if predict:
         from app import paddle_ocr

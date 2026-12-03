@@ -293,6 +293,97 @@
   }
   AL.setAuthGate = setAuthGate;
 
+  /* ==================================================================
+     v2.2.10 — 업데이트 내역(패치노트)
+     로그인한 뒤 새 버전의 내역을 아직 안 봤으면 홈에서 한 번 띄운다.
+     문구는 날짜 · 버전 · 한 줄 — 사용자 요청대로 줄줄 쓰지 않는다.
+     새 버전을 낼 때는 맨 위에 한 줄만 더하면 된다.
+     ================================================================== */
+  const PATCHNOTES = [
+    { date: '12/03', ver: 'v2.2.10', what: '10인 매치 OCR 팝업 자동 탐지(해상도·화면 배치 변화 대응) · 업데이트 내역 안내' },
+    { date: '12/03', ver: 'v2.2.9', what: '가입 시 서든 닉네임 필수 확인 · 한/한자 1글자 지원 · 대기실 5인 최근 50판 맵 집계 · 창 축소 비율 유지' },
+    { date: '12/02', ver: 'v2.2.8', what: '회원 로그인 필수 게이트 · 선택 재조회 OCR 자동 개선 수집' },
+    { date: '12/01', ver: 'v2.2.2~v2.2.7', what: 'PaddleOCR 한국어 엔진 기본 탑재 · 10인 보드 1화면 정리 · 팀별 ACE 뱃지 · 설정창 개편' },
+    { date: '11/30', ver: 'v2.1.3~v2.1.5', what: 'PC방 로그인 유지 선택(보안) · 클라우드 기록 유실 방지 · F8 폴더 감시 안정화' },
+    { date: '11/28', ver: 'v2.1.0~v2.1.2', what: 'F8 스크린샷 자동 분석 & 매치 보드 출시 · 닉네임 교차 검증' },
+    { date: '11/27', ver: 'v2.0.0', what: '서든어택 전용(병영수첩·스카우팅·그래픽/핑/사플 최적화) 전면 개편' },
+  ];
+  const PN_KEY = 'sa_patchnotes_seen_v2210';   // localStorage 키(같은 이름 유지)
+
+  function pnVersion() {
+    const v = (((AL.state || {}).meta || {}).version) || '';
+    return String(v || '2.2.10').replace(/^v/, '');
+  }
+
+  /* 본 적 있는 버전 — localStorage(화면)와 설정(data.json) 둘 다 본다.
+     file:// 처럼 localStorage 가 막힌 환경에서도 두 번 뜨지 않게. */
+  function pnSeen() {
+    let local = '';
+    try { local = localStorage.getItem(PN_KEY) || ''; } catch (e) { local = ''; }
+    const saved = ((AL.state || {}).settings || {}).patchnotes_seen;
+    return { local: String(local).replace(/^v/, ''), saved: String(saved || '').replace(/^v/, '') };
+  }
+
+  function pnUnseen() {
+    const cur = pnVersion();
+    const seen = pnSeen();
+    return seen.local !== cur && seen.saved !== cur;
+  }
+
+  function markPatchNotesSeen() {
+    const cur = pnVersion();
+    try { localStorage.setItem(PN_KEY, cur); } catch (e) { /* 저장 못 하는 환경 */ }
+    AL.state = AL.state || {};
+    AL.state.settings = Object.assign({}, AL.state.settings || {}, { patchnotes_seen: cur });
+    if (AL.real) { try { call('save_settings', { patchnotes_seen: cur }); } catch (e) { /* 로그아웃 상태 등 */ } }
+  }
+
+  function renderPatchNotes() {
+    const box = $('#pn-list');
+    if (!box) return;
+    const cur = pnVersion();
+    box.innerHTML = PATCHNOTES.map((row, i) => {
+      const isNew = i === 0 && String(row.ver).replace(/^v/, '') === cur;
+      return `<div class="pn-row${isNew ? ' new' : ''}">`
+        + `<div class="pn-when"><b>${esc(row.date)}</b><span class="pn-ver">${esc(row.ver)}</span></div>`
+        + `<div class="pn-what">${esc(row.what)}${isNew ? '<em class="pn-new">NEW</em>' : ''}</div>`
+        + '</div>';
+    }).join('');
+    const sub = $('#pn-sub');
+    if (sub) sub.textContent = `지금 v${cur} · 고친 것만 날짜별로 짧게`;
+  }
+
+  function openPatchNotes() {
+    renderPatchNotes();
+    const mask = $('#patchnotes-mask');
+    if (mask) mask.classList.add('show');
+  }
+  AL.openPatchNotes = openPatchNotes;
+
+  function closePatchNotes() {
+    const mask = $('#patchnotes-mask');
+    if (mask) mask.classList.remove('show');
+    markPatchNotesSeen();
+  }
+  AL.closePatchNotes = closePatchNotes;
+  AL.patchNotes = PATCHNOTES;
+
+  /* 로그인 뒤 · 다른 창이 없을 때 · 아직 안 본 버전일 때 한 번만.
+     로그인 전(auth-mask)이나 온보딩·업데이트 창이 떠 있으면 절대 먼저 뜨지 않는다. */
+  function maybeShowPatchNotes(st) {
+    if (!AL.real || !st || AL.pnShown) return;
+    if (!authSignedIn()) return;
+    if ((st.onboarding || {}).needed) return;
+    if ($$('.mask.show').length) return;
+    if (!pnUnseen()) return;
+    AL.pnShown = true;
+    setTimeout(() => {
+      if ($$('.mask.show').length) { AL.pnShown = false; return; }
+      openPatchNotes();
+    }, 700);
+  }
+  AL.maybeShowPatchNotes = maybeShowPatchNotes;
+
   /* v1.3.0 — 기록 한 건의 종합 점수 (0~3,600) · 저장된 원점수를 게임 기준값으로 환산 */
   const GAME_REF = { kovak: 200, aimlab: 100000 };
   const AREA_KEYS = ['precision', 'wide', 'micro', 'track', 'switch'];
@@ -634,6 +725,7 @@
     setTimeout(() => {
       if ($$('.mask.show').some((m) => m.id !== 'auth-mask')) return;
       maybeShowLogin(AL.state || {});
+      maybeShowPatchNotes(AL.state || {});
     }, 420);
   }
   AL.afterMaskClosed = afterMaskClosed;
@@ -805,6 +897,9 @@
       if (signedNow && AL.authGate) setAuthGate(false);
       maybeShowLogin(st);
     });
+    safeRender('patchnotes', () => maybeShowPatchNotes(st));
+    const tbVer = $('#tb-ver');
+    if (tbVer) tbVer.textContent = `v${pnVersion()}`;
     /* v2.2.9 — 서든 닉네임 연결 팝업(#nick-mask) 자동 오픈 제거.
        회원가입에서 닉네임을 필수로 받으므로 가입·로그인 직후 따로 띄우지 않는다.
        (수동 경로 — 설정 닉네임 칸 · 병영수첩 1·2·3 슬롯 · 온보딩 — 은 그대로 남는다) */
@@ -1084,6 +1179,9 @@
         const mask = $('#auth-mask');
         if (mask) mask.classList.remove('show');
         if (pwEl) pwEl.value = '';
+        /* v2.2.10 — 로그인이 끝나면 홈에서 업데이트 내역을 한 번 보여 준다.
+           (applyState 시점에는 로그인 창이 아직 떠 있어 양보했을 수 있다) */
+        maybeShowPatchNotes(AL.state || {});
       } else {
         /* v2.2.8 — 이메일 확인이 필요한 가입은 아직 로그인 전이다.  게이트를 유지하고 안내한다. */
         const note = $('#auth-note');
@@ -3661,6 +3759,12 @@
       if (mask) mask.classList.remove('show');
     });
 
+    /* ---------- v2.2.10 · 업데이트 내역 ---------- */
+    const tbVerBtn = $('#tb-ver');
+    if (tbVerBtn) tbVerBtn.addEventListener('click', () => openPatchNotes());
+    const pnOk = $('#pn-ok');
+    if (pnOk) pnOk.addEventListener('click', () => closePatchNotes());
+
     /* ---------- 모달 닫기 ---------- */
     $$('[data-close]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -3671,6 +3775,7 @@
         if (mask) mask.classList.remove('show');
         if (id === 'nick-mask') AL.nickLater = true;
         if (id === 'auth-mask') AL.authLater = true;
+        if (id === 'patchnotes-mask') markPatchNotesSeen();
         afterMaskClosed(id);
       });
     });
@@ -3694,6 +3799,7 @@
         if (mask.id === 'auth-mask' && AL.authGate) return;
         mask.classList.remove('show');
         if (mask.id === 'auth-mask') AL.authLater = true;
+        if (mask.id === 'patchnotes-mask') markPatchNotesSeen();
         afterMaskClosed(mask.id);
       });
     });

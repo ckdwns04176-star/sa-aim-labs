@@ -3118,17 +3118,17 @@ def test_v220_ocr_rects() -> None:
 
     g = R.match10_rects((1280, 720), inset=False)
     check("v220 좌표: 1280x720 은 16:9", g["layout"] == "16:9", g["layout"])
-    check("v220 좌표: 16:9 Red y 263~290 · 칸 중심 275/455/635/817/997",
-          [r[1] for r in g["red"]] == [263] * 5
-          and [r[0] for r in g["red"]] == [195, 375, 555, 737, 917]
-          and all(r[0] + r[2] // 2 == c for r, c in zip(g["red"], (275, 455, 635, 817, 997))),
+    check("v220 좌표: 16:9 Red y 275~298 · 칸 중심 329/479/629/779/929",
+          [r[1] for r in g["red"]] == [275] * 5
+          and [r[0] for r in g["red"]] == [261, 411, 561, 711, 861]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g["red"], (329, 479, 629, 779, 929))),
           str(g["red"][:2]))
-    check("v220 좌표: 16:9 Blue y 653~682 · 칸 중심 287~1005",
-          [r[1] for r in g["blue"]] == [653] * 5
-          and [r[0] for r in g["blue"]] == [207, 387, 566, 746, 925]
-          and all(r[0] + r[2] // 2 == c for r, c in zip(g["blue"], (287, 467, 646, 826, 1005))),
+    check("v220 좌표: 16:9 Blue y 608~632 · 칸 중심 335~935",
+          [r[1] for r in g["blue"]] == [608] * 5
+          and [r[0] for r in g["blue"]] == [267, 417, 567, 717, 867]
+          and all(r[0] + r[2] // 2 == c for r, c in zip(g["blue"], (335, 485, 635, 785, 935))),
           str(g["blue"][:2]))
-    check("v220 좌표: 16:9 칸 너비 160", all(r[2] == 160 for r in g["red"]))
+    check("v220 좌표: 16:9 칸 너비 136", all(r[2] == 136 for r in g["red"]))
 
     big = R.match10_rects((1920, 1080), inset=False)
     scaled = [(int(round(r[0] * 1.5)), int(round(r[1] * 1.5)), int(round(r[2] * 1.5)),
@@ -3147,7 +3147,7 @@ def test_v220_ocr_rects() -> None:
     inset = R.match10_rects((1920, 1080))
     check("v220 좌표: 안쪽 여백으로 테두리 제외",
           all(i[0] > o[0] and i[1] > o[1] and i[2] < o[2] for i, o in
-              zip(inset["red"], big["red"])) and inset["red"][0][2] >= 200,
+              zip(inset["red"], big["red"])) and inset["red"][0][2] >= 185,
           f"{inset['red'][0]} vs {big['red'][0]}")
 
     lobby = R.lobby_rects((1920, 1080), inset=False)
