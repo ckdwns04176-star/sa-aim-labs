@@ -100,7 +100,9 @@ def test_v229_n1_signup_nickname() -> None:
           str(store.settings.get("nickname")))
     check("N1 가입 직후 병영수첩 조회", fetched == ["스나이퍼01"], str(fetched))
     check("N1 응답에 닉네임", ok.get("nickname") == "스나이퍼01" and ok.get("nickname_saved") is True)
-    check("N1 버전 2.2.9", paths.APP_VERSION == "2.2.9", paths.APP_VERSION)
+    # v2.2.10 이후 빌드에서도 이 회귀 검사는 유지된다 — 하한만 본다.
+    _parts = [int(p) for p in paths.APP_VERSION.split(".") if p.isdigit()]
+    check("N1 버전 2.2.9 이상", _parts >= [2, 2, 9], paths.APP_VERSION)
 
 
 # ---------------------------------------------------------------- N2

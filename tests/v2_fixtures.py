@@ -92,7 +92,11 @@ def build_state(nick: str = "스나이퍼01", signed_in: bool = True, plan: str 
     from app.api import Api
 
     store = Store(tmp / "data.json")
-    store.update_settings({"nickname": nick, "onboarded": True})
+    # v2.2.10 — 기존 사용자(업데이트 내역을 이미 본 사람)를 기본으로 둔다.
+    #   새 내역 팝업 자체는 tests/v2210_patchnotes.py 가 따로 검사한다.
+    from app import paths as _paths
+    store.update_settings({"nickname": nick, "onboarded": True,
+                           "patchnotes_seen": _paths.APP_VERSION})
     store.save_account(0, nick)          # v2.0.4 — 내 계정 3칸 (2칸 사용 · 1칸 빈칸)
     store.save_account(1, "시티캣")
     barracks = sample_barracks(nick)
