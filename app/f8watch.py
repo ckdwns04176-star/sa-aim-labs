@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-from . import capture, ocr_rects, paddle_ocr, party_lobby, paths
+from . import capture, ocr_popup, ocr_rects, paddle_ocr, party_lobby, paths
 
 log = logging.getLogger("f8watch")
 
@@ -785,11 +785,43 @@ def paddle_lobby_rows(path: str | os.PathLike[str], size: tuple[int, int] | None
     return rows
 
 
+def match10_boxes(path: str | os.PathLike[str],
+                  size: tuple[int, int] | None) -> tuple[Any, list[dict[str, Any]], dict[str, Any]]:
+    """10인 팝업 칸 — 스샷에서 팝업을 **먼저 찾고**, 못 찾으면 고정 좌표.
+
+    돌려주는 값은 ``(PaddleOCR 에 넘길 이미지, 칸 목록, 탐지 정보)``.  이미지를
+    한 번만 열어 탐지와 인식에 함께 넘기므로 PNG 해독이 두 번 들지 않는다.
+    탐지 정보의 ``ok`` 가 False 면 고정 좌표를 쓴 것이다.
+    """
+    picture: Any = path
+    try:
+        from PIL import Image
+
+        with Image.open(os.fspath(path)) as handle:
+            picture = handle.convert("RGB")
+    except Exception as exc:  # noqa: BLE001 - 이미지를 못 열면 고정 좌표로
+        log.debug("popup detect skipped · %s", exc)
+        picture = path
+    info = ocr_popup.detect_match10_boxes(picture, size)
+    boxes = list(info.get("boxes") or []) if info.get("ok") else \
+        ocr_rects.slot_boxes(ocr_rects.SCREEN_MATCH10, size)
+    if info.get("ok"):
+        log.debug("popup detected · bands=%s pitch=%s elapsed=%.3fs",
+                  info.get("bands"), info.get("pitches"), info.get("elapsed") or 0.0)
+    return picture, boxes, info
+
+
 def paddle_match10_rows(path: str | os.PathLike[str], size: tuple[int, int] | None,
-                        *, known: Iterable[str] = ()) -> tuple[list[dict[str, Any]],
-                                                                list[dict[str, Any]]]:
-    """10인 화면 10칸을 **고정 좌표**로 읽는다 → (상단=Red, 하단=Blue) 행."""
-    boxes = ocr_rects.slot_boxes(ocr_rects.SCREEN_MATCH10, size)
+                        *, known: Iterable[str] = (),
+                        boxes: Sequence[dict[str, Any]] | None = None
+                        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """10인 화면 10칸을 **팝업 자동 탐지**로 읽는다 → (상단=Red, 하단=Blue) 행.
+
+    ``boxes`` 를 주면 그 칸을 그대로 쓴다(호출부가 이미 탐지한 경우).  주지 않으면
+    스샷에서 팝업을 찾고, 못 찾았으면 ``ocr_rects`` 고정 좌표로 되돌아간다.
+    """
+    if boxes is None:
+        path, boxes, _info = match10_boxes(path, size)
     result = paddle_ocr.recognize(path, boxes)
     if not result.get("ok"):
         raise RuntimeError(result.get("message") or "PaddleOCR 결과 없음")
@@ -852,19 +884,28 @@ def _read_lobby(path: str, size: tuple[int, int] | None, *, known: Iterable[str]
 
 def _read_match10(path: str, size: tuple[int, int] | None, *, known: Iterable[str] = (),
                   engine: Any = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, str]:
-    """10인 (상단, 하단) 행 + 엔진 + 비고 — 새 엔진이 비면 Windows OCR 로 되돌린다."""
+    """10인 (상단, 하단) 행 + 엔진 + 비고 — 새 엔진이 비면 Windows OCR 로 되돌린다.
+
+    v2.2.9 후속 — 고정 좌표보다 **팝업 자동 탐지**가 먼저다.  탐지가 되면 16:10·울트라
+    와이드처럼 비율이 어긋난 화면도 PaddleOCR 로 읽는다(비율 제한은 폴백에만 적용).
+    """
     note = ""
-    if engine_of(engine) == paddle_ocr.ENGINE_PADDLE and not ocr_rects.ratio_ok(size):
-        note = "PaddleOCR 고정 좌표와 맞지 않는 화면 비율 · Windows OCR 사용"
-    elif engine_of(engine) == paddle_ocr.ENGINE_PADDLE:
-        try:
-            top, bottom = paddle_match10_rows(path, size, known=known)
-            if any(row.get("name") for row in top + bottom):
-                return top, bottom, paddle_ocr.ENGINE_PADDLE, ""
-            note = "PaddleOCR 결과 없음"
-        except Exception as exc:  # noqa: BLE001 - 새 엔진 오류는 폴백 신호다
-            log.debug("paddle match10 failed · %s", exc)
-            note = f"PaddleOCR 실패 · {exc}"
+    use_paddle = engine_of(engine) == paddle_ocr.ENGINE_PADDLE
+    if use_paddle:
+        source, boxes, info = match10_boxes(path, size)
+        detected = bool(info.get("ok"))
+        if not detected and not ocr_rects.ratio_ok(size):
+            # 탐지도 안 되고 고정 좌표를 믿을 수도 없는 비율 → Windows OCR
+            note = "PaddleOCR 고정 좌표와 맞지 않는 화면 비율 · Windows OCR 사용"
+        else:
+            try:
+                top, bottom = paddle_match10_rows(source, size, known=known, boxes=boxes)
+                if any(row.get("name") for row in top + bottom):
+                    return top, bottom, paddle_ocr.ENGINE_PADDLE, ""
+                note = "PaddleOCR 결과 없음"
+            except Exception as exc:  # noqa: BLE001 - 새 엔진 오류는 폴백 신호다
+                log.debug("paddle match10 failed · %s", exc)
+                note = f"PaddleOCR 실패 · {exc}"
     top, bottom, windows_note = _match10_rows(path, size, known=known)
     return top, bottom, paddle_ocr.ENGINE_WINDOWS, note or windows_note
 

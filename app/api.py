@@ -1529,7 +1529,8 @@ class Api:
                    "theme", "ui_scale", "ui_scale_auto",
                    "f8_watch_enabled", "f8_watch_dir", "ocr_engine", "ocr_feedback",
                    "banner_enabled", "banner_hide_pro", "banner_source", "banner_json_url",
-                   "banner_stats", "banner_stats_url"}
+                   "banner_stats", "banner_stats_url",
+                   "patchnotes_seen"}
         clean: dict[str, Any] = {}
         for key, value in (patch or {}).items():
             if key not in allowed:
