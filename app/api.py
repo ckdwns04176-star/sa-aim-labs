@@ -799,14 +799,41 @@ class Api:
     allow_close._serializable = False  # type: ignore[attr-defined]
 
     def request_close(self) -> dict[str, Any]:
-        """작업표시줄 ✕·Alt+F4 로 닫힐 때 화면에 같은 확인 팝업을 띄운다."""
+        """작업표시줄 ✕·Alt+F4 로 닫힐 때 화면에 같은 확인 팝업을 띄운다 (v2.2.12).
+
+        main.py 의 closing 핸들러는 **UI 스레드**에서 불리므로, 그 자리에서
+        evaluate_js 를 부르면 자기 자신을 기다리는 교착이 생겨 창이 안 닫힌다.
+        그쪽은 이 함수를 새 스레드에서 부른다.  화면(WebView2)이 멈춰 응답이
+        없으면 2.5초 뒤엔 확인 없이 강제 종료해서 '안 닫히는 창' 을 만들지 않는다.
+        """
         window = self._win
         if window is None:
             return self._err("창이 없습니다")
-        try:
-            window.evaluate_js("window.AL && AL.confirmClose ? AL.confirmClose() : null")
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+        done = threading.Event()
+        box: dict[str, Any] = {}
+
+        def _run() -> None:
+            try:
+                # 화면이 true → 확인창을 띄웠다 / false → 화면(브리지)이 죽어 띄울 수 없다
+                box["answer"] = window.evaluate_js("window.AL && AL.confirmClose ? AL.confirmClose() : false")
+                box["ok"] = True
+            except Exception as exc:  # noqa: BLE001
+                box["error"] = exc
+            finally:
+                done.set()
+
+        threading.Thread(target=_run, name="sa-close-js", daemon=True).start()
+        if not done.wait(2.5):
+            log.warning("close confirm did not answer in 2.5s · closing without popup")
+            self.close_window()
+            return self._ok(forced=True, message="확인 창이 응답하지 않아 종료했습니다")
+        if "error" in box:
+            return self._err(box["error"])
+        if box.get("answer") is False:
+            # 알림 창을 띄울 수 없는 상태(브리지 끊김·실패 화면) → 그냥 종료한다
+            log.warning("close confirm unavailable (bridge down) · closing window")
+            self.close_window()
+            return self._ok(forced=True, message="확인 창을 띄울 수 없어 종료했습니다")
         return self._ok()
 
     request_close._serializable = False  # type: ignore[attr-defined]
@@ -900,12 +927,14 @@ class Api:
         return self._ok()
 
     def drag_window(self) -> dict[str, Any]:
-        """(예전 경로) WM_NCLBUTTONDOWN 방식 — 네이티브 이동을 쓸 수 있는 환경용 폴백."""
+        """(예전 경로) WM_NCLBUTTONDOWN 방식 — 네이티브 이동을 쓸 수 있는 환경용 폴백.
+
+        v2.2.12 — SendMessage 대신 SendMessageTimeout(SMTO_ABORTIFHUNG)을 쓴다.  UI
+        스레드가 WebView2 일로 묶여 있을 때 이 호출이 영원히 기다리면 안 된다.
+        """
         if os.name != "nt" or not self._win:
             return self._ok(supported=False)
         try:
-            import ctypes
-
             handle = self._hwnd()
             if not handle:
                 return self._ok(supported=False)
@@ -913,9 +942,9 @@ class Api:
             if guard is not None and hasattr(guard, "pause"):
                 guard.pause(1.5)
             winutil.win_lib("user32").ReleaseCapture()  # type: ignore[attr-defined]
-            winutil.win_lib("user32").SendMessageW(  # type: ignore[attr-defined]
-                ctypes.c_void_p(handle), 0x00A1, 2, 0   # WM_NCLBUTTONDOWN, HTCAPTION
-            )
+            sent = winutil.send_message_timeout(handle, 0x00A1, 2, 0, timeout_ms=1200)  # WM_NCLBUTTONDOWN · HTCAPTION
+            if not sent.get("ok"):
+                return {**sent, "supported": False}
             return self._ok(supported=True, mode="wm-nclbuttondown")
         except Exception as exc:  # noqa: BLE001 - drag is best effort
             return self._err(exc, supported=False)

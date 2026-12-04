@@ -62,6 +62,9 @@ def _nt_sigs() -> dict[str, tuple[Any, tuple[Any, ...] | None]]:
         "IsWindowVisible": (wintypes.BOOL, (H,)),
         "IsIconic": (wintypes.BOOL, (H,)),
         "IsZoomed": (wintypes.BOOL, (H,)),
+        # v2.2.12 — 창이 '응답 없음' 인지 확인. 백그라운드 스레드가 멈춘 창에
+        #   SetWindowPos 를 계속 보내면 복구가 더 어려워진다 (서든 실행 시 먹통).
+        "IsHungAppWindow": (wintypes.BOOL, (H,)),
         "GetWindowTextW": (ctypes.c_int, (H, wintypes.LPWSTR, ctypes.c_int)),
         "GetWindowTextLengthW": (ctypes.c_int, (H,)),
         "GetWindowThreadProcessId": (wintypes.DWORD, (H, ctypes.POINTER(wintypes.DWORD))),
@@ -79,6 +82,10 @@ def _nt_sigs() -> dict[str, tuple[Any, tuple[Any, ...] | None]]:
         "GetAsyncKeyState": (ctypes.c_short, (ctypes.c_int,)),
         "PostMessageW": (wintypes.BOOL, (H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)),
         "SendMessageW": (ctypes.c_ssize_t, (H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)),
+        # v2.2.12 — SendMessage 는 UI 스레드가 묶이면 콜러도 영원히 기다린다.  시간을 끊는 판을 쓴다.
+        "SendMessageTimeoutW": (ctypes.c_ssize_t, (H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                                  wintypes.UINT, wintypes.UINT,
+                                                  ctypes.POINTER(ctypes.c_size_t))),
         "ReleaseCapture": (wintypes.BOOL, ()),
         "RegisterHotKey": (wintypes.BOOL, (H, ctypes.c_int, wintypes.UINT, wintypes.UINT)),
         "UnregisterHotKey": (wintypes.BOOL, (H, ctypes.c_int)),
@@ -384,6 +391,13 @@ SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
+# v2.2.12 — 다른 스레드(UI 스레드)가 소유한 창에 SetWindowPos 를 부르면 Windows 는
+#   WM_WINDOWPOSCHANGING/WM_WINDOWPOSCHANGED 를 그 스레드에 **동기(SendMessage)** 로
+#   보낸다.  화면 감시·이동·크기 루프는 모두 백그라운드 스레드에서 도는데, 서든어택이
+#   켜지며 해상도·전체화면이 바뀌는 순간 UI 스레드가 WebView2 쪽 일을 붙잡고 있으면
+#   서로 기다리는 교착이 생겨 창 전체가 '응답 없음'(움직이지도, 닫히지도 않음)이 된다.
+#   SWP_ASYNCWINDOWPOS 는 그 통지를 Queue(post)로 바꿔 교착을 만들지 않는다.
+SWP_ASYNCWINDOWPOS = 0x4000
 VK_LBUTTON = 0x01
 
 _DRAG_STATE: dict[str, Any] = {"thread": None, "stop": threading.Event(), "origin": None}
@@ -485,9 +499,36 @@ def _place(hwnd: int, x: int, y: int) -> bool:
 
         return bool(win_lib("user32").SetWindowPos(  # type: ignore[attr-defined]
             ctypes.c_void_p(hwnd), 0, int(x), int(y), 0, 0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS))
     except Exception:  # noqa: BLE001
         return False
+
+
+SMTO_NORMAL = 0x0000
+SMTO_ABORTIFHUNG = 0x0002
+
+
+def send_message_timeout(hwnd: int, msg: int, wparam: int = 0, lparam: int = 0,
+                         timeout_ms: int = 1200) -> dict[str, Any]:
+    """UI 스레드에 메시지를 보내되 **대기 시간을 끊는다** (v2.2.12).
+
+    ``SendMessageW`` 는 받는 스레드(UI/WebView2)가 묶여 있으면 영원히 기다린다.
+    서든어택이 전체화면으로 바뀌는 순간이 그런 순간이라, 시간 제한과
+    '응답 없음이면 바로 포기'(SMTO_ABORTIFHUNG)를 함께 건다.
+    """
+    if os.name != "nt" or not hwnd:
+        return {"ok": False, "supported": False}
+    try:
+        import ctypes
+
+        result = ctypes.c_size_t(0)
+        sent = win_lib("user32").SendMessageTimeoutW(  # type: ignore[attr-defined]
+            ctypes.c_void_p(hwnd), int(msg), int(wparam), int(lparam),
+            SMTO_NORMAL | SMTO_ABORTIFHUNG, int(timeout_ms), ctypes.byref(result))
+        return {"ok": bool(sent), "supported": True, "result": int(result.value),
+                "timeout": bool(sent) is False}
+    except Exception as exc:  # noqa: BLE001 - 최선 노력
+        return {"ok": False, "supported": True, "message": str(exc)}
 
 
 def start_drag_loop(hwnd: int, *, max_seconds: float = 120.0) -> dict[str, Any]:
@@ -591,7 +632,7 @@ def _set_rect(hwnd: int, x: int, y: int, w: int, h: int) -> bool:
 
         return bool(win_lib("user32").SetWindowPos(  # type: ignore[attr-defined]
             ctypes.c_void_p(hwnd), 0, int(x), int(y), int(w), int(h),
-            SWP_NOZORDER | SWP_NOACTIVATE))
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS))
     except Exception:  # noqa: BLE001
         return False
 
@@ -1136,6 +1177,10 @@ class WindowGuard:
         self._pause_until = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # v2.2.12 — 같은 크기로 계속 되돌려야 하는 환경(DPI 반올림 등)에서 SetWindowPos 를
+        #   0.3초마다 쌓지 않도록 횟수를 세고 간격을 늘린다.
+        self._fix_sig: tuple[int, int] | None = None
+        self._fix_repeat = 0
 
     # -- public
     def pause(self, seconds: float = 1.2) -> None:
@@ -1170,6 +1215,14 @@ class WindowGuard:
             if user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
                 self.last = {"skipped": "minimized-or-maximized"}
                 return self.last
+            # v2.2.12 — 이미 '응답 없음' 인 창은 건드리지 않는다.  이 상태에서 크기 보정을
+            #   계속 보내면 UI 스레드가 밀린 메시지에 묶여 복구되지 않는다(서든 실행 시 먹통).
+            try:
+                if user32.IsHungAppWindow(ctypes.c_void_p(hwnd)):
+                    self.last = {"skipped": "not-responding"}
+                    return self.last
+            except Exception:  # noqa: BLE001 - 구형 헤더/미선언
+                pass
             rect = wintypes.RECT()
             if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
                 return None
@@ -1192,14 +1245,29 @@ class WindowGuard:
                                     work=work_area_of_point(box[0] + 40, box[1] + 20))
             self.last = plan
             if plan["resize"]:
+                sig = (int(plan["width"]), int(plan["height"]))
+                self._fix_repeat = self._fix_repeat + 1 if sig == self._fix_sig else 1
+                self._fix_sig = sig
+                # 같은 보정이 3번 넘게 반복되면 SetWindowPos 가 먹히지 않는 환경이다.
+                #   그대로 두면 0.3초마다 창 크기를 바꾸려 들어 창이 굳는다 → 간격을 늘린다.
+                if self._fix_repeat >= 3:
+                    pause = min(30.0, 2.0 ** (self._fix_repeat - 2))
+                    self._pause_until = max(self._pause_until, time.monotonic() + pause)
                 # SWP_NOMOVE — 크기만 되돌리고 위치는 사용자가 둔 그대로 둔다.
+                # v2.2.12 — SWP_ASYNCWINDOWPOS: UI 스레드에 동기 메시지를 보내지 않는다.
                 SWP_NOZORDER = 0x0004
                 SWP_NOACTIVATE = 0x0010
                 SWP_NOMOVE = 0x0002
                 user32.SetWindowPos(hwnd, 0, 0, 0,
                                     int(plan["width"]), int(plan["height"]),
-                                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE)
+                                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_ASYNCWINDOWPOS)
                 self.fixes += 1
+                # 비동기로 적용되므로 다음 판독은 잠깐 뒤에 — 적용 전 사각형을 다시 읽어
+                #   같은 보정을 연달아 보내는 일을 막는다.
+                self._pause_until = max(self._pause_until, time.monotonic() + 0.7)
+            else:
+                self._fix_sig = None
+                self._fix_repeat = 0
             return plan
         except Exception:  # noqa: BLE001 - 감시는 최선 노력
             return None
