@@ -132,7 +132,9 @@
     '.br-view table.maps-t td.l{text-align:left}',
     '.set-status{font-size:9.5px;font-weight:700;color:#8B9BB1}',
     '.set-status.on{color:#9AE6C9}',
-    '#al-bridge-error{position:fixed;inset:0;z-index:10000;display:none;align-items:center;justify-content:center;',
+    /* v2.2.12 — 시작 오류 화면도 제목줄(38px)은 비워 둔다.  전체를 덮으면 브리지가
+       죽었을 때 ✕·―·창 끌기가 전부 막혀 '먹통' 처럼 보인다. */
+    '#al-bridge-error{position:fixed;inset:38px 0 0 0;z-index:10000;display:none;align-items:center;justify-content:center;',
     '  background:radial-gradient(120% 120% at 50% 0%,#0D1626 0%,#070B13 60%);padding:28px}',
     '#al-bridge-error[hidden]{display:none!important}',
     '#al-bridge-error .abx-card{width:min(560px,100%);border:1px solid rgba(148,163,184,.18);border-radius:16px;',
@@ -378,6 +380,7 @@
      새 버전을 낼 때는 맨 위에 한 줄만 더하면 된다.
      ================================================================== */
   const PATCHNOTES = [
+    { date: '12/04', ver: 'v2.2.12', what: '서든 실행·해상도 전환 때 창이 멈추던 문제 · 로그인 창에서도 창 이동·최소화·닫기 · 연결 실패 안내' },
     { date: '12/04', ver: 'v2.2.11', what: '내 계정 2·3번 칸 비우기(✕) · 계정 칸 편집 오류 수정 · 조회 중지(✕) 안정화' },
     { date: '12/03', ver: 'v2.2.10', what: '10인 매치 OCR 팝업 자동 탐지(해상도·화면 배치 변화 대응) · 업데이트 내역 안내' },
     { date: '12/03', ver: 'v2.2.9', what: '가입 시 서든 닉네임 필수 확인 · 한/한자 1글자 지원 · 대기실 5인 최근 50판 맵 집계 · 창 축소 비율 유지' },
@@ -391,7 +394,7 @@
 
   function pnVersion() {
     const v = (((AL.state || {}).meta || {}).version) || '';
-    return String(v || '2.2.11').replace(/^v/, '');
+    return String(v || '2.2.12').replace(/^v/, '');
   }
 
   /* 본 적 있는 버전 — localStorage(화면)와 설정(data.json) 둘 다 본다.
@@ -892,6 +895,8 @@
     const pillText = $('#tb-pill-text');
     if (pillText) {
       const nx = st.nexon || {};
+      const pillEl = $('#tb-pill');
+      if (pillEl) pillEl.classList.remove('off');   /* v2.2.12 — 부팅 실패 표시 해제 */
       const viaProxy = nx.endpoint === 'proxy' || (!nx.connected && !!nx.proxy);
       pillText.textContent = nx.connected ? 'NEXON API 연결됨'
         : viaProxy ? 'NEXON API 연결됨 · 프록시'
@@ -3531,7 +3536,8 @@
       let dragMode = 'both';
       let jsDrag = null;
       titlebar.addEventListener('mousedown', async (e) => {
-        if (!AL.real || e.button !== 0) return;
+        /* v2.2.12 — 부팅이 실패해 AL.real=false 여도 브리지 함수가 살아 있으면 창은 움직인다 */
+        if (e.button !== 0 || (!AL.real && !hasApi('start_window_drag'))) return;
         if (e.target.closest('.winbtns, button, input, a')) return;
         e.preventDefault();
         if (dragMode === 'js') {
@@ -3673,7 +3679,14 @@
       /* 22. X 는 항상 '트레이로 / 프로그램 종료' 확인창 (v1.3.0) */
       const mask = $('#close-mask');
       if (mask) mask.classList.add('show');
-      else if (AL.real) call('close_window');
+      else call('close_window');
+    });
+
+    /* v2.2.12 — 제목줄 연결 배지: 부팅이 실패해 '연결 실패 · 다시 시도' 로 바뀌었을 때
+       누르면 브리지를 다시 기다린다. (실패 메시지에서 헤매지 않도록) */
+    const pillRetry = $('#tb-pill');
+    if (pillRetry) pillRetry.addEventListener('click', () => {
+      if (phase === 'failed') retryBridge();
     });
 
     const updateBar = $('#update-banner');
@@ -4495,16 +4508,20 @@
       afterMaskClosed('digest-mask');
     };
     AL.hideToTray = async function () {
-      if (!AL.real) return toast('앱(.exe)에서 트레이로 숨길 수 있습니다', false);
+      if (!AL.real && !hasApi('tray_hide')) return toast('앱(.exe)에서 트레이로 숨길 수 있습니다', false);
       const result = await call('tray_hide');
       toast((result && result.message) || '트레이로 숨겼습니다', true, 5000);
     };
     AL.quitApp = async function () {
-      if (!AL.real) { toast('미리보기입니다 · 앱은 종료되지 않습니다', true); return; }
+      /* v2.2.12 — 부팅이 실패해 AL.real=false 여도 종료는 돼야 한다 (안 닫히는 창 방지) */
+      if (!AL.real && !hasApi('close_window')) { toast('미리보기입니다 · 앱은 종료되지 않습니다', true); return; }
       await call('close_window');
     };
     /* v1.5.0 (#23) — 작업표시줄 ✕ · Alt+F4 도 X 버튼과 같은 확인 팝업 */
     AL.confirmClose = function () {
+      /* v2.2.12 — 화면(브리지)이 죽었으면 확인창을 띄우지 않고 창을 닫게 둔다.
+         여기서 true 를 돌리면 아무 버튼도 듣지 않는 창이 남는다. */
+      if (!AL.real || phase === 'failed') return false;
       const mask = $('#close-mask');
       if (mask) { mask.classList.add('show'); return true; }
       return false;
@@ -4596,6 +4613,34 @@
   function splashSet(value, label) {
     if (window.SPLASH) window.SPLASH.set(value, label);
   }
+  /* v2.2.12 — 부팅이 실패하면 제목줄 상태를 '연결 실패 · 다시 시도' 로 바꾸고,
+     그 배지를 **누르면 다시 연결**하게 한다.  예전에는 '연결 확인 중' 이 그대로
+     남아서 무엇이 막혔는지·무엇을 해야 하는지 알 수 없었다. */
+  const PILL_FAIL = '연결 실패 · 다시 시도';
+  function setBridgePill(text) {
+    const pill = $('#tb-pill');
+    const t = $('#tb-pill-text');
+    if (t) t.textContent = text;
+    if (pill) {
+      pill.classList.add('off');
+      pill.setAttribute('role', 'button');
+      pill.title = '앱 내부 연결이 끊겼습니다 · 누르면 다시 연결합니다';
+      pill.style.cursor = 'pointer';
+    }
+  }
+  AL.setBridgePill = setBridgePill;
+
+  /* 실패 배지 → 브리지 다시 기다리기 (watchBridge 는 boot 정의보다 뒤에 있어도
+     호출 시점에는 함수 선언이 올라와 있다) */
+  function retryBridge() {
+    if (phase === 'booting') return;
+    phase = 'idle';
+    hideBridgeError();
+    setBridgePill('다시 연결 중…');
+    if (bridgeUp()) boot();
+    else watchBridge();
+  }
+  AL.retryBridge = retryBridge;
   function splashFinish(label) {
     if (!window.SPLASH) return;
     if (label) window.SPLASH.set(100, label);
@@ -4623,6 +4668,7 @@
     phase = 'failed';
     if (DESKTOP) {
       splashFinish('앱 연결 실패');
+      setBridgePill(PILL_FAIL);
       showBridgeError(
         `앱 내부 연결(pywebview 브리지)이 ${Math.round(BOOT_TIMEOUT / 1000)}초 안에 준비되지 않았습니다.`,
         ['Microsoft Edge WebView2 Runtime 이 없다면 아래 주소에서 "Evergreen Bootstrapper"를 설치한 뒤 앱을 다시 실행해 주세요. ' +
@@ -4663,6 +4709,7 @@
       const message = prettyError((result && result.message), '앱 데이터를 불러오지 못했습니다');
       if (DESKTOP) {
         splashFinish('앱 데이터를 불러오지 못했습니다');
+        setBridgePill(PILL_FAIL);
         showBridgeError(message, ['앱은 실행됐지만 데이터를 불러오지 못했습니다.']);
       } else {
         splashFinish('미리보기 모드');
