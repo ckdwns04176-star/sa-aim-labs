@@ -12,6 +12,7 @@ import logging
 import logging.handlers
 import os
 import sys
+import threading
 from pathlib import Path
 
 # Allow "python main.py" from any cwd and PyInstaller onefile builds alike.
@@ -475,8 +476,11 @@ def main(argv: list[str] | None = None) -> int:
     def _on_loaded() -> None:
         log.info("ui loaded · bridge should be ready")
         # 창은 webview.start() 안에서 만들어지므로, 스타일 고정은 로드 직후에 한 번 더 한다
+        # v2.2.12 — 시작 때(resizable_window_style)와 **같은 함수**로 맞춘다.  예전에는
+        #   여기서 fixed_window_style 을 불러 크기조절 비트(WS_THICKFRAME)까지 지웠기
+        #   때문에 로그의 resizable 값과 실제 창이 어긋났다.
         try:
-            log.info("window style fixed(after load) · %s", winutil.fixed_window_style(api._hwnd() or 0))
+            log.info("window style fixed(after load) · %s", winutil.resizable_window_style(api._hwnd() or 0))
         except Exception:  # noqa: BLE001
             log.debug("window style could not be fixed after load", exc_info=True)
 
@@ -490,10 +494,15 @@ def main(argv: list[str] | None = None) -> int:
     # 그 자리에서 UI 의 '트레이로 이동 / 완전 종료' 팝업을 띄우고, 사용자가
     # 완전 종료를 고르면 api.close_window() 가 _CLOSE_ALLOWED 를 세워 다시 닫는다.
     def _on_closing() -> bool:
+        # v2.2.12 — 이 핸들러는 **UI(WinForms) 스레드**에서 돈다.  여기서 바로
+        #   api.request_close() 를 부르면 evaluate_js 가 UI 스레드로 되돌아와
+        #   스스로를 기다리는 교착이 생긴다 → 창이 영영 안 닫히고 '응답 없음' 이 된다.
+        #   그래서 확인 팝업은 다른 스레드에 맡기고 곱바로 False 만 돌려준다.
         try:
             if api.allow_close():
                 return True
-            api.request_close()
+            threading.Thread(target=api.request_close, name="sa-close-prompt",
+                             daemon=True).start()
             log.info("close requested from OS — confirm popup shown")
         except Exception:  # noqa: BLE001 - 확인 팝업 실패가 창을 잠그면 안 된다
             log.exception("close confirm failed")

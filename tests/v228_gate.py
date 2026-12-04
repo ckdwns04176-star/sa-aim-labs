@@ -37,7 +37,9 @@ def test_v228_g1_bridge_gate() -> None:
 
 def test_v228_g2_html_gate() -> None:
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-    check("G2 게이트 클래스 CSS", "#auth-mask.gate{right:0;bottom:0;" in html)
+    # v2.2.12 — 게이트가 제목줄(38px)까지 덮으면 창을 끌거나 ✕·— 를 누를 수 없다.
+    #   그래서 제목줄 아래부터 덮는다 (인셋 38px · 높이는 앱의 슬림 타이틀바와 같다).
+    check("G2 게이트 클래스 CSS", "#auth-mask.gate{inset:38px 0 0 0;" in html)
     check("G2 게이트에서 ✕ 숨김", "#auth-mask.gate .modal-hd .x{display:none}" in html)
     check("G2 게이트에서 닫기 숨김", "#auth-mask.gate #auth-later{display:none}" in html)
     check("G2 게이트에서 종료 버튼 노출", "#auth-mask.gate #auth-quit{display:inline-flex}" in html)

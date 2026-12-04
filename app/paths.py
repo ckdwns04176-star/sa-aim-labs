@@ -13,7 +13,7 @@ from pathlib import Path
 
 APP_NAME = "SA_Aim_Labs"
 APP_TITLE = "SA LABS"
-APP_VERSION = "2.2.11"
+APP_VERSION = "2.2.12"
 
 
 def is_frozen() -> bool:
