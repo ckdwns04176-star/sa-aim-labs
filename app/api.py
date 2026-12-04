@@ -527,6 +527,10 @@ class Api:
         #   `cancel_task` 호출)가 그 이벤트를 세워서 알린다.
         self._task_lock = threading.Lock()
         self._task_cancels: dict[str, Any] = {}
+        # v2.2.11 — 화면이 조회 시작보다 먼저 ✕ 를 누른 경우(경쟁 상태).
+        #   ``{token: monotonic_ts}`` 로 10초만 기억하고, 그 토큰의 조회가
+        #   시작되면 곧바로 취소 상태로 출발한다.
+        self._pending_cancels: dict[str, float] = {}
         self._task_local = threading.local()
         # v2.0.0 — 클라우드 자동 백업 · 회원 등급
         self._cloud_stop = __import__("threading").Event()
@@ -643,17 +647,27 @@ class Api:
         return {"ok": False, "message": message, "quota": bool(getattr(exc, "quota", False)), **payload}
 
     # ---------------------------------------------------- v2.2.11 · 조회 중지(✕)
+    _PENDING_CANCEL_TTL = 10.0   # 화면이 먼저 누른 ✕ 를 기억하는 시간(초)
+
     def _task_begin(self, task: Any = None) -> tuple[Any, str]:
         """조회 하나에 붙는 중지 토큰을 준비한다 (화면이 보낸 값).
 
         같은 토큰으로 다시 들어오면 이전 조회를 먼저 취소한다 — 응답이 뒤늦게
         도착해 새 화면을 덮어쓰지 않게 하기 위해서다.
+
+        v2.2.11 — 화면이 조회보다 먼저 ✕ 를 눌렀다면(취소 예정에 토큰이 있으면)
+        **처음부터 취소 상태**로 연다.  호출부가 이벤트를 보고 넥슨 호출 0회로
+        ``cancelled`` 응답을 돌려준다.
         """
         token = str(task or "").strip()[:64]
         event = threading.Event()
         self._task_local.event = event
         if token:
             with self._task_lock:
+                pending_at = self._pending_cancels.pop(token, None)
+                if (pending_at is not None
+                        and time.monotonic() - pending_at <= self._PENDING_CANCEL_TTL):
+                    event.set()
                 old = self._task_cancels.get(token)
                 if old is not None:
                     old.set()
@@ -691,13 +705,28 @@ class Api:
         """
         token = str(task or "").strip()[:64]
         event = None
+        pending = False
         if token:
             with self._task_lock:
                 event = self._task_cancels.get(token)
+                if event is None:
+                    # v2.2.11 — 조회가 아직 시작되지 않았을 수 있다(경쟁 상태).
+                    #   예전에는 이 요청을 그냥 버려서, 곧 시작된 조회가 끝까지 돌았다.
+                    #   10초 동안 기억했다가 _task_begin 이 그 토큰을 만나면 바로 취소한다.
+                    now = time.monotonic()
+                    for stale in [k for k, at in self._pending_cancels.items()
+                                  if now - at > self._PENDING_CANCEL_TTL]:
+                        self._pending_cancels.pop(stale, None)
+                    self._pending_cancels[token] = now
+                    if len(self._pending_cancels) > 40:
+                        for stale in list(self._pending_cancels)[:-40]:
+                            self._pending_cancels.pop(stale, None)
+                    pending = True
         if event is not None:
             event.set()
-        log.info("task cancel · token=%s · found=%s", token or "-", bool(event))
-        return {"ok": True, "cancelled": bool(event), "task": token}
+        log.info("task cancel · token=%s · found=%s · pending=%s",
+                 token or "-", bool(event), pending)
+        return {"ok": True, "cancelled": bool(event), "pending": pending, "task": token}
 
     # ------------------------------------------------------------ window controls
     def minimize_window(self) -> dict[str, Any]:
@@ -1895,6 +1924,9 @@ class Api:
         """내 병영수첩 최신화 — 화면에 입력된 닉네임/키도 그대로 받아 쓴다."""
         event, token = self._task_begin(task)
         try:
+            # v2.2.11 — 화면이 먼저 ✕ (취소 예정) — 넥슨 호출 없이 바로 돌려준다.
+            if event.is_set():
+                return self._cancelled_result()
             nick, key = self._resolve_inputs(nickname, api_key)
             client = self._client(key, force=True)
             before_calls = int(getattr(client, "calls", 0) or 0)
@@ -1947,6 +1979,8 @@ class Api:
         """닉네임 검색 1단계 — 가볍게 존재 여부와 기본 정보만 확인한다."""
         event, token = self._task_begin(task)
         try:
+            if event.is_set():          # v2.2.11 — 화면이 먼저 ✕
+                return self._cancelled_result()
             # v2.2.2 — 닉네임 · 병영수첩 주소를 어디에 붙여넣어도 닉네임으로 바꿔 조회
             nick = self._nick_from_input(nickname, field="검색할 서든어택 닉네임")[0]
             if not nick:
@@ -1997,6 +2031,8 @@ class Api:
         """다른 유저 병영수첩 — 내 data.json 은 건드리지 않는 임시 조회."""
         event, token = self._task_begin(task)
         try:
+            if event.is_set():          # v2.2.11 — 화면이 먼저 ✕
+                return self._cancelled_result()
             nick = (nickname or "").strip()[:12]
             key = (api_key or "").strip()
             if key and self._looks_masked(key):
@@ -2080,6 +2116,8 @@ class Api:
                           depth: int | None = None, task: Any = None) -> dict[str, Any]:
         event, token = self._task_begin(task)
         try:
+            if event.is_set():          # v2.2.11 — 화면이 먼저 ✕
+                return self._cancelled_result()
             client = self._client(api_key, force=True)
             members = self._ensure_me(None)
             if nicknames:
