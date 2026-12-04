@@ -16,6 +16,7 @@ import math
 import os
 import platform
 import re
+import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
@@ -520,6 +521,13 @@ class Api:
         self._perf_state: dict[str, Any] | None = None
         self._busy: str | None = None
         self._last_progress = 0.0
+        # v2.2.11 — 조회 중지(✕).  화면이 보낸 토큰 하나에 취소 이벤트 하나.
+        #   넥슨 호출은 스레드마다 도므로, 지금 이 스레드가 어느 조회를 하는지는
+        #   thread-local 에 둔다 (`_task_local`).  취소는 다른 스레드(UI 의
+        #   `cancel_task` 호출)가 그 이벤트를 세워서 알린다.
+        self._task_lock = threading.Lock()
+        self._task_cancels: dict[str, Any] = {}
+        self._task_local = threading.local()
         # v2.0.0 — 클라우드 자동 백업 · 회원 등급
         self._cloud_stop = __import__("threading").Event()
         self._cloud_thread: Any = None
@@ -633,6 +641,63 @@ class Api:
     def _err(self, exc: Exception | str, **payload: Any) -> dict[str, Any]:
         message = str(exc)
         return {"ok": False, "message": message, "quota": bool(getattr(exc, "quota", False)), **payload}
+
+    # ---------------------------------------------------- v2.2.11 · 조회 중지(✕)
+    def _task_begin(self, task: Any = None) -> tuple[Any, str]:
+        """조회 하나에 붙는 중지 토큰을 준비한다 (화면이 보낸 값).
+
+        같은 토큰으로 다시 들어오면 이전 조회를 먼저 취소한다 — 응답이 뒤늦게
+        도착해 새 화면을 덮어쓰지 않게 하기 위해서다.
+        """
+        token = str(task or "").strip()[:64]
+        event = threading.Event()
+        self._task_local.event = event
+        if token:
+            with self._task_lock:
+                old = self._task_cancels.get(token)
+                if old is not None:
+                    old.set()
+                self._task_cancels[token] = event
+                if len(self._task_cancels) > 40:   # 끝나지 않은 옛 토큰 정리
+                    for stale in list(self._task_cancels)[:-40]:
+                        self._task_cancels.pop(stale, None)
+        return event, token
+
+    _task_begin._serializable = False  # type: ignore[attr-defined]
+
+    def _task_end(self, event: Any, token: str = "") -> None:
+        """조회가 끝났다 — 이 스레드의 중지 토큰을 비운다."""
+        if getattr(self._task_local, "event", None) is event:
+            self._task_local.event = None
+        if token:
+            with self._task_lock:
+                if self._task_cancels.get(token) is event:
+                    self._task_cancels.pop(token, None)
+
+    _task_end._serializable = False  # type: ignore[attr-defined]
+
+    def _task_cancelled(self) -> bool:
+        """지금 이 스레드의 조회가 중지됐는지 — NexonClient 가 매 호출 전에 묻는다."""
+        event = getattr(self._task_local, "event", None)
+        return bool(event is not None and event.is_set())
+
+    _task_cancelled._serializable = False  # type: ignore[attr-defined]
+
+    def cancel_task(self, task: Any = None) -> dict[str, Any]:
+        """진행 중인 조회 중지 — 응답은 그대로 두고 다음 넥슨 호출부터 멈춘다 (v2.2.11).
+
+        화면은 먼저 대기 표시를 끄고 이 함수를 부른다.  조회가 이미 끝났거나
+        토큰이 없으면 ``cancelled`` 가 False 로 돌아온다 (오류 아님).
+        """
+        token = str(task or "").strip()[:64]
+        event = None
+        if token:
+            with self._task_lock:
+                event = self._task_cancels.get(token)
+        if event is not None:
+            event.set()
+        log.info("task cancel · token=%s · found=%s", token or "-", bool(event))
+        return {"ok": True, "cancelled": bool(event), "task": token}
 
     # ------------------------------------------------------------ window controls
     def minimize_window(self) -> dict[str, Any]:
@@ -1625,7 +1690,9 @@ class Api:
             key = ""
         if api_key:
             self.store.update_settings({"api_key": key})
-        return nexon.NexonClient(key, progress=self._progress, force=force)
+        # v2.2.11 — 조회 중지(✕)를 넥슨 호출 단위까지 전달한다 (토큰 없는 호출은 항상 False)
+        return nexon.NexonClient(key, progress=self._progress, force=force,
+                                 cancel=self._task_cancelled)
 
     def _usage_bump(self, client: Any = None, before: int = 0) -> None:
         """넥슨 API 조회 1동작을 로그인 사용자의 사용량으로 기록한다 (v2.2.9).
@@ -1817,8 +1884,16 @@ class Api:
             raise ValueError("서든어택 닉네임을 입력해 주세요")
         return nick, key or None
 
-    def fetch_barracks(self, nickname: str | None = None, api_key: str | None = None) -> dict[str, Any]:
+    def _cancelled_result(self) -> dict[str, Any]:
+        """사용자가 중지한 조회의 응답 — 화면은 이 값을 받고 아무 것도 반영하지 않는다."""
+        return {"ok": False, "cancelled": True, "message": "조회를 중지했습니다"}
+
+    _cancelled_result._serializable = False  # type: ignore[attr-defined]
+
+    def fetch_barracks(self, nickname: str | None = None, api_key: str | None = None,
+                       task: Any = None) -> dict[str, Any]:
         """내 병영수첩 최신화 — 화면에 입력된 닉네임/키도 그대로 받아 쓴다."""
+        event, token = self._task_begin(task)
         try:
             nick, key = self._resolve_inputs(nickname, api_key)
             client = self._client(key, force=True)
@@ -1857,11 +1932,20 @@ class Api:
             return {"ok": True, "barracks": barracks, "state": self._build_state(),
                     "calls": client.calls, "cache": client.cache_stats(),
                     "message": f"{barracks['nickname']} 최신화 완료"}
+        except nexon.Cancelled:
+            log.info("fetch_barracks · 사용자가 중지 (닉네임=%s)", (nickname or "").strip() or "-")
+            return self._cancelled_result()
         except Exception as exc:  # noqa: BLE001
+            if self._task_cancelled():
+                return self._cancelled_result()
             return self._err(exc)
+        finally:
+            self._task_end(event, token)
 
-    def search_user(self, nickname: str, api_key: str | None = None) -> dict[str, Any]:
+    def search_user(self, nickname: str, api_key: str | None = None,
+                    task: Any = None) -> dict[str, Any]:
         """닉네임 검색 1단계 — 가볍게 존재 여부와 기본 정보만 확인한다."""
+        event, token = self._task_begin(task)
         try:
             # v2.2.2 — 닉네임 · 병영수첩 주소를 어디에 붙여넣어도 닉네임으로 바꿔 조회
             nick = self._nick_from_input(nickname, field="검색할 서든어택 닉네임")[0]
@@ -1899,12 +1983,19 @@ class Api:
                     "party_tier": nexon.kr_tier(tier.get("party_rank_match_tier")),
                 },
             }
+        except nexon.Cancelled:
+            return self._cancelled_result()
         except Exception as exc:  # noqa: BLE001
+            if self._task_cancelled():
+                return self._cancelled_result()
             return self._err(exc)
+        finally:
+            self._task_end(event, token)
 
     def lookup_barracks(self, nickname: str | None = None, ouid: str | None = None,
-                        api_key: str | None = None) -> dict[str, Any]:
+                        api_key: str | None = None, task: Any = None) -> dict[str, Any]:
         """다른 유저 병영수첩 — 내 data.json 은 건드리지 않는 임시 조회."""
+        event, token = self._task_begin(task)
         try:
             nick = (nickname or "").strip()[:12]
             key = (api_key or "").strip()
@@ -1920,8 +2011,14 @@ class Api:
                 raise ValueError("해당 ouid 의 닉네임을 찾지 못했습니다")
             barracks = nexon.build_barracks(client, nick, progress=self._progress)
             return {"ok": True, "barracks": barracks, "peek": True, "calls": client.calls}
+        except nexon.Cancelled:
+            return self._cancelled_result()
         except Exception as exc:  # noqa: BLE001
+            if self._task_cancelled():
+                return self._cancelled_result()
             return self._err(exc)
+        finally:
+            self._task_end(event, token)
 
     def refresh_leaderboard_names(self, force: bool = False) -> dict[str, Any]:
         """순위표 멤버의 **현재 닉네임**만 ouid 로 다시 확인해 목록·메모를 최신화한다.
@@ -1980,7 +2077,8 @@ class Api:
             return self._err(exc, renamed=[])
 
     def fetch_leaderboard(self, nicknames: list[str] | None = None, api_key: str | None = None,
-                          depth: int | None = None) -> dict[str, Any]:
+                          depth: int | None = None, task: Any = None) -> dict[str, Any]:
+        event, token = self._task_begin(task)
         try:
             client = self._client(api_key, force=True)
             members = self._ensure_me(None)
@@ -1998,8 +2096,14 @@ class Api:
                 message += " · 닉변 " + ", ".join(f"{r['renamed_from']} → {r['name']}" for r in renamed[:3])
             return {"ok": True, "members": rows, "renamed": renamed, "message": message,
                     "state": self._build_state()}
+        except nexon.Cancelled:
+            return self._cancelled_result()
         except Exception as exc:  # noqa: BLE001
+            if self._task_cancelled():
+                return self._cancelled_result()
             return self._err(exc)
+        finally:
+            self._task_end(event, token)
 
     def add_leaderboard_member(self, nickname: str, depth: int = 0, ouid: str | None = None) -> dict[str, Any]:
         try:

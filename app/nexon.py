@@ -60,6 +60,18 @@ class NexonError(RuntimeError):
         self.quota = quota
 
 
+class Cancelled(RuntimeError):
+    """사용자가 조회를 중지했다 (v2.2.11).
+
+    ``NexonError`` 를 상속하지 **않는다** — '캐시로 대신하기', '이 경기 상세는
+    건너뛰기' 같은 기존 ``except NexonError`` 들이 중지 신호를 삼키지 않게
+    하기 위해서다.  중지는 조용히 위로 올라가 조회 전체를 멈춘다.
+    """
+
+    def __init__(self, message: str = "조회를 중지했습니다"):
+        super().__init__(message)
+
+
 _ERR_KO = {
     "OPENAPI00001": "서버 내부 오류입니다 · 잠시 후 다시 시도해 주세요",
     "OPENAPI00002": "권한이 없습니다 · API 키를 확인해 주세요",
@@ -327,6 +339,7 @@ class NexonClient:
         progress: Progress | None = None,
         force: bool = False,
         mem_ttl: float = MEM_TTL,
+        cancel: Callable[[], bool] | None = None,
     ):
         self.api_key = (api_key or "").strip()
         self.proxy = (PROXY_URL if proxy is None else str(proxy)).strip().rstrip("/")
@@ -337,6 +350,9 @@ class NexonClient:
         self.min_interval = min_interval
         self.progress = progress
         self.force = force          # 전적 새로고침: 목록/프로필 캐시 TTL 무시
+        # v2.2.11 — 사용자가 '중지(✕)' 를 누르면 True 를 돌려주는 함수.
+        #  다음 넥슨 호출을 보내기 전에 확인하고, 서 있으면 Cancelled 로 멈춘다.
+        self.cancel_check = cancel
         self.mem_ttl = float(mem_ttl if mem_ttl is not None else MEM_TTL)
         self._lock = threading.Lock()
         self._last = 0.0
@@ -362,6 +378,16 @@ class NexonClient:
         return f"{self.endpoint}|{path}|{query}"
 
     # ------------------------------------------------------------ http
+    def cancelled(self) -> bool:
+        """중지 신호가 들어왔는지 — 확인 함수가 없거나 터지면 '아니오' 로 본다."""
+        check = self.cancel_check
+        if check is None:
+            return False
+        try:
+            return bool(check())
+        except Exception:  # noqa: BLE001 - 중지 확인 때문에 조회가 막히면 안 된다
+            return False
+
     def _pace(self) -> None:
         global _PACE_LAST
         with _PACE_LOCK:
@@ -369,8 +395,12 @@ class NexonClient:
             if wait > 0:
                 time.sleep(wait)
             _PACE_LAST = time.monotonic()
+        if self.cancelled():
+            raise Cancelled()
 
     def _request(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        if self.cancelled():
+            raise Cancelled()
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         if self.using_proxy:
             url = f"{self.proxy}{path}?{query}"
@@ -724,6 +754,8 @@ def _detail_jobs(client: NexonClient, rows: Sequence[dict[str, Any]], progress: 
     total = len(target)
     out: list[dict[str, Any] | None] = []
     for i, m in enumerate(target):
+        if client.cancelled():
+            raise Cancelled()
         match_id = m.get("match_id")
         cached = client.match_detail_cached(match_id) if match_id else None
         if cached is not None:
