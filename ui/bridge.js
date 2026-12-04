@@ -305,11 +305,39 @@
     if (el) { el.classList.remove('cancellable'); delete el.dataset.op; }
     if (!op) return false;
     op.cancelled = true;
-    try { await call('cancel_task', op.token); } catch (err) { /* 중지 알림 실패는 무시 */ }
+    let res = null;
+    try { res = await call('cancel_task', op.token); } catch (err) { /* 중지 알림 실패는 무시 */ }
+    /* v2.2.11 — 백엔드가 "그 토큰은 이미 끝났다"고 하면 저장까지 끝났을 수 있다.
+       늦은 응답을 기다리지 않고 상태만 한 번 맞촌다.  pending(조회 시작 전)이면
+       그 조회는 곧 취소로 끝나므로 받지 않는다. */
+    if (res && res.ok && res.cancelled !== true && res.pending !== true) {
+      await syncStateQuietly();
+    }
     if (!quiet) toast('✕ 조회를 중지했습니다', true, 2000);
     return true;
   }
   AL.cancelBusy = cancelBusy;
+
+  /* v2.2.11 — 중지했지만 백엔드 조회가 **이미 저장까지 끝낸** 경우.
+     늦은 응답 본문은 쓰지 않는다(사용자가 멈춘 화면은 그대로).  다만 백엔드는
+     저장을 마쳤으므로 화면만 옛 값으로 남으면 다음 동작에서 어긋난다 —
+     `state` 를 한 번만 다시 받아 맞춘다.  `cancelled:true` 면 백엔드도 멈춘
+     것이라 아무 것도 받지 않는다. */
+  let stateSyncAt = 0;
+  async function syncStateQuietly() {
+    const now = Date.now();
+    if (now - stateSyncAt < 800) return;   // 두 경로(취소 응답·늦은 응답)가 겹칠 때 한 번만
+    stateSyncAt = now;
+    try {
+      const res = await call('get_state');
+      if (res && res.ok && res.state) applyState(res.state);
+    } catch (err) { /* 맞추기 실패는 조용히 — 다음 갱신에서 다시 맞춘다 */ }
+  }
+
+  async function syncAfterDiscard(result) {
+    if (!result || result.ok !== true || result.cancelled === true) return;
+    await syncStateQuietly();
+  }
 
   /* ==================================================================
      STATE → 기존 index.html 렌더러에 반영
@@ -350,6 +378,7 @@
      새 버전을 낼 때는 맨 위에 한 줄만 더하면 된다.
      ================================================================== */
   const PATCHNOTES = [
+    { date: '12/04', ver: 'v2.2.11', what: '내 계정 2·3번 칸 비우기(✕) · 계정 칸 편집 오류 수정 · 조회 중지(✕) 안정화' },
     { date: '12/03', ver: 'v2.2.10', what: '10인 매치 OCR 팝업 자동 탐지(해상도·화면 배치 변화 대응) · 업데이트 내역 안내' },
     { date: '12/03', ver: 'v2.2.9', what: '가입 시 서든 닉네임 필수 확인 · 한/한자 1글자 지원 · 대기실 5인 최근 50판 맵 집계 · 창 축소 비율 유지' },
     { date: '12/02', ver: 'v2.2.8', what: '회원 로그인 필수 게이트 · 선택 재조회 OCR 자동 개선 수집' },
@@ -362,7 +391,7 @@
 
   function pnVersion() {
     const v = (((AL.state || {}).meta || {}).version) || '';
-    return String(v || '2.2.10').replace(/^v/, '');
+    return String(v || '2.2.11').replace(/^v/, '');
   }
 
   /* 본 적 있는 버전 — localStorage(화면)와 설정(data.json) 둘 다 본다.
@@ -1763,7 +1792,7 @@
     } finally {
       opEnd(op);
     }
-    if (opCancelled(op)) return;   // 중지 — 화면은 이전 그대로 둔다
+    if (opCancelled(op)) { await syncAfterDiscard(result); return; }   // 중지 — 화면은 이전 그대로
     if (!result || !result.ok) {
       const message = (result && result.message) || '전적을 불러오지 못했습니다';
       if (/닉네임|API 키/.test(message)) {
@@ -1805,7 +1834,7 @@
     } finally {
       opEnd(op);
     }
-    if (opCancelled(op)) return;
+    if (opCancelled(op)) { await syncAfterDiscard(result); return; }
     if (!result || !result.ok) return fail(result, '순위표를 갱신하지 못했습니다');
     if (result.state) applyState(result.state);
     toast(result.message || `🔄 ${names.length}명 전체 갱신 완료`, true);
@@ -1861,6 +1890,7 @@
     }
     if (opCancelled(op)) {
       searchResultBox('<div class="sr-none">조회를 중지했습니다</div>');
+      await syncAfterDiscard(result);
       return;
     }
     if (!result || !result.ok) {
@@ -1892,7 +1922,7 @@
     } finally {
       opEnd(op);
     }
-    if (opCancelled(op)) return;   // 중지 — 보던 화면 그대로
+    if (opCancelled(op)) { await syncAfterDiscard(result); return; }   // 중지 — 보던 화면 그대로
     if (!result || !result.ok) return fail(result, '병영수첩을 불러오지 못했습니다');
     AL.peek = result.barracks || null;
     renderPeek();
@@ -3191,10 +3221,15 @@
       const row = items[i];
       if (row && row.nickname) {
         const on = i === active ? ' on' : '';
+        /* v2.2.11 — 2·3번 칸은 ✕ 로 비울 수 있다.  1번 칸은 삭제 대신 교체만
+           (홁·병영수첩의 기준 계정이 비면 화면이 빈다 — 삭제 버튼을 달지 않는다). */
+        const del = i >= 1
+          ? '<i class="acct-del" data-acct-del="' + i + '" title="이 칸 비우기">✕</i>'
+          : '';
         slots.push('<button class="acct-slot' + on + '" data-acct="' + i + '" type="button"'
           + ' title="' + acctEsc(row.nickname) + ' 계정으로 전환">'
           + '<b>' + (i + 1) + '</b><span class="acct-name">' + acctEsc(row.nickname) + '</span>'
-          + '<i class="acct-edit" data-acct-edit="' + i + '" title="닉네임 수정">✎</i></button>');
+          + '<i class="acct-edit" data-acct-edit="' + i + '" title="닉네임 수정">✎</i>' + del + '</button>');
       } else {
         slots.push('<button class="acct-slot empty" data-acct-edit="' + i + '" type="button"'
           + ' title="닉네임 등록"><b>' + (i + 1) + '</b><span class="acct-name">계정 추가</span></button>');
@@ -3324,6 +3359,38 @@
     acctEdit = { index, box, input, finish };
   }
 
+  /* v2.2.11 — 계정 칸 비우기(✕).  엔터·blur 의 '빈 값 저장 금지'는 그대로 두고,
+     지우는 일은 이 버튼 + 확인창 한 번으로만 한다(실수로 지워지지 않게). */
+  let acctDelBusy = false;
+
+  async function clearAccount(index) {
+    if (acctDelBusy) return;
+    if (!(index >= 1 && index < ACCT_MAX)) {
+      return toast('1번 칸은 비울 수 없습니다 · ✎ 로 닉네임만 바꿔 주세요', false);
+    }
+    const { items } = acctState(AL.state || {});
+    const current = String((items[index] || {}).nickname || '').trim();
+    if (!current) return;
+    if (busyOp) return toast('조회가 끝난 뒤에 비울 수 있습니다', false);
+    if (!AL.real) return toast('앱(.exe)에서 계정을 비울 수 있습니다', false);
+    const go = window.confirm(
+      `${index + 1}번 칸의 닉네임 '${current}' 을(를) 비울까요?\n\n`
+      + '전적 기록은 그대로 남고, 이 칸만 빈 칸이 됩니다.');
+    if (!go) return;
+    acctDelBusy = true;
+    busy(true, '계정 칸을 비우는 중…');
+    try {
+      const res = await call('save_account', { index, nickname: '' });
+      busy(false);
+      if (!res || !res.ok) return toast((res && res.message) || '비우지 못했습니다', false);
+      if (res.state) applyState(res.state);
+      renderAccounts(res.state || AL.state || {}, true);
+      return toast(`🗑 ${index + 1}번 칸을 비웠습니다`, true);
+    } finally {
+      acctDelBusy = false;
+    }
+  }
+
   async function startAcctEdit(target) {
     if (!target || !target.dataset || acctEditBusy) return;
     const index = Number(target.dataset.acctEdit);
@@ -3390,6 +3457,9 @@
        대신 그 mousedown 뒤에 오는 click 은 한 번만 무시한다 (같은 일을 두 번 하지 않게). */
     let mousedownHandled = false;
     document.addEventListener('mousedown', (e) => {
+      /* 비우기(✕)는 click 에서 처리한다 — 포커스만 옮기지 않게 막아 둔다 */
+      const del = e.target.closest && e.target.closest('[data-acct-del]');
+      if (del) { e.preventDefault(); return; }
       const edit = e.target.closest && e.target.closest('[data-acct-edit]');
       if (!edit) { mousedownHandled = false; return; }
       mousedownHandled = true;
@@ -3403,6 +3473,14 @@
         mousedownHandled = false;
         e.preventDefault();
         e.stopPropagation();
+        return;
+      }
+      /* v2.2.11 — 계정 칸 비우기(✕).  계정 전환 클릭으로 새지 않게 먼저 막는다. */
+      const del = e.target.closest && e.target.closest('[data-acct-del]');
+      if (del) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearAccount(Number(del.dataset.acctDel));
         return;
       }
       const edit = e.target.closest('[data-acct-edit]');
