@@ -1036,6 +1036,13 @@ html,body{width:100%;height:100%}
   background:rgba(11,17,29,.96);border:1px solid var(--ac22);box-shadow:0 10px 26px rgba(0,0,0,.5);
   font-size:10px;font-weight:700;color:var(--txt)}
 .bz-card .t{color:var(--muted);font-weight:600}
+/* v2.2.11 — 조회 중지(✕): 진행 표시가 '멈출 수 있는 조회'일 때만 보인다 */
+.bz-card .bz-cancel{display:none;align-items:center;gap:4px;margin-left:3px;padding:3px 8px;
+  border-radius:6px;border:1px solid var(--line2);background:rgba(255,255,255,.07);
+  color:var(--txt);font-size:9.5px;font-weight:800;cursor:pointer;line-height:1.2}
+.bz-overlay.cancellable .bz-cancel{display:inline-flex}
+.bz-card .bz-cancel:hover{background:rgba(255,255,255,.14);border-color:var(--ac40)}
+.bz-card .bz-cancel:active{transform:scale(.97)}
 /* match table */
 .mt-t{width:100%;border-collapse:collapse;font-size:9.5px}
 .mt-t th{font-size:8.5px;font-weight:800;color:#6E7F95;text-align:right;padding:3px 6px;border-bottom:1px solid rgba(255,255,255,0.12)}
@@ -2658,8 +2665,21 @@ button.hm-chip:hover{border-color:var(--ac22);color:var(--txt)}
   color:#7C8BA3;font-size:10px;opacity:0;transition:opacity .14s,background .14s}
 .acct-slot:hover .acct-edit,.acct-slot.on .acct-edit{opacity:.85}
 .acct-slot .acct-edit:hover{background:rgba(255,255,255,.12);color:var(--txt)}
+/* v2.2.11 — 계정 칸 비우기(✕).  1번 칸에는 달지 않는다(교체만). */
+.acct-slot .acct-del{display:grid;place-items:center;width:16px;height:16px;border-radius:4px;
+  color:#7C8BA3;font-size:9px;font-style:normal;line-height:1;opacity:0;
+  transition:opacity .14s,background .14s,color .14s}
+.acct-slot:hover .acct-del,.acct-slot.on .acct-del{opacity:.72}
+.acct-slot .acct-del:hover{background:rgba(255,99,99,.16);color:#FF8080}
+.acct-slot .acct-del:active{transform:scale(.92)}
 .acct-slot input{width:84px;height:20px;border-radius:5px;border:1px solid var(--ac40);
   background:#0B0E14;color:var(--txt);font-size:10.5px;font-weight:700;padding:0 5px;outline:none}
+/* v2.2.11 — 입력칸은 슬롯 버튼 안에 들어가고 버튼 크기를 넘지 않는다.
+   (예전에는 19px ✎ 안에 들어가 옆 칸 버튼을 덮어, 그 자리를 누르면 옆 칸 편집이 열렸다) */
+.acct-slot.editing{padding:0 6px;border-color:var(--ac40);background:rgba(255,255,255,.05);overflow:hidden}
+.acct-slot.editing input{width:100%;max-width:104px;min-width:64px;box-sizing:border-box}
+.acct-bar.br .acct-slot.editing{padding:0 10px}
+.acct-bar.br .acct-slot.editing input{max-width:150px;height:22px;font-size:12px}
 .acct-bar .acct-hint{font-size:9px;color:#66788F;white-space:nowrap}
 .acct-bar.hm-acct{margin-top:7px}
 .acct-bar.br{margin:0 0 10px;padding:9px 12px;border-radius:12px;border:1px solid var(--line);
@@ -2668,6 +2688,7 @@ button.hm-chip:hover{border-color:var(--ac22);color:var(--txt)}
 .acct-bar.br .acct-slot b{width:18px;height:18px;font-size:10px}
 .acct-bar.br .acct-slot .acct-name{max-width:128px}
 .acct-bar.br .acct-slot .acct-edit{width:19px;height:19px;font-size:11px}
+.acct-bar.br .acct-slot .acct-del{width:18px;height:18px;font-size:10px}
 .acct-bar.br .acct-lb{font-size:10px}
 
 /* ---- 3. 설정 테마 선택 — 슬라이딩 pill ---- */
@@ -3424,7 +3445,7 @@ body.ad-off .mask{right:0;bottom:0}
         <path d="M16 5.6v4.4M16 22v4.4M5.6 16H10M22 16h4.4" stroke="#A8B1C2" stroke-width="1.4" stroke-linecap="round" opacity=".85"/>
       </svg>
       <div class="tb-brand">SA LABS</div>
-      <button class="tb-ver" id="tb-ver" type="button" title="업데이트 내역 보기">v2.2.10</button>
+      <button class="tb-ver" id="tb-ver" type="button" title="업데이트 내역 보기">v2.2.11</button>
       <div class="tb-attr" title="모든 서든어택 전적은 NEXON Open API 로 조회합니다">Data based on NEXON Open API</div>
       <div class="tb-mid">
         <div class="tb-pill" id="tb-pill"><span class="dot"></span> <span id="tb-pill-text">연결 확인 중</span></div>
@@ -4517,7 +4538,7 @@ body.ad-off .mask{right:0;bottom:0}
   </div>
 
   <div class="bz-overlay" id="busy">
-    <div class="bz-card"><span class="spinner"></span><span id="busy-label">전적을 불러오는 중…</span><span class="t" id="busy-count"></span></div>
+    <div class="bz-card"><span class="spinner"></span><span id="busy-label">전적을 불러오는 중…</span><span class="t" id="busy-count"></span><button class="bz-cancel" id="busy-cancel" type="button" title="불러오기 중지">✕ 중지</button></div>
   </div>
 
   <div class="app-toast" id="app-toast"></div>
