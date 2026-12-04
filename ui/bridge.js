@@ -234,11 +234,13 @@
 
   /* ------------------------------------------------------------------ 진행 표시 */
   let busyTimer = null;
+  let busySuppressed = false;   // 중지 직후엔 백엔드 진행 콜백이 표시를 되살리지 않게
   function busy(on, label) {
     const el = $('#busy');
     if (!el) return;
     clearTimeout(busyTimer);
     if (on) {
+      busySuppressed = false;
       const l = $('#busy-label');
       const c = $('#busy-count');
       if (l) l.textContent = label || '전적을 불러오는 중…';
@@ -250,6 +252,7 @@
     }
   }
   window.__alProgress = function (done, total, label) {
+    if (busySuppressed) return;
     const el = $('#busy');
     if (!el || !el.classList.contains('show')) {
       if (total && done >= total) return;
@@ -260,6 +263,53 @@
     const l = $('#busy-label');
     if (l && label) l.textContent = label;
   };
+
+  /* ==================================================================
+     v2.2.11 — 조회 중지(✕)
+     긴 조회(병영수첩·순위표·계정 확인)는 화면이 토큰을 하나 만들어 보낸다.
+     중지하면 ①대기 표시를 바로 끄고 ②늦게 온 응답은 통째로 버리고
+     ③백엔드에 취소를 알려(op.token) 남은 넥슨 호출을 멈춘다.
+     ================================================================== */
+  let busyOp = null;
+  let busySeq = 0;
+
+  function opStart(label) {
+    const op = { id: ++busySeq, label: String(label || ''), cancelled: false,
+                 token: 'op' + Date.now().toString(36) + '-' + busySeq };
+    busyOp = op;
+    busySuppressed = false;
+    busy(true, op.label);
+    const el = $('#busy');
+    if (el) { el.classList.add('cancellable'); el.dataset.op = op.token; }
+    return op;
+  }
+
+  function opEnd(op) {
+    if (op && busyOp === op) busyOp = null;
+    if (busyOp) return;
+    busy(false);
+    const el = $('#busy');
+    if (el) { el.classList.remove('cancellable'); delete el.dataset.op; }
+  }
+
+  function opCancelled(op) {
+    return !!(op && op.cancelled);
+  }
+
+  async function cancelBusy(quiet) {
+    const op = busyOp;
+    busyOp = null;
+    busySuppressed = true;
+    busy(false);
+    const el = $('#busy');
+    if (el) { el.classList.remove('cancellable'); delete el.dataset.op; }
+    if (!op) return false;
+    op.cancelled = true;
+    try { await call('cancel_task', op.token); } catch (err) { /* 중지 알림 실패는 무시 */ }
+    if (!quiet) toast('✕ 조회를 중지했습니다', true, 2000);
+    return true;
+  }
+  AL.cancelBusy = cancelBusy;
 
   /* ==================================================================
      STATE → 기존 index.html 렌더러에 반영
@@ -1706,9 +1756,14 @@
       if (saved && saved.state) applyState(saved.state);
       if (keyEl) keyEl.value = '';
     }
-    busy(true, '병영수첩을 불러오는 중… (최근 100판 · 이미 받은 경기는 캐시 재사용)');
-    const result = await call('fetch_barracks', nick || null, key || null);
-    busy(false);
+    const op = opStart('병영수첩을 불러오는 중… (최근 100판 · 이미 받은 경기는 캐시 재사용)');
+    let result;
+    try {
+      result = await call('fetch_barracks', nick || null, key || null, op.token);
+    } finally {
+      opEnd(op);
+    }
+    if (opCancelled(op)) return;   // 중지 — 화면은 이전 그대로 둔다
     if (!result || !result.ok) {
       const message = (result && result.message) || '전적을 불러오지 못했습니다';
       if (/닉네임|API 키/.test(message)) {
@@ -1743,9 +1798,14 @@
   async function fetchLeaderboard() {
     if (!AL.real) return notReady();
     const names = (MEMBERS || []).map((m) => m.name).filter(Boolean).slice(0, 10);
-    busy(true, '순위표 전적을 갱신하는 중… (ouid 기준 · 상세는 캐시만 사용)');
-    const result = await call('fetch_leaderboard', names);
-    busy(false);
+    const op = opStart('순위표 전적을 갱신하는 중… (ouid 기준 · 상세는 캐시만 사용)');
+    let result;
+    try {
+      result = await call('fetch_leaderboard', names, null, null, op.token);
+    } finally {
+      opEnd(op);
+    }
+    if (opCancelled(op)) return;
     if (!result || !result.ok) return fail(result, '순위표를 갱신하지 못했습니다');
     if (result.state) applyState(result.state);
     toast(result.message || `🔄 ${names.length}명 전체 갱신 완료`, true);
@@ -1792,9 +1852,17 @@
       return;
     }
     searchResultBox('<div class="sr-none">조회 중…</div>');
-    busy(true, `'${nick}' 계정을 확인하는 중…`);
-    const result = await call('search_user', nick);
-    busy(false);
+    const op = opStart(`'${nick}' 계정을 확인하는 중…`);
+    let result;
+    try {
+      result = await call('search_user', nick, null, op.token);
+    } finally {
+      opEnd(op);
+    }
+    if (opCancelled(op)) {
+      searchResultBox('<div class="sr-none">조회를 중지했습니다</div>');
+      return;
+    }
     if (!result || !result.ok) {
       searchResultBox(`<div class="sr-none">${esc((result && result.message) || '조회하지 못했습니다')}</div>`);
       return;
@@ -1817,9 +1885,14 @@
 
   async function openPeek(nick, ouid) {
     if (!AL.real) return notReady();
-    busy(true, `'${nick}' 병영수첩을 불러오는 중… (최근 100판)`);
-    const result = await call('lookup_barracks', nick, ouid);
-    busy(false);
+    const op = opStart(`'${nick}' 병영수첩을 불러오는 중… (최근 100판)`);
+    let result;
+    try {
+      result = await call('lookup_barracks', nick, ouid, null, op.token);
+    } finally {
+      opEnd(op);
+    }
+    if (opCancelled(op)) return;   // 중지 — 보던 화면 그대로
     if (!result || !result.ok) return fail(result, '병영수첩을 불러오지 못했습니다');
     AL.peek = result.barracks || null;
     renderPeek();
@@ -3084,6 +3157,8 @@
 
   /* ===================== v2.0.4 — 내 계정 3칸 (원클릭 전환) ===================== */
   const ACCT_MAX = 3;
+  let acctEdit = null;      // v2.2.11 — 지금 열려 있는 편집칸 { index, box, input, finish }
+  let acctEditBusy = false; // 칸을 옴기는 중 (저장 응답을 기다리는 사이 재진입 금지)
   const acctEsc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -3138,6 +3213,9 @@
       const focused = document.activeElement;
       // 입력 중 보호 — 단, 방금 확정한 칸(finish)이나 강제 갱신은 예외.
       if (!force && focused && focused.closest && focused.closest(sel)) return;
+      // v2.2.11 — 열려 있는 편집칸은 어떤 갱신에서도 지우지 않는다 (늦게 온 저장 응답 포함).
+      //   예전에는 그 응답의 강제 렌더가 방금 열린 입력칸을 지워, 치던 값이 사라졌다.
+      if (acctEdit && acctEdit.input && acctEdit.input.isConnected && box.contains(acctEdit.input)) return;
       const html = acctBarHTML(state, big);
       if (box.innerHTML !== html) box.innerHTML = html;
     });
@@ -3173,45 +3251,103 @@
     return true;
   }
 
-  function startAcctEdit(btn) {
-    if (!btn) return;
-    const index = Number(btn.dataset.acctEdit) || 0;
+  /* v2.2.11 — 편집 중 재진입 금지 (구글폼 제보: "2번째 칸에 닉네임 적고 엔터 → 1번까지
+     같이 초기화되며 '계정을 비웠습니다'").
+     원인은 두 가지였다.
+       ① 편집 중인 칸을 다시 누르면 startAcctEdit 이 또 돌아 방금 친 <input> 이 사라지고
+          (19px ✎ 안에 입력칸이 들어가 옆 칸 버튼을 덮어, 그 자리를 누르면 옆 칸 편집이 열렸다)
+       ② 그렇게 포커스가 튄 입력칸의 blur 가 **빈 값**을 저장해 칸이 지워졌다.
+     이제는 ①이미 열린 입력칸은 새로 만들지 않고(같은 칸이면 포커스만), ②입력칸 클릭은
+     문서 클릭 처리로 흘러가지 않게 막고, ③빈 값은 저장하지 않고 되돌린다. */
+  function acctSlotEl(bar, index) {
+    if (!bar) return null;
+    const hit = bar.querySelector('[data-acct-edit="' + index + '"]');
+    const node = hit && hit.closest ? hit.closest('.acct-slot') : null;
+    return node || bar.querySelector('.acct-slot[data-acct="' + index + '"]');
+  }
+
+  /* 한 칸의 편집칸을 연다 — 입력칸은 반드시 **슬롯 버튼 안**에 넣는다.
+     (예전에는 19px ✎ 안에 넣어 옆 칸 버튼을 덮었고, 그 자리를 누르면 옆 칸 편집이 열렸다) */
+  function acctOpenEditor(bar, index) {
+    const box = acctSlotEl(bar, index);
+    if (!box) return;
     const { items } = acctState(AL.state || {});
     const current = items[index] && index < ACCT_MAX ? items[index].nickname : '';
-    btn.classList.add('editing');
+    box.classList.add('editing');
     const input = document.createElement('input');
     input.maxLength = 12;
     input.value = current;
     input.placeholder = '닉네임';
-    btn.innerHTML = '';
-    btn.appendChild(input);
+    input.className = 'acct-input';
+    box.innerHTML = '';
+    box.appendChild(input);
     input.focus();
     input.select();
+    /* 입력칸 안에서 누른 마우스·클릭은 문서 클릭 처리(재편집)로 보내지 않는다 */
+    ['mousedown', 'mouseup', 'click', 'dblclick'].forEach((type) => {
+      input.addEventListener(type, (ev) => { ev.stopPropagation(); });
+    });
     let done = false;
+    const revert = () => renderAccounts(AL.state || {}, true);
     const finish = async (save) => {
       if (done) return;
       done = true;
+      if (acctEdit && acctEdit.input === input) acctEdit = null;
       const value = String(input.value || '').trim();
       /* v2.0.7 — 포커스를 먼저 떼어 낸다.  입력칸이 포커스를 쥔 채로 두면
          renderAccounts 의 '입력 중 보호'에 걸려 칸이 갱신되지 않고, 입력칸만
          사라져 등록이 안 된 것처럼 보였다. */
       try { input.blur(); } catch (err) { /* blur 실패는 무시 */ }
-      if (!save || value === current) { renderAccounts(AL.state || {}, true); return; }
-      if (!AL.real) { renderAccounts(AL.state || {}, true); return toast('앱(.exe)에서 저장할 수 있습니다', false); }
+      /* v2.2.11 — 빈 값은 저장하지 않는다 (blur·엔터 모두).  예전에는 이 경로가
+         save_account(index, "") 로 들어가 '계정을 비웠습니다'가 뜨고 칸이 지워졌다. */
+      if (!value) {
+        revert();
+        if (save) toast(current ? '닉네임을 입력해 주세요 · 저장하지 않았습니다'
+                                : '닉네임을 입력하면 이 칸에 저장됩니다', false, 2800);
+        return;
+      }
+      if (!save || value === current) { revert(); return; }
+      if (!AL.real) { revert(); return toast('앱(.exe)에서 저장할 수 있습니다', false); }
       busy(true, '계정을 저장하는 중…');
       const res = await call('save_account', { index, nickname: value });
       busy(false);
-      if (!res || !res.ok) { renderAccounts(AL.state || {}, true); return toast((res && res.message) || '저장하지 못했습니다', false); }
+      if (!res || !res.ok) { revert(); return toast((res && res.message) || '저장하지 못했습니다', false); }
       if (res.state) applyState(res.state);
       renderAccounts(res.state || AL.state || {}, true);
       return toast('💾 ' + (res.message || '계정을 저장했습니다'), true);
     };
     input.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
-      if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+      if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); finish(true); }
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
     });
     input.addEventListener('blur', () => { finish(true); });
+    acctEdit = { index, box, input, finish };
   }
+
+  async function startAcctEdit(target) {
+    if (!target || !target.dataset || acctEditBusy) return;
+    const index = Number(target.dataset.acctEdit);
+    if (!Number.isFinite(index) || index < 0 || index >= ACCT_MAX) return;
+    const bar = target.closest('.acct-bar');
+    if (acctEdit && acctEdit.input && acctEdit.input.isConnected) {
+      if (acctEdit.index === index) {   // 같은 칸 — 치던 값을 그대로 살린다
+        try { acctEdit.input.focus(); acctEdit.input.select(); } catch (err) { /* 무시 */ }
+        return;
+      }
+      /* 다른 칸으로 옮길 때: 치던 값은 blur 규칙대로 저장하고(빈 값은 저장 안 함),
+         저장이 끝난 뒤 옮길 칸을 연다 — 저장 응답이 새 입력칸을 지우지 않게. */
+      const prev = acctEdit;
+      acctEdit = null;
+      acctEditBusy = true;
+      try { await prev.finish(true); } catch (err) { /* 무시 */ }
+      acctEditBusy = false;
+      acctOpenEditor(bar, index);
+      return;
+    }
+    acctEdit = null;
+    acctOpenEditor(bar, index);
+  }
+
 
   /* 설정 테마 — 슬라이딩 pill 위치를 활성 버튼에 맞춘다 */
   function syncPill(seg) {
@@ -3249,7 +3385,26 @@
   }
 
   function bindAccounts() {
+    /* v2.2.11 — 누른 순간에 편집칸을 연다.  click 까지 기다리면, 앞 칸의 blur 저장이
+       응답을 받아 칸을 다시 그리는 사이에 그 버튼이 사라져 클릭이 먹힐 수 있다.
+       대신 그 mousedown 뒤에 오는 click 은 한 번만 무시한다 (같은 일을 두 번 하지 않게). */
+    let mousedownHandled = false;
+    document.addEventListener('mousedown', (e) => {
+      const edit = e.target.closest && e.target.closest('[data-acct-edit]');
+      if (!edit) { mousedownHandled = false; return; }
+      mousedownHandled = true;
+      /* 기본 동작(버튼으로 포커스 이동)을 막지 않으면 방금 연 입력칸에서 포커스가
+         버튼으로 돌아가 blur → 되돌림으로 입력칸이 사라진다. */
+      e.preventDefault();
+      startAcctEdit(edit);
+    });
     document.addEventListener('click', (e) => {
+      if (mousedownHandled) {
+        mousedownHandled = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const edit = e.target.closest('[data-acct-edit]');
       if (edit) {
         e.preventDefault();
@@ -3273,6 +3428,16 @@
     bindBanners();
     bindTweaks();
     bindShare();
+
+    /* v2.2.11 — 진행 표시의 중지(✕) 버튼 */
+    const busyCancel = $('#busy-cancel');
+    if (busyCancel) {
+      busyCancel.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelBusy();
+      });
+    }
 
     /* ---------- 창 이동 (v1.3.1 · Win32 커서 추적 + JS 폴백) ----------
        frameless 창에서 pywebview JS API 는 백그라운드 스레드에서 돌기 때문에

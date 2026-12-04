@@ -1036,6 +1036,13 @@ html,body{width:100%;height:100%}
   background:rgba(11,17,29,.96);border:1px solid var(--ac22);box-shadow:0 10px 26px rgba(0,0,0,.5);
   font-size:10px;font-weight:700;color:var(--txt)}
 .bz-card .t{color:var(--muted);font-weight:600}
+/* v2.2.11 — 조회 중지(✕): 진행 표시가 '멈출 수 있는 조회'일 때만 보인다 */
+.bz-card .bz-cancel{display:none;align-items:center;gap:4px;margin-left:3px;padding:3px 8px;
+  border-radius:6px;border:1px solid var(--line2);background:rgba(255,255,255,.07);
+  color:var(--txt);font-size:9.5px;font-weight:800;cursor:pointer;line-height:1.2}
+.bz-overlay.cancellable .bz-cancel{display:inline-flex}
+.bz-card .bz-cancel:hover{background:rgba(255,255,255,.14);border-color:var(--ac40)}
+.bz-card .bz-cancel:active{transform:scale(.97)}
 /* match table */
 .mt-t{width:100%;border-collapse:collapse;font-size:9.5px}
 .mt-t th{font-size:8.5px;font-weight:800;color:#6E7F95;text-align:right;padding:3px 6px;border-bottom:1px solid rgba(255,255,255,0.12)}
@@ -2660,6 +2667,12 @@ button.hm-chip:hover{border-color:var(--ac22);color:var(--txt)}
 .acct-slot .acct-edit:hover{background:rgba(255,255,255,.12);color:var(--txt)}
 .acct-slot input{width:84px;height:20px;border-radius:5px;border:1px solid var(--ac40);
   background:#0B0E14;color:var(--txt);font-size:10.5px;font-weight:700;padding:0 5px;outline:none}
+/* v2.2.11 — 입력칸은 슬롯 버튼 안에 들어가고 버튼 크기를 넘지 않는다.
+   (예전에는 19px ✎ 안에 들어가 옆 칸 버튼을 덮어, 그 자리를 누르면 옆 칸 편집이 열렸다) */
+.acct-slot.editing{padding:0 6px;border-color:var(--ac40);background:rgba(255,255,255,.05);overflow:hidden}
+.acct-slot.editing input{width:100%;max-width:104px;min-width:64px;box-sizing:border-box}
+.acct-bar.br .acct-slot.editing{padding:0 10px}
+.acct-bar.br .acct-slot.editing input{max-width:150px;height:22px;font-size:12px}
 .acct-bar .acct-hint{font-size:9px;color:#66788F;white-space:nowrap}
 .acct-bar.hm-acct{margin-top:7px}
 .acct-bar.br{margin:0 0 10px;padding:9px 12px;border-radius:12px;border:1px solid var(--line);
@@ -4517,7 +4530,7 @@ body.ad-off .mask{right:0;bottom:0}
   </div>
 
   <div class="bz-overlay" id="busy">
-    <div class="bz-card"><span class="spinner"></span><span id="busy-label">전적을 불러오는 중…</span><span class="t" id="busy-count"></span></div>
+    <div class="bz-card"><span class="spinner"></span><span id="busy-label">전적을 불러오는 중…</span><span class="t" id="busy-count"></span><button class="bz-cancel" id="busy-cancel" type="button" title="불러오기 중지">✕ 중지</button></div>
   </div>
 
   <div class="app-toast" id="app-toast"></div>
