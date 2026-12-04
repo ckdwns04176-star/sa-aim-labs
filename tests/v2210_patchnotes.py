@@ -28,7 +28,8 @@ PN_KEY = "sa_patchnotes_seen_v2210"
 def test_p1_version() -> None:
     from app import paths
 
-    check("P1 버전 2.2.10", paths.APP_VERSION == "2.2.10", paths.APP_VERSION)
+    parts = [int(x) for x in paths.APP_VERSION.split(".")[:3]]
+    check("P1 버전 2.2.10 이상", parts >= [2, 2, 10], paths.APP_VERSION)
 
 
 def test_p2_html() -> None:
@@ -48,10 +49,10 @@ def test_p2_html() -> None:
 def test_p3_bridge() -> None:
     bridge = (ROOT / "ui" / "bridge.js").read_text(encoding="utf-8")
     check("P3 내역 상수", "const PATCHNOTES = [" in bridge)
-    for ver in ("v2.2.10", "v2.2.9", "v2.2.8", "v2.2.2~v2.2.7",
+    for ver in ("v2.2.11", "v2.2.10", "v2.2.9", "v2.2.8", "v2.2.2~v2.2.7",
                 "v2.1.3~v2.1.5", "v2.1.0~v2.1.2", "v2.0.0"):
         check(f"P3 내역 버전 {ver}", ver in bridge)
-    for day in ("12/03", "12/02", "12/01", "11/30", "11/28", "11/27"):
+    for day in ("12/04", "12/03", "12/02", "12/01", "11/30", "11/28", "11/27"):
         check(f"P3 날짜 {day}", f"date: '{day}'" in bridge)
     check("P3 저장 키", "sa_patchnotes_seen_v2210" in bridge)
     check("P3 로그인 뒤에만", "function maybeShowPatchNotes" in bridge and "if (!authSignedIn()) return;" in bridge)
@@ -87,6 +88,9 @@ def _open_masks(page) -> list[str]:
 def test_p4_ui_auto_show_after_login() -> None:
     from playwright.sync_api import sync_playwright
 
+    from app import paths
+
+    cur = paths.APP_VERSION
     state = build_state(signed_in=True)
     state["digest"]["show"] = False
     state["onboarding"] = {"needed": False}
@@ -101,12 +105,12 @@ def test_p4_ui_auto_show_after_login() -> None:
         shown = _open_masks(page)
         check("P4 로그인 뒤 자동 표시", shown == ["patchnotes-mask"], str(shown))
         rows = page.evaluate("()=>[...document.querySelectorAll('#pn-list .pn-row')].map(r=>r.innerText.replace(/\\n/g,' '))")
-        check("P4 내역 7줄", len(rows) == 7, str(len(rows)))
-        check("P4 첫 줄이 v2.2.10", "v2.2.10" in rows[0], rows[0] if rows else "")
+        check("P4 내역 7줄 이상", len(rows) >= 7, str(len(rows)))
+        check("P4 첫 줄이 현재 버전", f"v{cur}" in (rows[0] if rows else ""), rows[0] if rows else "")
         check("P4 최신 줄 NEW 표시", page.evaluate("()=>!!document.querySelector('#pn-list .pn-row.new')") is True)
-        check("P4 제목에 현재 버전", "v2.2.10" in (page.inner_text("#pn-sub")))
-        check("P4 10인 OCR 문구", "10인 매치 OCR 팝업 자동 탐지" in (rows[0] if rows else ""))
-        check("P4 배지도 v2.2.10", page.inner_text("#tb-ver").strip() == "v2.2.10", page.inner_text("#tb-ver"))
+        check("P4 제목에 현재 버전", f"v{cur}" in (page.inner_text("#pn-sub")))
+        check("P4 첫 줄 오늘 날짜", (rows[0] if rows else "").startswith("12/04"), rows[0] if rows else "")
+        check("P4 배지도 현재 버전", page.inner_text("#tb-ver").strip() == f"v{cur}", page.inner_text("#tb-ver"))
         check("P4 오류 없음", not errors, str(errors[:3]))
         browser.close()
 
@@ -114,6 +118,9 @@ def test_p4_ui_auto_show_after_login() -> None:
 def test_p5_ui_close_persists() -> None:
     from playwright.sync_api import sync_playwright
 
+    from app import paths
+
+    cur = paths.APP_VERSION
     state = build_state(signed_in=True)
     state["digest"]["show"] = False
     state["onboarding"] = {"needed": False}
@@ -128,9 +135,9 @@ def test_p5_ui_close_persists() -> None:
         page.wait_for_timeout(300)
         check("P5 확인으로 닫힘", "patchnotes-mask" not in _open_masks(page), str(_open_masks(page)))
         stored = page.evaluate(f"()=>localStorage.getItem('{PN_KEY}')")
-        check("P5 localStorage 저장", stored == "2.2.10", str(stored))
+        check("P5 localStorage 저장", stored == cur, str(stored))
         saved = page.evaluate("()=>window.__CALLS.filter(c=>c[0]==='save_settings').map(c=>c[1])")
-        check("P5 설정 저장 호출", any((c or {}).get("patchnotes_seen") == "2.2.10" for c in saved), str(saved[-2:]))
+        check("P5 설정 저장 호출", any((c or {}).get("patchnotes_seen") == cur for c in saved), str(saved[-2:]))
         page.reload()
         page.wait_for_selector("#app-splash", state="hidden", timeout=20000)
         page.wait_for_timeout(2200)
@@ -185,10 +192,12 @@ def test_p7_ui_onboarding_first() -> None:
 def test_p8_ui_badge_reopens() -> None:
     from playwright.sync_api import sync_playwright
 
+    from app import paths
+
     state = build_state(signed_in=True)
     state["digest"]["show"] = False
     state["onboarding"] = {"needed": False}
-    state["settings"] = {**(state.get("settings") or {}), "patchnotes_seen": "2.2.10"}
+    state["settings"] = {**(state.get("settings") or {}), "patchnotes_seen": paths.APP_VERSION}
     state["account"] = {**(state.get("account") or {}), "signed_in": True}
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
@@ -200,7 +209,7 @@ def test_p8_ui_badge_reopens() -> None:
         page.click("#tb-ver")
         page.wait_for_timeout(250)
         check("P8 배지로 다시 열림", _open_masks(page) == ["patchnotes-mask"], str(_open_masks(page)))
-        check("P8 다시 열어도 7줄", page.evaluate("()=>document.querySelectorAll('#pn-list .pn-row').length") == 7)
+        check("P8 다시 열어도 7줄 이상", page.evaluate("()=>document.querySelectorAll('#pn-list .pn-row').length") >= 7)
         check("P8 오류 없음", not errors, str(errors[:3]))
         browser.close()
 

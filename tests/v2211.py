@@ -289,6 +289,15 @@ def test_v2211_u7_source_contract() -> None:
     check("U7 중지 토큰 전달", "opStart(" in bridge and "cancel_task" in bridge)
     check("U7 빈 값 저장 금지 (v2.0.7 blur 계약 유지)", "try { input.blur(); }" in bridge)
     check("U7 renderAccounts(force) 유지", "function renderAccounts(st, force)" in bridge)
+    # v2.2.11 — 계정 칸 비우기(✕) · 취소 예정 · 취소 뒤 상태 동기화
+    check("U7 칸 비우기 버튼", "data-acct-del" in bridge and "acct-del" in html)
+    check("U7 1번 칸은 삭제 버튼 없음", "const del = i >= 1" in bridge)
+    check("U7 비우기는 확인창 1회", "window.confirm(" in bridge and "번 칸의 닉네임" in bridge)
+    check("U7 1번 칸 비우기 차단", "index >= 1 && index < ACCT_MAX" in bridge)
+    check("U7 취소 예정 10초 기억",
+          "_PENDING_CANCEL_TTL = 10.0" in (ROOT / "app" / "api.py").read_text(encoding="utf-8"))
+    check("U7 취소 뒤 상태 동기화", "syncAfterDiscard" in bridge and "syncStateQuietly" in bridge
+          and "call('get_state')" in bridge)
 
 
 # ======================================================================
@@ -417,6 +426,93 @@ def test_v2211_c4_fetch_barracks_no_task_still_works() -> None:
         nexon.build_barracks = original
 
 
+def test_v2211_c5_pending_cancel_before_task() -> None:
+    """✕ 가 조회 시작보다 먼저 온 경우 — 그 토큰의 조회는 넥슨 호출 0회로 취소된다."""
+    from app import nexon
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v2211c5_"))
+    store = Store(tmp / "data.json")
+    store.update_settings({"nickname": "스나이퍼01"})
+    api = Api(store=store)
+    pre = api.cancel_task("tok-early")
+    check("C5 빈 토큰 취소 → '취소 예정'으로 기억",
+          pre.get("ok") is True and pre.get("cancelled") is False and pre.get("pending") is True, str(pre))
+    check("C5 취소 예정 목록에 토큰", "tok-early" in api._pending_cancels, str(list(api._pending_cancels)))
+    called = {"client": 0, "build": 0}
+    original_build = nexon.build_barracks
+    original_client = api._client
+
+    def _fake_client(*_a, **_k):
+        called["client"] += 1
+        raise AssertionError("취소 예정인 조회는 클라이언트를 만들지 않는다")
+
+    def _fake_build(*_a, **_k):
+        called["build"] += 1
+        return {"nickname": "스나이퍼01", "stats": {}, "tier": {}, "maps": [], "matches": []}
+
+    api._client = _fake_client          # type: ignore[method-assign]
+    nexon.build_barracks = _fake_build
+    try:
+        result = api.fetch_barracks("스나이퍼01", None, "tok-early")
+    finally:
+        api._client = original_client   # type: ignore[method-assign]
+        nexon.build_barracks = original_build
+    check("C5 취소로 시작 — cancelled 응답",
+          result.get("ok") is False and result.get("cancelled") is True, str(result)[:160])
+    check("C5 넥슨 호출 0회 (client·build 둘 다 안 부름)",
+          called["client"] == 0 and called["build"] == 0, str(called))
+    check("C5 취소 예정·진행 토큰 모두 정리",
+          "tok-early" not in api._pending_cancels and "tok-early" not in api._task_cancels,
+          str((list(api._pending_cancels), list(api._task_cancels))))
+    check("C5 중지 상태도 초기화", api._task_cancelled() is False)
+    check("C5 저장하지 않음", not (store.barracks_cache() or {}).get("스나이퍼01"),
+          str(list((store.barracks_cache() or {}).keys())))
+
+
+def test_v2211_c6_pending_cancel_expires() -> None:
+    """10초가 지난 '취소 예정'은 버려진다 — 오래된 ✕ 가 다음 조회를 막지 않는다."""
+    from app import nexon
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v2211c6_"))
+    store = Store(tmp / "data.json")
+    store.update_settings({"nickname": "스나이퍼01"})
+    api = Api(store=store)
+    api.cancel_task("tok-old")
+    api._pending_cancels["tok-old"] = time.monotonic() - (api._PENDING_CANCEL_TTL + 1)
+    original = nexon.build_barracks
+    seen = {"build": 0}
+
+    def _fake_build(_client, nick, progress=None):
+        seen["build"] += 1
+        return {"nickname": nick, "stats": {}, "tier": {}, "maps": [], "matches": []}
+
+    nexon.build_barracks = _fake_build
+    try:
+        result = api.fetch_barracks("스나이퍼01", None, "tok-old")
+    finally:
+        nexon.build_barracks = original
+    check("C6 만료된 취소 예정은 무시 — 정상 조회",
+          result.get("ok") is True and seen["build"] == 1, f'{result.get("message")} {seen}')
+    check("C6 만료 토큰은 같이 지움", "tok-old" not in api._pending_cancels)
+
+
+def test_v2211_c7_no_task_registry_leak() -> None:
+    """취소 예정은 최대 40개만 — 오래된 항목은 밀려난다."""
+    from app.api import Api
+    from app.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="sa_v2211c7_"))
+    api = Api(store=Store(tmp / "data.json"))
+    for i in range(45):
+        api.cancel_task(f"tok-{i}")
+    check("C7 취소 예정 목록 상한 40", len(api._pending_cancels) <= 40, str(len(api._pending_cancels)))
+    check("C7 최근 토큰은 남아 있음", "tok-44" in api._pending_cancels, str(sorted(api._pending_cancels)[-3:]))
+
+
 # ======================================================================
 # ② 조회 중지 — 화면(Playwright)
 # ======================================================================
@@ -465,15 +561,17 @@ def test_v2211_u8_busy_cancel_button() -> None:
         check("U8 ✕ → 진행 표시 즉시 꺼짐", after["show"] is False, str(after))
         check("U8 ✕ → 백엔드 cancel_task 같은 토큰", after["calls"] == [["cancel_task", task]], str(after["calls"]))
         check("U8 ✕ → 안내 문구", "중지" in after["toast"], after["toast"])
-        # 늦게 온 응답은 반영하지 않는다
+        # 늦게 온 응답(백엔드도 중지)은 화면에 반영하지도, 상태를 다시 받지도 않는다
         page.evaluate("""()=>{const st=window.__PY_STATE;
             st.settings=Object.assign({}, st.settings, {nickname:'늦은응답'});
             st.accounts={items:[{nickname:'늦은응답'},{nickname:'시티캣'},{nickname:''}],active:0,max:3,nickname:'늦은응답'};
-            window.__CANCEL.resolve({ok:true, state:st, message:'최신화', barracks:{nickname:'늦은응답'}});}""")
+            window.__CANCEL.resolve({ok:false, cancelled:true, message:'조회를 중지했습니다'});}""")
         page.wait_for_timeout(500)
         final = page.evaluate("()=>({nick:(AL.state&&AL.state.settings||{}).nickname,"
+                              "getstate:window.__CALLS.filter(c=>String(c[0])==='get_state').length,"
                               "digest:document.getElementById('digest-mask')&&document.getElementById('digest-mask').classList.contains('show')})")
         check("U8 중지 뒤 늦은 응답은 화면에 반영 안 됨", final["nick"] == "스나이퍼01", str(final))
+        check("U8 cancelled 응답에는 상태를 다시 받지 않음", final["getstate"] == 0, str(final))
         check("U8 중지 뒤 변화 팝업 없음", final["digest"] is False, str(final))
         check("U8 오류 없음", not errors, str(errors[:2]))
         browser.close()
@@ -512,6 +610,105 @@ def test_v2211_u9_no_cancel_for_short_busy() -> None:
         browser.close()
 
 
+def test_v2211_u10_delete_button_clears_only_that_slot() -> None:
+    """[✕] 버튼 — 2·3번 칸만, 확인창 1회 뒤 그 칸만 비운다 (1번 칸은 버튼 없음)."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        page = browser.new_page(viewport={"width": 1200, "height": 750})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        mode = {"accept": True}
+        page.on("dialog", lambda d: d.accept() if mode["accept"] else d.dismiss())
+        _boot(page, _new_state())
+        dels = page.evaluate("()=>[...document.querySelectorAll('#br-accounts [data-acct-del]')]"
+                             ".map(e=>e.dataset.acctDel)")
+        check("U10 2번 칸에만 ✕ (1번 칸 없음)", dels == ["1"], str(dels))
+        # ① 확인 → 2번 칸만 비운다
+        page.click(f'{BAR} [data-acct-del="1"]')
+        page.wait_for_timeout(700)
+        got = _acct(page)
+        check("U10 확인 → 2번 칸만 비우기 저장",
+              got["calls"] == [["save_account", 1, ""]], str(got["calls"]))
+        check("U10 1번 칸 유지 · 3번 빈칸", got["state"] == ["스나이퍼01", "", ""], str(got["state"]))
+        check("U10 계정 전환으로 새지 않음",
+              page.evaluate("()=>window.__CALLS.filter(c=>String(c[0])==='switch_account').length") == 0)
+        check("U10 안내·오류", "비웠습니다" in got["toast"] and not errors, f'{got["toast"]} {errors[:2]}')
+        # ② 3번 칸을 채우고, 확인창에서 '취소' → 그대로
+        page.click(f'{BAR} [data-acct-edit="2"]')
+        page.wait_for_timeout(150)
+        page.keyboard.type("셋째닉", delay=30)
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(700)
+        before = len(_acct(page)["calls"])
+        mode["accept"] = False
+        page.click(f'{BAR} [data-acct-del="2"]')
+        page.wait_for_timeout(500)
+        got = _acct(page)
+        check("U10 확인창 취소 → 저장 호출 없음", len(got["calls"]) == before, str(got["calls"]))
+        check("U10 확인창 취소 → 칸 그대로", got["state"] == ["스나이퍼01", "", "셋째닉"], str(got["state"]))
+        # ③ 다시 확인 → 3번 칸만 빈 칸
+        mode["accept"] = True
+        page.click(f'{BAR} [data-acct-del="2"]')
+        page.wait_for_timeout(700)
+        got = _acct(page)
+        check("U10 3번 칸 비우기", got["calls"][-1] == ["save_account", 2, ""], str(got["calls"]))
+        check("U10 1번 칸 유지", got["state"] == ["스나이퍼01", "", ""], str(got["state"]))
+        check("U10 오류 없음", not errors, str(errors[:2]))
+        browser.close()
+
+
+_SYNC_JS = r"""
+window.__SYNC = {state: null};
+(function () {
+  const api = window.pywebview.api;
+  api.get_state = function () {
+    window.__CALLS.push(['get_state']);
+    return {ok: true, state: window.__SYNC.state || window.__PY_STATE};
+  };
+})();
+"""
+
+
+def test_v2211_u11_finished_after_cancel_syncs_state() -> None:
+    """중지했는데 백엔드가 이미 저장까지 끝냈으면(ok:true, cancelled 아님) 화면을 상태로 맞춘다."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+        page = browser.new_page(viewport={"width": 1200, "height": 750})
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        _boot(page, _new_state(), _CANCEL_JS + _SYNC_JS)
+        page.click("#br-refresh")
+        page.wait_for_timeout(350)
+        page.click("#busy-cancel")
+        page.wait_for_timeout(300)
+        page.evaluate("""()=>{
+          const saved = JSON.parse(JSON.stringify(window.__PY_STATE));
+          saved.settings = Object.assign({}, saved.settings, {nickname:'저장끝'});
+          saved.accounts = {items:[{nickname:'저장끝'},{nickname:'시티캣'},{nickname:''}],active:0,max:3,nickname:'저장끝'};
+          saved.digest = Object.assign({}, saved.digest, {show:false, available:false});
+          window.__SYNC.state = saved;
+          const late = JSON.parse(JSON.stringify(window.__PY_STATE));
+          late.settings = Object.assign({}, late.settings, {nickname:'늦은응답'});
+          late.digest = Object.assign({}, late.digest, {show:true, available:true});
+          window.__CANCEL.resolve({ok:true, state:late, message:'최신화', barracks:{nickname:'늦은응답'}});
+        }""")
+        page.wait_for_timeout(800)
+        final = page.evaluate("""()=>({nick:(AL.state&&AL.state.settings||{}).nickname,
+                              getstate:window.__CALLS.filter(c=>String(c[0])==='get_state').length,
+                              digest:document.getElementById('digest-mask')&&document.getElementById('digest-mask').classList.contains('show'),
+                              slots:[...document.querySelectorAll('#br-accounts .acct-name')].map(e=>e.textContent)})""")
+        check("U11 늦은 응답 본문은 반영 안 됨", final["nick"] != "늦은응답", str(final))
+        check("U11 저장된 상태로 한 번 동기화", final["getstate"] == 1 and final["nick"] == "저장끝", str(final))
+        check("U11 계정 칸도 저장된 상태", final["slots"] == ["저장끝", "시티캣", "계정 추가"], str(final["slots"]))
+        check("U11 변화 팝업 없음", final["digest"] is False, str(final))
+        check("U11 오류 없음", not errors, str(errors[:2]))
+        browser.close()
+
+
 def main() -> int:
     for fn in (test_v2211_s1_store_slot_isolation, test_v2211_s2_api_save_account_index,
                test_v2211_u1_enter_saves_second_slot_only, test_v2211_u2_click_inside_input_keeps_text,
@@ -519,8 +716,12 @@ def main() -> int:
                test_v2211_u5_escape_and_blur, test_v2211_u6_switch_account_still_works,
                test_v2211_u7_source_contract, test_v2211_c1_nexon_client_cancel,
                test_v2211_c2_task_registry, test_v2211_c3_fetch_barracks_returns_cancelled,
-               test_v2211_c4_fetch_barracks_no_task_still_works, test_v2211_u8_busy_cancel_button,
-               test_v2211_u9_no_cancel_for_short_busy):
+               test_v2211_c4_fetch_barracks_no_task_still_works,
+               test_v2211_c5_pending_cancel_before_task, test_v2211_c6_pending_cancel_expires,
+               test_v2211_c7_no_task_registry_leak,
+               test_v2211_u8_busy_cancel_button, test_v2211_u9_no_cancel_for_short_busy,
+               test_v2211_u10_delete_button_clears_only_that_slot,
+               test_v2211_u11_finished_after_cancel_syncs_state):
         fn()
     from v2_fixtures import report
 
